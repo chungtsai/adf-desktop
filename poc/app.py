@@ -40,12 +40,17 @@ def detect(project: Path) -> dict:
             version = json.loads((project / skills / "adf-project-install/references/release.json").read_text("utf-8"))["version"]
         except Exception:  # noqa: BLE001
             pass
-    return {"path": str(project), "name": project.name, "state": state, "skills_dir": skills, "version": version}
+    # Module 根目錄：預設專案根；有些專案把 modules/、standards/ 放在子目錄（例如 adf/）
+    module_root = next((d for d in (".", "adf") if (project / d / "modules").is_dir()), None)
+    return {"path": str(project), "name": project.name, "state": state, "skills_dir": skills,
+            "version": version, "module_root": module_root}
 
 
-def run_report(project: Path, skills_dir: str) -> dict:
+def run_report(project: Path, skills_dir: str, module_root: str | None) -> dict:
+    if not module_root:
+        return {"error": "找不到 modules/ 目錄"}
     script = project / skills_dir / "adf-project-install/scripts/report.mjs"
-    p = subprocess.run(["node", str(script), str(project), "--json", "--no-git"], capture_output=True,
+    p = subprocess.run(["node", str(script), str((project / module_root).resolve()), "--json", "--no-git"], capture_output=True,
                        text=True, encoding="utf-8", timeout=120)
     if p.returncode not in (0, 1):
         return {"error": (p.stderr or p.stdout)[-800:]}
@@ -91,7 +96,7 @@ class Api:
         info = self._projects[path]
         if info["state"] != "installed":
             return {"error": f"專案狀態：{info['state']}"}
-        return run_report(Path(path), info["skills_dir"])
+        return run_report(Path(path), info["skills_dir"], info["module_root"])
 
     def send(self, path: str, text: str) -> None:
         if path not in self._agents:

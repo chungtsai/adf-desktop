@@ -79,6 +79,35 @@ App 內的 Agent 也透過 SDK 內嵌 MCP 使用同一批唯讀工具，例如�
 - 若日後要對外發布給公司以外的人使用，需重新確認 Anthropic 對第三方產品使用訂閱登入的規定。
 - 訂閱有用量上限：進度、檢查、安裝等走決定性工具不耗用額度；對話畫面顯示每段對話的用量。
 
+### 3.5 Agent 切換（Claude Code／agy／其他）
+
+Agent 層抽象成 `AgentBackend`，事件格式固定（文字、工具呼叫、權限請求、提問、結果），GUI 不需要知道背後是哪個 agent。兩種實作：
+
+| 後端 | 接法 | 可接的 agent |
+|---|---|---|
+| `ClaudeSdkBackend` | Claude Agent SDK（Python，同一行程內回呼） | Claude Code |
+| `AcpBackend` | [Agent Client Protocol](https://agentclientprotocol.com)（JSON-RPC over stdio） | `agy acp`（Antigravity CLI，已實測）、Gemini CLI、Claude Code／Codex 的 ACP adapter |
+
+ACP 是開放協定，新增 agent 通常只要設定啟動指令，所以**長期以 ACP 為主要出口**，Claude SDK 保留給需要細緻權限控制（逐一攔截寫檔）的情況。
+
+切換 agent 時要注意的差異（2026-12-08 以 agy 1.5.26 實測）：
+
+| 項目 | Claude Code（SDK） | agy（ACP） | 對 App 的影響 |
+|---|---|---|---|
+| Skill 位置 | `.claude/skills/` | `.agents/skills/` | ADF 兩個位置都支援（`install.ps1 -Agent codex` 安裝到 `.agents/skills`，兩處內容一致即可並存）。App 偵測專案缺哪一處時提示安裝 |
+| 執行指令的確認 | `can_use_tool` 回呼 | `session/request_permission`（`allow_once`／`reject_once`） | 都能做成權限卡片 ✅ |
+| 寫檔的確認 | `can_use_tool` 可逐檔攔截 | **工作區內編輯檔案不會詢問**；`ask: ["write_file(*)"]` 規則與客戶端 `fs/write_text_file` 都無效 | 見下方對策 |
+| 唯讀模式 | `permission_mode="plan"` | `session/set_mode` → `plan` ✅（實測不會寫檔） | 討論預設用 `plan` |
+| 提問 | `AskUserQuestion`（回呼可帶答案） | `ask_question` 工具：`rawInput.questions[].options` 是結構化資料，但回合會結束，答案要當下一則訊息送出 | 兩者都能做成按鈕；ACP 要把按鈕選擇轉成下一個 prompt |
+| 模型 | Claude | Gemini、Claude、GPT（`session/set_model`） | 設定頁可選模型 |
+| 計費 | Claude 訂閱 | Google 帳號的 agy 額度（Gemini 與 Claude／GPT 分開計） | Claude 額度用完時可切到 agy 繼續 |
+| 獨立設定 | — | `agy acp --app-data-dir <名稱>` 使用獨立的 settings.json，登入沿用使用者的 Google 帳號 | App 用自己的權限規則，不改使用者的 agy 設定 |
+
+**agy 寫檔不詢問的對策**（MVP 必做）：
+1. 對話預設 `plan` 模式（唯讀）。使用者按「允許 AI 修改檔案」後才切到 `default`，畫面上一直顯示目前模式。
+2. 切到可寫入前先記錄 git 狀態；每回合結束後列出這回合改了哪些檔案與 diff，提供「保留」或「還原」。專案不是 git repo 時，只允許 `plan` 模式。
+3. 指令類一律經 `session/request_permission`，套用 App 的禁止清單（`git push`、刪除 `.adf/` 等）。
+
 ## 4. 系統架構
 
 ```
@@ -307,17 +336,23 @@ adf-desktop/
 | 2. SDK 以專案為 cwd 載入 ADF Skill | ✅ 部分通過 | SDK 0.2.190 內附 Claude Code 2.1.337；`apiKeySource=none`（走訂閱登入）、35 支 `adf-*` Skill 全部載入 |
 | 2. 實際觸發 adf-ask 回覆 | ⏳ 未完成 | 測試帳號的每週用量已達上限（所有模型都一樣），額度重置後再測 |
 | 3. 權限回呼／AskUserQuestion 攔截 | ⏳ 未完成 | 程式已寫好（`agent_service.py` 的 `gate()`），等額度重置後以 `agent_probe.py perm`／`question` 驗證 |
+| 4. agy（ACP）觸發 adf-ask | ✅ 通過 | `poc/acp_probe.py`，模型 claude-sonnet-5-5-low：35 支 Skill 自 `.agents/skills` 載入，執行 `module-check.mjs --gate --json` 並正確回答「下一步 adf-business-rule」，約 77 秒 |
+| 4. agy 指令權限 | ✅ 通過 | 每個指令都送出 `session/request_permission`，拒絕後指令不執行 |
+| 4. agy 寫檔權限 | ❌ 不可攔截 | 編輯工具直接寫入；`plan` 模式可阻止。對策見 3.5 |
+| 4. agy 提問 | ✅ 可行 | `ask_question` 的 `rawInput` 有結構化題目與選項，可做成按鈕 |
 
 PoC 期間的發現：
 - 用量達上限時，SDK 不會丟出例外，而是回一則一般文字訊息，`ResultMessage.subtype` 仍是 `success`。App 要檢查 `AssistantMessage.error` 才能顯示正確的錯誤狀態並停止重試。
 - `allowed_tools` 中整個允許的工具（如 `Read`）不會經過 `can_use_tool`；要全面攔截須改用 `PreToolUse` hook 或縮小允許範圍。
+- 真實專案（PFTZ_a_AP2，ADF 5.9.0，22 個 Module）的 `modules/`、`standards/` 放在子目錄 `adf/`，Skill 與 `.adf/` 在專案根目錄。工具要分開記錄「Skill 目錄」與「Module 根目錄」：PoC 自動偵測 `.` 或 `adf/`，MVP 應在專案設定中可手動指定。
+- ADF 版本會比 App 開發時看到的新（框架 repo 為 5.8.0，專案已是 5.9.0）：App 讀 JSON 必須容錯，並以專案自己安裝的工具為準。
 - MVP 需補：Markdown 渲染（目前顯示原始 `**`）、用量／額度狀態顯示。
 
 **MVP（約 2 週）**：專案登錄與偵測、安裝／更新／規範（決定性工具）、進度面板、對話（含權限卡片）、規則表編輯、機器人頭像五種狀態。
 
 **第二階段**：Q&A 按鈕化、快捷表單、對話續接與搜尋、PyInstaller 打包、ADF 版本相容性檢查。
 
-**第三階段（選做）**：Codex 後端、多專案總覽儀表板、通知（Module 被阻擋、有新版 ADF）。
+**第三階段（選做）**：更多 ACP agent（Gemini CLI、Codex adapter）、多專案總覽儀表板、通知（Module 被阻擋、有新版 ADF）。
 
 ## 10. 待決事項
 
