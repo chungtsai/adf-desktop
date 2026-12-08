@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>ADF Desktop（PoC）</title>
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --line:#e3e6eb; --ink:#1d2430; --mute:#6b7380; --accent:#2f6fed; --ok:#1f9d55; --warn:#d97706; --bad:#d64545; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.6 "Microsoft JhengHei UI","Segoe UI",sans-serif; color:var(--ink); background:var(--bg); height:100vh; display:grid; grid-template-columns:220px 1fr 300px; }
+  aside, main, section { min-height:0; }
+  aside { background:#1d2430; color:#dfe4ec; padding:16px 12px; display:flex; flex-direction:column; gap:6px; }
+  aside h1 { font-size:15px; margin:0 0 12px; letter-spacing:.5px; }
+  .proj { padding:8px 10px; border-radius:8px; cursor:pointer; }
+  .proj:hover { background:#2a3342; }
+  .proj.on { background:var(--accent); color:#fff; }
+  .proj small { display:block; opacity:.75; font-size:12px; }
+  .env { margin-top:auto; font-size:12px; opacity:.7; }
+  main { display:flex; flex-direction:column; border-right:1px solid var(--line); }
+  .head { display:flex; align-items:center; gap:14px; padding:12px 18px; background:var(--panel); border-bottom:1px solid var(--line); }
+  .head b { font-size:16px; }
+  #status { color:var(--mute); font-size:13px; }
+  #chat { flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:78%; padding:9px 13px; border-radius:12px; white-space:pre-wrap; word-break:break-word; }
+  .msg.user { align-self:flex-end; background:var(--accent); color:#fff; border-bottom-right-radius:3px; }
+  .msg.bot { align-self:flex-start; background:var(--panel); border:1px solid var(--line); border-bottom-left-radius:3px; }
+  .tool { align-self:flex-start; font:12px Consolas,monospace; color:var(--mute); background:#eef1f5; padding:3px 8px; border-radius:6px; max-width:90%; overflow-wrap:anywhere; }
+  .card { align-self:stretch; background:#fffbea; border:1px solid #f1d58a; border-radius:10px; padding:10px 12px; }
+  .card.q { background:#eef4ff; border-color:#b9cdf7; }
+  .card.done { opacity:.6; }
+  .card h4 { margin:0 0 6px; font-size:13px; }
+  .card code { display:block; font-size:12px; background:#fff; padding:4px 6px; border-radius:4px; margin-bottom:8px; overflow-wrap:anywhere; }
+  .card .opt { display:block; width:100%; text-align:left; margin:4px 0; }
+  .card .opt small { display:block; color:var(--mute); font-weight:normal; }
+  button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  .quick { display:flex; gap:6px; flex-wrap:wrap; padding:8px 18px 0; }
+  .quick button { font-size:12px; padding:4px 10px; border-radius:14px; }
+  form { display:flex; gap:8px; padding:10px 18px 16px; }
+  textarea { flex:1; font:inherit; resize:none; height:44px; border:1px solid var(--line); border-radius:10px; padding:10px; }
+  section { padding:16px; overflow-y:auto; background:var(--panel); }
+  section h3 { margin:0 0 10px; font-size:14px; }
+  .mod { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:8px; }
+  .bar { height:6px; background:#eef1f5; border-radius:3px; overflow:hidden; margin:4px 0; }
+  .bar i { display:block; height:100%; background:var(--accent); }
+  .tag { font-size:11px; padding:1px 6px; border-radius:4px; color:#fff; }
+  .BLOCKED { background:var(--bad); } .READY { background:var(--ok); } .HUMAN_REQUIRED { background:var(--warn); } .FATAL { background:#555; }
+  /* 機器人頭像狀態 */
+  #robot { width:56px; height:56px; flex:none; }
+  #robot .lamp { fill:#9aa4b2; }
+  #robot .eye { transform-origin:center; transform-box:fill-box; }
+  #robot.idle .eye { animation: blink 4s infinite; }
+  #robot.thinking .lamp { fill:#f5b301; animation: pulse .8s infinite alternate; }
+  #robot.thinking .eye { animation: look 1.2s infinite alternate; }
+  #robot.working .lamp { fill:var(--accent); }
+  #robot.working .gear { animation: spin 1.2s linear infinite; transform-origin:50px 76px; }
+  #robot.asking .lamp { fill:var(--ok); }
+  #robot.asking .qmark { opacity:1; }
+  #robot.error .lamp { fill:var(--bad); }
+  #robot.error .eye { opacity:0; } #robot.error .x { opacity:1; }
+  .qmark, .x { opacity:0; transition:opacity .2s; }
+  @keyframes blink { 0%,94%,100% { transform:scaleY(1);} 97% { transform:scaleY(.1);} }
+  @keyframes look { from { transform:translateX(-2px);} to { transform:translateX(2px);} }
+  @keyframes pulse { from { opacity:.4;} to { opacity:1;} }
+  @keyframes spin { to { transform:rotate(360deg);} }
+</style>
+</head>
+<body>
+<aside>
+  <h1>ADF Desktop</h1>
+  <div id="projects"></div>
+  <div class="env" id="env"></div>
+</aside>
+<main>
+  <div class="head">
+    <svg id="robot" class="idle" viewBox="0 0 100 100" aria-label="ADF 助手">
+      <line x1="50" y1="6" x2="50" y2="18" stroke="#5b6574" stroke-width="3"/>
+      <circle class="lamp" cx="50" cy="6" r="5"/>
+      <rect x="18" y="18" width="64" height="46" rx="14" fill="#dfe7f5" stroke="#5b6574" stroke-width="3"/>
+      <g class="eye"><circle cx="37" cy="40" r="6" fill="#1d2430"/></g>
+      <g class="eye"><circle cx="63" cy="40" r="6" fill="#1d2430"/></g>
+      <g class="x" stroke="#d64545" stroke-width="3"><path d="M32 35l10 10M42 35l-10 10M58 35l10 10M68 35l-10 10"/></g>
+      <rect x="40" y="52" width="20" height="4" rx="2" fill="#5b6574"/>
+      <rect x="28" y="66" width="44" height="30" rx="8" fill="#2f6fed"/>
+      <text x="50" y="86" text-anchor="middle" font-size="11" font-weight="700" fill="#fff" font-family="Segoe UI">ADF</text>
+      <g class="gear" opacity=".0"><circle cx="50" cy="76" r="1"/></g>
+      <text class="qmark" x="86" y="22" font-size="22" font-weight="700" fill="#1f9d55">?</text>
+    </svg>
+    <div><b id="title">請選擇專案</b><div id="status">待命中</div></div>
+  </div>
+  <div id="chat"></div>
+  <div class="quick" id="quick">
+    <button data-quick="請用 adf-ask 判斷 modules/order 的下一步">下一步是什麼？</button>
+    <button data-quick="請用 adf-ask 列出所有 Module 的 blockers">列出 Blocker</button>
+    <button data-quick="我要修改既有功能，請引導我開始 CHANGE">修改既有功能</button>
+  </div>
+  <form id="form"><textarea id="input" placeholder="輸入訊息，Enter 送出、Shift+Enter 換行"></textarea><button class="primary" id="sendBtn">送出</button></form>
+</main>
+<section>
+  <h3>專案狀態 <button id="refresh" style="float:right;font-size:12px;padding:2px 8px">重新整理</button></h3>
+  <div id="panel">（選擇專案後顯示，不經 AI、不耗額度）</div>
+</section>
+<script>
+const $ = id => document.getElementById(id);
+const STATE_TEXT = {idle:'待命中', thinking:'思考中…', working:'執行工具中…', asking:'等待你的確認', error:'發生錯誤'};
+let current = null, botMsg = null, busy = false;
+
+function setState(s) {
+  $('robot').setAttribute('class', s);
+  $('status').innerText = STATE_TEXT[s] || s;
+  $('robot').querySelector('.gear').style.opacity = s === 'working' ? 1 : 0;
+  busy = !['idle', 'error'].includes(s);
+  $('sendBtn').disabled = busy;
+}
+function add(cls, text) {
+  const d = document.createElement('div'); d.className = cls; d.textContent = text;
+  $('chat').appendChild(d); $('chat').scrollTop = 1e9; return d;
+}
+
+async function init() {
+  await new Promise(r => window.pywebview ? r() : window.addEventListener('pywebviewready', r));
+  const env = await pywebview.api.env_info();
+  $('env').innerText = `AI：${env.agent}\n計費：${env.billing}\nNode.js：${env.node ? '已安裝' : '未安裝'}`;
+  const list = await pywebview.api.list_projects();
+  for (const p of list) {
+    const d = document.createElement('div'); d.className = 'proj';
+    d.innerHTML = `${p.name}<small>${{installed: 'ADF v' + p.version, legacy: '舊版痕跡', not_installed: '未安裝'}[p.state]}</small>`;
+    d.onclick = () => selectProject(p, d);
+    $('projects').appendChild(d);
+  }
+}
+async function selectProject(p, el) {
+  document.querySelectorAll('.proj').forEach(x => x.classList.remove('on')); el.classList.add('on');
+  current = p; $('title').innerText = p.name; $('chat').innerHTML = '';
+  add('msg bot', `已切換到「${p.name}」。可以直接問我 ADF 相關問題，或點下方快捷按鈕。`);
+  loadStatus();
+}
+async function loadStatus() {
+  if (!current) return;
+  $('panel').innerText = '讀取中…';
+  const r = await pywebview.api.project_status(current.path);
+  if (r.error) { $('panel').innerText = r.error; return; }
+  const t = r.totals;
+  $('panel').innerHTML = `<p>Module ${t.modules} 個，整體 ${t.percent}%</p>` + r.modules.map(m => `
+    <div class="mod"><b>${m.id}</b> <span class="tag ${m.verdict}">${m.verdict}</span>
+      <div class="bar"><i style="width:${m.percent}%"></i></div>
+      <small>目前：${m.current || '—'}｜建議：${m.next || '—'}</small></div>`).join('');
+}
+function send(text) {
+  if (!current || busy || !text.trim()) return;
+  add('msg user', text); botMsg = null;
+  pywebview.api.send(current.path, text);
+}
+
+window.onAgentEvent = e => {
+  switch (e.type) {
+    case 'state': setState(e.state); break;
+    case 'delta': (botMsg ||= add('msg bot', '')).textContent += e.text; $('chat').scrollTop = 1e9; break;
+    case 'text_end': break;
+    case 'text': add('msg bot', e.text); botMsg = null; break;
+    case 'tool': add('tool', `⚙ ${e.name}：${e.summary}`); botMsg = null; break;
+    case 'permission': {
+      botMsg = null;
+      const c = add('card', ''); c.innerHTML = `<h4>助手想要執行 ${e.tool}</h4><code></code>`;
+      c.querySelector('code').textContent = e.summary;
+      for (const [v, label] of [['allow', '允許'], ['deny', '拒絕']]) {
+        const b = document.createElement('button'); b.textContent = label; if (v === 'allow') b.className = 'primary';
+        b.onclick = () => { c.classList.add('done'); c.querySelectorAll('button').forEach(x => x.disabled = true); add('tool', `你選擇：${label}`); pywebview.api.answer(e.id, v); };
+        c.appendChild(b); c.append(' ');
+      }
+      break;
+    }
+    case 'question': {
+      botMsg = null;
+      const answers = {}; const c = add('card q', '');
+      for (const q of e.questions) {
+        const h = document.createElement('h4'); h.textContent = q.question; c.appendChild(h);
+        for (const o of q.options) {
+          const b = document.createElement('button'); b.className = 'opt';
+          b.innerHTML = `<span></span><small></small>`; b.querySelector('span').textContent = o.label; b.querySelector('small').textContent = o.description || '';
+          b.onclick = () => {
+            answers[q.question] = o.label; b.classList.add('primary');
+            if (Object.keys(answers).length === e.questions.length) {
+              c.classList.add('done'); c.querySelectorAll('button').forEach(x => x.disabled = true); pywebview.api.answer(e.id, answers);
+            }
+          };
+          c.appendChild(b);
+        }
+      }
+      break;
+    }
+    case 'result':
+      if (!e.ok) add('msg bot', `⚠ ${e.error || '執行失敗'}`);
+      else add('tool', `完成${e.cost_usd ? `（約 US$${e.cost_usd.toFixed(4)}）` : ''}`);
+      loadStatus(); break;
+  }
+};
+
+$('form').onsubmit = ev => { ev.preventDefault(); send($('input').value); $('input').value = ''; };
+$('input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); $('form').requestSubmit(); } };
+$('refresh').onclick = loadStatus;
+document.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => send(b.dataset.quick));
+init();
+</script>
+</body>
+</html>
