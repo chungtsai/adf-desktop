@@ -17,8 +17,10 @@ Agent SDK 內附 Claude Code CLI，沿用 `claude` 的登入；沒有設定 `ANT
 桌面程式（模擬 Agent，不耗額度）：
 
 ```powershell
-.venv\Scripts\python poc\app.py <專案目錄> [<專案目錄> ...] --mock
+.venv\Scripts\python poc\app.py --mock
 ```
+
+在左側按「＋ 新增專案」選擇專案資料夾。清單與上次選的專案記在 `%APPDATA%\adf-desktop\projects.json`（環境變數 `ADF_DESKTOP_HOME` 可改位置）。滑過專案按「×」只從清單移除，不刪除檔案。命令列給的專案目錄也會加入清單。
 
 桌面程式（真的 Claude Agent SDK）：
 
@@ -42,10 +44,10 @@ $env:PYTHONIOENCODING='utf-8'; .venv\Scripts\python poc\acp_probe.py <專案目�
 
 模式：`ask`、`perm`（指令寫檔）、`perm_edit`（編輯工具寫檔）、`question`；`--mode plan` 切唯讀、`--fs` 宣告客戶端代讀寫檔、`--raw` 印出原始事件。
 
-自動化測試（模擬模式自動點完整流程，輸出事件與畫面文字到 JSON）：
+自動化測試（模擬模式自動跑完「新增／重複新增／無效路徑／移除專案」與一輪對話，結果寫到 JSON 的 `checks`）：
 
 ```powershell
-$env:ADF_POC_SELFTEST='1'; $env:ADF_POC_OUT='selftest.json'; .venv\Scripts\python poc\app.py <專案目錄> --mock
+$env:ADF_DESKTOP_HOME="$env:TEMP\adf-desktop-test"; $env:ADF_POC_ADD='<另一個專案目錄>'; $env:ADF_POC_SELFTEST='1'; $env:ADF_POC_OUT='selftest.json'; .venv\Scripts\python poc\app.py <專案目錄> --mock
 ```
 
 ## 檔案

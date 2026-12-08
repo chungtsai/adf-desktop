@@ -10,7 +10,18 @@
   aside, main, section { min-height:0; }
   aside { background:#1d2430; color:#dfe4ec; padding:16px 12px; display:flex; flex-direction:column; gap:6px; }
   aside h1 { font-size:15px; margin:0 0 12px; letter-spacing:.5px; }
-  .proj { padding:8px 10px; border-radius:8px; cursor:pointer; }
+  .side-head { display:flex; align-items:center; justify-content:space-between; margin:0 0 12px; }
+  .side-head h1 { margin:0; }
+  #addProj { background:#2a3342; color:#dfe4ec; border-color:#3a4456; font-size:12px; padding:3px 9px; }
+  #addProj:hover { border-color:#8fb0f5; }
+  #projects { overflow-y:auto; display:flex; flex-direction:column; gap:4px; }
+  .proj { position:relative; padding:8px 26px 8px 10px; border-radius:8px; cursor:pointer; }
+  .proj .rm { position:absolute; right:6px; top:7px; border:0; background:transparent; color:inherit; opacity:0; padding:0 4px; font-size:14px; }
+  .proj:hover .rm { opacity:.7; } .proj .rm:hover { opacity:1; }
+  .proj.missing { opacity:.5; }
+  .proj .agents { font-size:11px; opacity:.7; }
+  .empty { font-size:12px; opacity:.7; padding:8px 4px; }
+  #projErr { color:#ffb4b4; font-size:12px; }
   .proj:hover { background:#2a3342; }
   .proj.on { background:var(--accent); color:#fff; }
   .proj small { display:block; opacity:.75; font-size:12px; }
@@ -68,7 +79,8 @@
 </head>
 <body>
 <aside>
-  <h1>ADF Desktop</h1>
+  <div class="side-head"><h1>ADF Desktop</h1><button id="addProj" title="選擇專案資料夾">＋ 新增專案</button></div>
+  <div id="projErr"></div>
   <div id="projects"></div>
   <div class="env" id="env"></div>
 </aside>
@@ -122,19 +134,51 @@ async function init() {
   await new Promise(r => window.pywebview ? r() : window.addEventListener('pywebviewready', r));
   const env = await pywebview.api.env_info();
   $('env').innerText = `AI：${env.agent}\n計費：${env.billing}\nNode.js：${env.node ? '已安裝' : '未安裝'}`;
-  const list = await pywebview.api.list_projects();
-  for (const p of list) {
-    const d = document.createElement('div'); d.className = 'proj';
-    d.innerHTML = `${p.name}<small>${{installed: 'ADF v' + p.version, legacy: '舊版痕跡', not_installed: '未安裝'}[p.state]}</small>`;
-    d.onclick = () => selectProject(p, d);
-    $('projects').appendChild(d);
+  renderProjects(await pywebview.api.list_projects());
+}
+const STATE_LABEL = p => !p.exists ? '找不到資料夾' : {installed: 'ADF v' + p.version, legacy: '舊版痕跡', not_installed: '未安裝 ADF'}[p.state];
+function renderProjects({projects, last}, selectPath) {
+  const box = $('projects'); box.innerHTML = '';
+  if (!projects.length) {
+    box.innerHTML = '<div class="empty">尚未加入專案。<br>按「＋ 新增專案」選擇專案資料夾。</div>';
+    current = null; $('title').innerText = '請選擇專案'; $('panel').innerText = '（選擇專案後顯示，不經 AI、不耗額度）';
+    return;
   }
+  let pick = null;
+  for (const p of projects) {
+    const d = document.createElement('div'); d.className = 'proj' + (p.exists ? '' : ' missing'); d.title = p.path;
+    d.innerHTML = `<span class="nm"></span><small></small><div class="agents"></div><button class="rm" title="從清單移除（不刪除檔案）">×</button>`;
+    d.querySelector('.nm').textContent = p.name;
+    d.querySelector('small').textContent = STATE_LABEL(p);
+    d.querySelector('.agents').textContent = p.state === 'installed' ? 'Skill：' + (p.agents.join('、') || '—') : '';
+    d.onclick = () => selectProject(p, d);
+    d.querySelector('.rm').onclick = ev => { ev.stopPropagation(); removeProject(p); };
+    box.appendChild(d);
+    if (p.path === (selectPath || last) || (current && p.path === current.path && !selectPath)) pick = [p, d];
+  }
+  if (pick) selectProject(...pick); else if (!current) selectProject(projects[0], box.firstElementChild);
 }
 async function selectProject(p, el) {
   document.querySelectorAll('.proj').forEach(x => x.classList.remove('on')); el.classList.add('on');
+  if (current && current.path === p.path && $('chat').childElementCount) { current = p; return; }
   current = p; $('title').innerText = p.name; $('chat').innerHTML = '';
-  add('msg bot', `已切換到「${p.name}」。可以直接問我 ADF 相關問題，或點下方快捷按鈕。`);
+  pywebview.api.select_project(p.path);
+  if (p.state === 'installed' && p.exists) add('msg bot', `已切換到「${p.name}」。可以直接問我 ADF 相關問題，或點下方快捷按鈕。`);
+  else add('msg bot', `「${p.name}」${STATE_LABEL(p)}，目前只能查看狀態，無法對話。`);
   loadStatus();
+}
+async function addProject() {
+  $('projErr').textContent = '';
+  const r = await pywebview.api.choose_folder();
+  if (r.cancelled) return;
+  if (r.error) { $('projErr').textContent = r.error; return; }
+  current = null; renderProjects(r, r.path);
+}
+async function removeProject(p) {
+  if (!confirm(`從清單移除「${p.name}」？
+只會移除登錄，不會刪除專案檔案。`)) return;
+  if (current && current.path === p.path) { current = null; $('chat').innerHTML = ''; }
+  renderProjects(await pywebview.api.remove_project(p.path));
 }
 async function loadStatus() {
   if (!current) return;
@@ -149,6 +193,7 @@ async function loadStatus() {
 }
 function send(text) {
   if (!current || busy || !text.trim()) return;
+  if (current.state !== 'installed' || !current.exists) { add('msg bot', '此專案尚未安裝 ADF，無法對話。'); return; }
   add('msg user', text); botMsg = null;
   pywebview.api.send(current.path, text);
 }
@@ -200,6 +245,7 @@ window.onAgentEvent = e => {
 $('form').onsubmit = ev => { ev.preventDefault(); send($('input').value); $('input').value = ''; };
 $('input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); $('form').requestSubmit(); } };
 $('refresh').onclick = loadStatus;
+$('addProj').onclick = addProject;
 document.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => send(b.dataset.quick));
 init();
 </script>
