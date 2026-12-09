@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>ADF Desktop</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="side">
+  <div class="brand"><b>ADF Desktop</b><small>專案助手：看進度、問問題、做決定</small></div>
+  <div class="side-actions">
+    <button id="btnClone" title="從 Git repository 下載專案">＋ Clone 專案</button>
+    <button id="btnAdd" title="加入電腦上已有的專案資料夾">＋ 加入資料夾</button>
+  </div>
+  <div id="projects"></div>
+  <div class="profile">
+    <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
+    <label>我的角色<select id="role"></select></label>
+    <div class="env" id="env"></div>
+  </div>
+</aside>
+
+<main>
+  <div class="head">
+    <svg id="robot" class="idle" viewBox="0 0 100 100" aria-label="ADF 助手">
+      <line x1="50" y1="6" x2="50" y2="18" stroke="#5b6574" stroke-width="3"/>
+      <circle class="lamp" cx="50" cy="6" r="5"/>
+      <rect x="18" y="18" width="64" height="46" rx="14" fill="#dfe7f5" stroke="#5b6574" stroke-width="3"/>
+      <g class="eye"><circle cx="37" cy="40" r="6" fill="#1d2430"/></g>
+      <g class="eye"><circle cx="63" cy="40" r="6" fill="#1d2430"/></g>
+      <g class="x" stroke="#d64545" stroke-width="3"><path d="M32 35l10 10M42 35l-10 10M58 35l10 10M68 35l-10 10"/></g>
+      <rect x="40" y="52" width="20" height="4" rx="2" fill="#5b6574"/>
+      <rect x="28" y="66" width="44" height="30" rx="8" fill="#2f6fed"/>
+      <text x="50" y="86" text-anchor="middle" font-size="11" font-weight="700" fill="#fff" font-family="sans-serif">ADF</text>
+      <text class="qmark" x="86" y="22" font-size="22" font-weight="700" fill="#1f9d55">?</text>
+    </svg>
+    <div class="title"><b id="title">請選擇或加入專案</b><div id="status">待命中</div></div>
+    <div class="ai">
+      <label>AI<select id="agent"></select></label>
+      <label>模型<input id="model" list="modelList" placeholder="預設" size="14"><datalist id="modelList"></datalist></label>
+      <label class="toggle" title="關閉時 AI 只能讀取，不會修改專案檔案"><input type="checkbox" id="allowWrite"> 允許修改檔案</label>
+    </div>
+  </div>
+  <div class="toolbar">
+    <button id="btnNew" title="開始新的對話（AI 會忘記前面的內容）">新對話</button>
+    <button id="btnExport" title="把目前對話存到專案的 .adf-desktop/discussions/">匯出對話</button>
+    <button id="btnStop" disabled>停止</button>
+  </div>
+  <div id="chats"></div>
+  <div class="quick" id="quick"></div>
+  <form id="form"><textarea id="input" placeholder="用你自己的話問就可以，例如「登入功能現在做到哪裡？」（Enter 送出、Shift+Enter 換行）"></textarea><button class="primary" id="sendBtn">送出</button></form>
+</main>
+
+<section id="panel">
+  <nav class="tabs">
+    <button data-tab="status" class="on">進度</button>
+    <button data-tab="issues">待確認 <span id="issueCount" class="count"></span></button>
+    <button data-tab="git">Git</button>
+    <button data-tab="glossary">詞彙</button>
+  </nav>
+  <div class="tab on" id="tab-status"><p class="mute">選擇專案後顯示。進度、待確認、Git、詞彙都不經 AI、不耗額度。</p></div>
+  <div class="tab" id="tab-issues"></div>
+  <div class="tab" id="tab-git"></div>
+  <div class="tab" id="tab-glossary">
+    <input id="gSearch" placeholder="搜尋詞彙，例如 BLOCKED、規則、驗收">
+    <div id="gList"></div>
+  </div>
+</section>
+
+<dialog id="cloneDlg">
+  <form method="dialog" id="cloneForm">
+    <h3>從 Git Clone 專案</h3>
+    <label>Repository 網址<input id="cloneUrl" required placeholder="https://github.com/組織/專案.git"></label>
+    <label>放在哪個資料夾<span class="row"><input id="cloneParent"><button type="button" id="cloneBrowse">選擇…</button></span></label>
+    <label>專案資料夾名稱<input id="cloneName" placeholder="預設取 repository 名稱"></label>
+    <p class="mute">私有 repository 需要先在終端機完成一次 git 登入（或設定 SSH 金鑰）。</p>
+    <pre id="cloneLog" hidden></pre>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" id="cloneGo" value="go">開始 Clone</button></div>
+  </form>
+</dialog>
+
+<dialog id="respDlg">
+  <form method="dialog" id="respForm">
+    <h3>回應待確認事項</h3>
+    <p id="respIssue" class="issue-title"></p>
+    <div id="respChoices"></div>
+    <label>補充說明（選填）<textarea id="respNote" rows="3" placeholder="例如：已和客戶確認，過渡期顯示提示頁即可"></textarea></label>
+    <label class="toggle"><input type="checkbox" id="respAsk" checked> 送出後請 AI 依我的回應建議處理方式</label>
+    <p class="mute">回應會以你的名字記錄在專案的 <code>.adf-desktop/responses.jsonl</code>，提交到 git 後團隊都看得到。這是討論紀錄，不是 ADF 的正式核准。</p>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">送出回應</button></div>
+  </form>
+</dialog>
+
+<script src="md.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

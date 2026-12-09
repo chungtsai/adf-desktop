@@ -1,0 +1,224 @@
+"""ADF Desktop：pywebview 視窗與 JS API。
+
+  python -m adf_desktop [<專案目錄> ...] [--agent mock]
+
+js_api 物件的公開屬性會被遞迴展開給 JS，內部物件一律用 _ 開頭。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import webview
+
+from . import gitops, project as proj, prompts, responses
+from .agents import AgentRunner, make_agent
+from .config import ROLES, Store, agents
+
+UI = Path(__file__).parent / "ui" / "index.html"
+
+
+class Api:
+    def __init__(self, store: Store):
+        self._store = store
+        self._window: webview.Window | None = None
+        self._runner = AgentRunner(self._emit)
+        self._agents: dict[tuple[str, str, str], object] = {}
+        self._glossary: dict[str, dict] = {}
+        self._info: dict[str, dict] = {}
+        self._events: list[dict] = []
+        self._lock = threading.Lock()
+
+    def _emit(self, event: dict) -> None:
+        self._events.append(event)
+        if self._window:
+            self._window.evaluate_js(f"window.onAgentEvent({json.dumps(event, ensure_ascii=False)})")
+
+    def _project(self, path: str) -> dict:
+        info = proj.detect(path)
+        self._info[path] = info
+        return info
+
+    def _gloss(self, path: str) -> dict:
+        if path not in self._glossary:
+            self._glossary[path] = proj.glossary(self._info.get(path) or self._project(path))
+        return self._glossary[path]
+
+    # ---- 啟動資料與設定 ----
+    def init_state(self) -> dict:
+        return {
+            "projects": [self._project(p["path"]) for p in self._store.projects],
+            "settings": self._store.settings,
+            "agents": [{k: a.get(k) for k in ("id", "label", "kind", "available", "hint", "models")} for a in agents()],
+            "roles": ROLES,
+            "decisions": responses.DECISIONS,
+            "quick": prompts.QUICK,
+            "env": {"node": bool(shutil.which("node")), "git": bool(shutil.which("git")),
+                    "billing": "API 金鑰" if os.environ.get("ANTHROPIC_API_KEY") else "Claude 訂閱登入"},
+        }
+
+    def save_settings(self, changes: dict) -> dict:
+        return self._store.update_settings(changes)
+
+    # ---- 專案 ----
+    def choose_folder(self) -> str | None:
+        r = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        return r[0] if r else None
+
+    def add_project(self, path: str | None = None) -> dict:
+        path = path or self.choose_folder()
+        if not path:
+            return {"cancelled": True}
+        if not Path(path).is_dir():
+            return {"error": f"找不到資料夾：{path}"}
+        entry = self._store.add_project(path)
+        return self._project(entry["path"])
+
+    def remove_project(self, path: str) -> bool:
+        self._store.remove_project(path)
+        return True
+
+    def clone_project(self, url: str, parent: str, name: str = "") -> dict:
+        r = gitops.clone(url, parent or self._store.settings["workspace"], name)
+        if r.get("ok"):
+            self._store.update_settings({"workspace": str(Path(r["path"]).parent)})
+            self._store.add_project(r["path"])
+            r["project"] = self._project(r["path"])
+        return r
+
+    def project_status(self, path: str) -> dict:
+        info = self._project(path)
+        try:
+            data = proj.raw_report(info)
+        except Exception as e:  # noqa: BLE001
+            return {"info": info, "error": str(e)}
+        items = proj.issues(data)
+        history = responses.latest_by_issue(path)
+        for it in items:
+            it["responses"] = history.get(it["key"], [])
+        return {"info": info, "report": proj.summarize(data), "issues": items}
+
+    def open_report(self, path: str, external: bool = False) -> dict:
+        info = self._project(path)
+        out = self._store.dir / "cache" / f"report-{hashlib.sha1(path.encode()).hexdigest()[:12]}.html"
+        try:
+            proj.export_report(info, out)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        if external:
+            opener = "open" if sys.platform == "darwin" else ("xdg-open" if sys.platform.startswith("linux") else None)
+            if opener:
+                subprocess.Popen([opener, str(out)])
+            else:
+                os.startfile(str(out))  # type: ignore[attr-defined]  # Windows
+        else:
+            webview.create_window(f"進度報表－{info['name']}", url=out.as_uri(), width=1280, height=860)
+        return {"ok": True, "file": str(out)}
+
+    def glossary(self, path: str) -> dict:
+        return self._gloss(path)
+
+    # ---- Git ----
+    def git_status(self, path: str) -> dict:
+        return gitops.status(path)
+
+    def git_fetch(self, path: str) -> dict:
+        return gitops.fetch(path)
+
+    def git_pull(self, path: str) -> dict:
+        return gitops.pull(path)
+
+    # ---- 待確認事項的回應 ----
+    def save_response(self, path: str, issue: dict, decision: str, note: str) -> dict:
+        s = self._store.settings
+        try:
+            rec = responses.add(path, issue, decision, note, s.get("user_name", ""), s.get("role", ""))
+        except ValueError as e:
+            return {"error": str(e)}
+        return {"ok": True, "record": rec,
+                "followup": prompts.response_prompt(issue, responses.DECISIONS[decision], note)}
+
+    def save_discussion(self, path: str, markdown: str) -> dict:
+        return {"file": responses.save_discussion(path, markdown, self._store.settings.get("user_name", ""))}
+
+    def issue_prompt(self, issue: dict) -> str:
+        return prompts.issue_prompt(issue, self._store.settings.get("role", "pm"))
+
+    def module_prompt(self, module_id: str) -> str:
+        return prompts.module_prompt(module_id)
+
+    # ---- AI 對話 ----
+    def _agent(self, path: str):
+        s = self._store.settings
+        defn = next((a for a in agents() if a["id"] == s.get("agent")), None)
+        if not defn:
+            raise RuntimeError("請先選擇 AI")
+        if not defn["available"]:
+            raise RuntimeError(f"{defn['label']} 尚未安裝或無法使用。{defn.get('hint', '')}")
+        model = (s.get("models") or {}).get(defn["id"]) or None
+        key = (path, defn["id"], model or "")
+        with self._lock:
+            if key not in self._agents:
+                info = self._info.get(path) or self._project(path)
+                ctx = lambda settings, _i=info, _p=path, _k=defn["kind"]: prompts.context(  # noqa: E731
+                    _i, settings, self._gloss(_p), _k)
+                self._agents[key] = make_agent(defn, path, model, ctx)
+        return self._agents[key]
+
+    def send(self, path: str, text: str) -> dict:
+        try:
+            agent = self._agent(path)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        if not self._runner.send(agent, text, dict(self._store.settings)):
+            return {"error": "AI 還在處理上一則訊息"}
+        return {"ok": True}
+
+    def answer(self, req_id: str, value) -> None:
+        self._runner.answer(req_id, value)
+
+    def stop(self, path: str) -> None:
+        for (p, _, _), agent in self._agents.items():
+            if p == path:
+                self._runner.cancel(agent)
+
+    def new_conversation(self, path: str) -> None:
+        with self._lock:
+            for key in [k for k in self._agents if k[0] == path]:
+                self._runner.close(self._agents.pop(key))
+
+    def _shutdown(self) -> None:
+        for agent in list(self._agents.values()):
+            self._runner.close(agent)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    store = Store()
+    if "--agent" in args:
+        i = args.index("--agent")
+        store.update_settings({"agent": args[i + 1]})
+        del args[i:i + 2]
+    for a in args:
+        if not a.startswith("--"):
+            store.add_project(a)
+    api = Api(store)
+    api._window = webview.create_window("ADF Desktop", str(UI), js_api=api, width=1360, height=860,
+                                        min_size=(1040, 640))
+    api._window.events.closing += api._shutdown
+    selftest = os.environ.get("ADF_DESKTOP_SELFTEST")
+    if selftest:
+        from .selftest import run as run_selftest
+        webview.start(run_selftest, (api, selftest))
+    else:
+        webview.start()
+
+
+if __name__ == "__main__":
+    main()

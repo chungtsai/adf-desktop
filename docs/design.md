@@ -1,6 +1,6 @@
 # ADF Desktop — 設計與可行性分析
 
-> 狀態：DRAFT（設計階段，尚未實作）
+> 狀態：DRAFT（MVP 實作中，程式在 `adf_desktop/`，見第 11 節）
 > 對象框架：ADF v5.8.0（`chungtsai/adf-framework`，35 支 Skill）
 > 日期：2026-12-08
 
@@ -360,3 +360,23 @@ PoC 期間的發現：
 2. 是否需要支援 Codex（`.agents/skills/`）？
 3. 規則表是否要提交到 git 供團隊共用（本設計預設要）？
 4. 腳本來源：一律從 GitHub tag 下載，或公司內網需指定鏡像／本機 `adf-framework`？
+
+## 11. 實作狀態（2026-12-09，`adf_desktop/`）
+
+目標使用者調整為**不熟悉 ADF 的 SA、PM 等非工程角色**，多方參與同一專案。本輪實作：
+
+| 項目 | 實作 | 驗證 |
+|---|---|---|
+| Git | Clone（網址＋存放位置，`GIT_TERMINAL_PROMPT=0` 不卡帳密）、狀態、最近提交、fetch、`pull --ff-only`；不提供 push | 單元測試（clone sample 副本） |
+| 進度 | `report.mjs --json --no-git` 摘要；完整報表以 `--out --no-open` 匯出離線單檔（不建立快照，測試確認 sample `git status` 不變） | 單元測試、畫面自動化 |
+| 待確認與回應 | Gate HUMAN／BLOCKED、ERROR／WARN、Blocker、未回答問題；回應以名字＋角色寫入 `<專案>/.adf-desktop/responses.jsonl`（只新增），可接著請 AI 依回應建議處理方式。不是 ADF 核准 | 單元測試 |
+| 詞彙 | 執行期讀專案 `adf-tech/assets/site/index.html` 的 `terms`（不另抄）；對話與面板中的術語加虛線提示；同一份詞彙注入 AI 情境 | 單元測試、畫面 |
+| 角色與說法 | 情境說明依角色調整；要求「術語（白話）」、「📘 對應的 ADF 說法」、說明下一步由誰做 | Claude、agy 實測 |
+| AI 切換 | Claude SDK、ACP（Codex adapter、agy、Gemini、Grok，可在 `~/.adf-desktop/agents.json` 覆寫指令或新增）、模擬 | 假 ACP agent 單元測試；Claude（haiku）25 秒、agy 57 秒實測 |
+| 權限 | 預設唯讀：Claude 寫入工具直接拒絕、ACP 切 plan 並拒絕編輯；唯讀指令（ls、cat、git log、ADF scripts）自動允許；`git push`、`rm -r`、改 `.adf/`、`skills-lock.json`、`report.mjs` 非 `--json` 拒絕 | 單元測試 |
+
+實測發現：
+- agy 會把過長的工具輸出存檔再用 `node -e` 解析；被拒絕後整回合沒有文字。對策：情境說明要求用讀檔工具、不寫臨時腳本；回合沒有文字時畫面提示。
+- Gemini CLI 個人帳號已停止支援（`session/new` 回錯誤，要求改用 Antigravity），錯誤訊息直接顯示給使用者。
+- 第一次啟動 WebKit 可能超過 pywebview 預設的 20 秒等待。
+- 尚未做：安裝／更新 ADF 按鈕、規則表、對話續接、打包。
