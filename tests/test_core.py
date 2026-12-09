@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 SAMPLE = Path(os.environ.get("ADF_SAMPLE", ROOT.parent / "ADF-sample-"))
 
-from adf_desktop import auth, files, gitops, project as proj, prompts, responses  # noqa: E402
+from adf_desktop import auth, clips, files, gitops, project as proj, prompts, responses  # noqa: E402
 from adf_desktop.agents.acp import AcpAgent, parse_questions  # noqa: E402
 from adf_desktop.agents.runner import AgentRunner, check_command  # noqa: E402
 
@@ -193,6 +193,107 @@ class ChatStyleTest(unittest.TestCase):
         self.assertIn("<adf-desktop-style>", prompts_sent[2])
         self.assertIn("逐步引導", prompts_sent[2])
         self.assertTrue(prompts_sent[2].endswith("三"))
+
+
+class ClipsTest(unittest.TestCase):
+    """補充詞（設計 12.3）：個人存放、釘選、200 筆上限、Module 偵測；回應紀錄的 quotes 欄位。"""
+
+    MODS = ["admin-auth", "admin", "order-query"]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = os.environ.get("ADF_DESKTOP_HOME")
+        os.environ["ADF_DESKTOP_HOME"] = str(Path(self.tmp.name) / "home")
+        self.project = str(Path(self.tmp.name) / "proj")
+        Path(self.project).mkdir()
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("ADF_DESKTOP_HOME", None)
+        else:
+            os.environ["ADF_DESKTOP_HOME"] = self.old
+        self.tmp.cleanup()
+
+    def test_detect_module(self):
+        self.assertEqual(clips.detect_module(["請看 admin-auth 的設計"], self.MODS), "admin-auth", "整個詞相符，不會只認 admin")
+        self.assertEqual(clips.detect_module(["order-query 與 admin"], self.MODS), "order-query", "取最早出現的")
+        self.assertEqual(clips.detect_module(["admin-authx 與 xadmin"], self.MODS), "")
+        self.assertEqual(clips.detect_module(["沒有提到", "admin 的問題"], self.MODS), "admin", "內容沒有時看提問")
+
+    def test_add_update_remove(self):
+        with self.assertRaises(ValueError):
+            clips.add(self.project, {"text": "  "}, self.MODS)
+        c = clips.add(self.project, {"text": "依 admin-auth 的 BR-003，過渡期顯示提示頁<adf-desktop-style>x</adf-desktop-style>",
+                                     "question": "登入\n現在做到哪裡？", "agent": "claude", "title": "過渡期",
+                                     "source": "selection"}, self.MODS)
+        self.assertEqual(c["module"], "admin-auth")
+        self.assertNotIn("adf-desktop", c["text"], "去掉控制標籤")
+        self.assertEqual(c["question"], "登入 現在做到哪裡？")
+        self.assertEqual((c["agent"], c["title"], c["pinned"]), ("claude", "過渡期", False))
+        self.assertTrue(c["time"])
+        self.assertEqual(clips.add(self.project, {"text": "x", "module": "不存在", "source": "?"}, self.MODS)["module"], "")
+        self.assertEqual(clips.add(self.project, {"text": "y", "module": "admin"}, self.MODS)["module"], "admin", "使用者指定的優先")
+        self.assertEqual([x["text"] for x in clips.list_clips(self.project)][:2], ["y", "x"], "新的在前")
+        u = clips.update(self.project, c["id"], {"pinned": True, "title": "新標題" * 20, "module": ""}, self.MODS)
+        self.assertTrue(u["pinned"])
+        self.assertEqual(len(u["title"]), clips.MAX_TITLE)
+        self.assertEqual(u["module"], "")
+        with self.assertRaises(ValueError):
+            clips.update(self.project, c["id"], {"module": "nope"}, self.MODS)
+        with self.assertRaises(ValueError):
+            clips.update(self.project, "nope", {"pinned": True}, self.MODS)
+        self.assertTrue(clips.remove(self.project, c["id"]))
+        self.assertFalse(clips.remove(self.project, c["id"]))
+        self.assertTrue(str(clips.store_file(self.project)).startswith(os.environ["ADF_DESKTOP_HOME"]), "存在個人資料夾")
+        self.assertFalse((Path(self.project) / ".adf-desktop").exists(), "不寫入專案")
+
+    def test_limit_keeps_pinned(self):
+        first = clips.add(self.project, {"text": "最早，釘選"}, self.MODS)
+        clips.update(self.project, first["id"], {"pinned": True}, self.MODS)
+        oldest = clips.add(self.project, {"text": "最早，未釘選"}, self.MODS)
+        for i in range(clips.MAX_UNPINNED):
+            clips.add(self.project, {"text": f"第 {i} 筆"}, self.MODS)
+        items = clips.list_clips(self.project)
+        self.assertEqual(sum(not c["pinned"] for c in items), clips.MAX_UNPINNED)
+        ids = {c["id"] for c in items}
+        self.assertIn(first["id"], ids, "釘選的不會被刪")
+        self.assertNotIn(oldest["id"], ids, "超過上限刪最舊的未釘選")
+        self.assertEqual(items[0]["text"], f"第 {clips.MAX_UNPINNED - 1} 筆")
+
+    def test_api(self):
+        from adf_desktop.app import Api
+        from adf_desktop.config import Store
+        api = Api(Store())
+        api._info[self.project] = {"modules": self.MODS}
+        api._store.update_settings({"agent": "mock"})
+        r = api.clips_add(self.project, {"text": "order-query 的查詢條件"})
+        self.assertEqual((r["clip"]["agent"], r["clip"]["module"]), ("mock", "order-query"), "沒給 AI 時用目前設定")
+        self.assertIn("error", api.clips_add(self.project, {"text": ""}))
+        self.assertTrue(api.clips_update(self.project, r["clip"]["id"], {"pinned": True})["clip"]["pinned"])
+        self.assertIn("error", api.clips_update(self.project, "nope", {}))
+        self.assertEqual(len(api.clips_list(self.project)), 1)
+        self.assertTrue(api.clips_remove(self.project, r["clip"]["id"])["ok"])
+        self.assertEqual(api.clips_list(self.project), [])
+
+    def test_responses_quotes_old_and_new(self):
+        f = Path(self.project) / responses.FILE
+        f.parent.mkdir(parents=True)
+        old = {"time": "2026-12-01T10:00:00+08:00", "issue": "k1", "module": "admin-auth", "code": "G-01",
+               "title": "t", "decision": "confirmed", "note": "", "author": "小明", "role": "pm"}
+        f.write_text(json.dumps(old, ensure_ascii=False) + "\n壞掉的一行\n", "utf-8")
+        issue = {"key": "k1", "module": "admin-auth", "code": "G-01", "title": "t"}
+        rec = responses.add(self.project, issue, "need_dev", "過渡期顯示提示頁（摘自 AI 回覆，12/09 10:31）", "小華", "sa",
+                            [{"source": "ai", "agent": "claude", "time": "2026-12-09T10:31:00+08:00", "x": 1},
+                             {"source": "human"}, "bad"])
+        self.assertEqual(rec["quotes"], [{"source": "ai", "agent": "claude", "time": "2026-12-09T10:31:00+08:00"}])
+        no_quote = responses.add(self.project, issue, "confirmed", "", "小華", "sa", [{"source": "ai"}])
+        self.assertNotIn("quotes", no_quote, "沒有補充說明時不記 quotes")
+        hist = responses.latest_by_issue(self.project)["k1"]
+        self.assertEqual([h["author"] for h in hist], ["小明", "小華", "小華"])
+        self.assertNotIn("quotes", hist[0], "舊紀錄照常讀取")
+        self.assertEqual(hist[1]["quotes"][0]["agent"], "claude")
+        lines = f.read_text("utf-8").splitlines()
+        self.assertEqual(lines[0], json.dumps(old, ensure_ascii=False), "只新增、不改寫舊紀錄")
 
 
 class LinksAndFilesTest(unittest.TestCase):

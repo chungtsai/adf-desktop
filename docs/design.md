@@ -488,6 +488,17 @@ PoC 期間的發現：
 
 **新增 API**：`clips_list(path)`、`clips_add(path, clip)`、`clips_update(path, id, changes)`、`clips_remove(path, id)`；程式放 `adf_desktop/clips.py`。
 
+**實作補充**（與上面不同或補充的地方）：
+
+- 一筆補充詞：`{id, text, title, pinned, module, agent, source, question, time}`。`source` 是 `selection`／`message`／`adf_terms`／`option`；內容上限 8000 字、標題 40 字、提問摘要 120 字（單行）；存下時去掉 `<adf-desktop-*>` 控制標籤。`clips_update` 只改標題、釘選與 Module，不改內容。
+- Module 偵測：在內容、再在前一則提問中找專案 `modules` 清單的 ID（整個詞相符，`admin` 不會比對到 `admin-auth`），取第一段文字中最早出現的；存檔對話框先顯示偵測結果（前端用同一條規則），可改選或不指定，後端仍會檢查 Module 存在。
+- 來源 AI 記錄**產生那則訊息時**選用的 AI（訊息上的 `data-agent`），不是存檔當下的設定。
+- 提問卡片的「存」按鈕放在標籤含「推薦／建議／recommend」的選項旁，沒有標示時放在第一個選項旁；選項送出後仍可存。
+- 選取文字：只在 AI 訊息內有效（歡迎訊息除外）。WebKit 選取跨表格儲存格時 `Selection.toString()` 可能是空字串，改從 Range 的畫面文字取（保留儲存格之間的 Tab），才能偵測到表格中的 Module ID。
+- 「補充詞」分頁：依 Module 分組（有釘選的組排前面、「未指定 Module」最後），組內釘選在前、再依時間新到舊；每筆另有「編輯」（標題、Module、釘選，沿用存檔對話框）與 📌 切換釘選。內容中的檔案路徑與網址沿用 12.6 的連結處理。
+- 回應對話框：補充詞依「同 Module → 釘選 → 新到舊」排序並可搜尋；插入時文字後加「（摘自 AI 回覆，MM/DD HH:mm）」，時間是補充詞存下的時間。送出時只記錄**仍留在補充說明中**的摘錄（使用者刪掉的不算）；補充說明是空的就不寫 `quotes`。待確認分頁的回應以紫色「含 AI 摘錄」標示，滑過顯示 AI 與時間。
+- 新對話：只有在有釘選補充詞時才跳出確認框（預設勾選帶入）。背景**不另開通道**，而是附在下一則訊息前面（最多 6000 字，以分隔線和使用者的訊息分開），對話中顯示「下一則訊息會附上 N 則…」並可「不要帶入」；使用者訊息下方標示「＋ 背景：N 則釘選補充詞」，匯出對話時包含背景全文。訊息因未登入等原因沒送出時保留背景，送出成功後才清除。
+
 ### 12.4 進度：最後異動時間與帳號（來自 git）
 
 `report.mjs` 以 `--no-git` 執行（較快、不受 git 影響），git 資訊由 App 另外取得並合併到卡片。
@@ -606,7 +617,8 @@ PoC 期間的發現：
 | 12.5 節點查詢 | ✅ 已實作 | `adf_desktop/scripts/timeline.mjs`、`project.timeline`／`module_timeline`、進度分頁查詢列與「查看節點」 | 純邏輯測試（退回再完成、無法解析的版本、未提交）、暫存 repo 測試、畫面自測 |
 | 12.2 對話策略 | ✅ 已實作 | `prompts.STYLE_FIELDS`／`STYLE_PRESETS`／`style_section`、`Api.save_chat_style`／`delete_chat_style`／`style_preview`、ACP 以 `style_key` 判斷補送；工具列「對話方式」與設定對話框 | 單元測試（角色預設、欄位驗證、補充指示清理、偏好在限制之後、存取刪除、ACP 只在策略或角色改變時補送）；畫面自測（模擬 AI 回覆顯示目前策略） |
 | 12.6 連結開啟與唯讀預覽 | ✅ 已實作（編輯留待第 5 步） | `adf_desktop/files.py`（`resolve`／`read_file`／`read_image`／`open_external`／`open_with_system`）、`md.js` 輸出 `data-href`／`data-src`、`app.js` 的 `linkify` 與文件檢視器 | 單元測試（網址 scheme、行號／`#L`／錨點、Module 根目錄與 Module 資料夾相對路徑、`..`／symlink／專案外、二進位與 2 MB 上限、BOM 與換行、md 不輸出 `href`／`src`）；畫面自測（對話中的檔案與網址連結、原始內容第 12 行標示、預覽、多頁籤） |
-| 12.3、12.6 編輯、12.1 | 未開始 | | |
+| 12.3 補充詞 | ✅ 已實作 | `adf_desktop/clips.py`（`list_clips`／`add`／`update`／`remove`／`detect_module`）、`Api.clips_*`、`responses.add(..., quotes)`；`app.js` 的選取浮動按鈕、訊息與 ADF 說法、推薦選項的「存」、「補充詞」分頁、回應對話框的補充詞清單、新對話帶入釘選 | 單元測試（新增與清理、釘選、超過 200 筆刪最舊未釘選、Module 整詞偵測與提問後援、API、`responses.jsonl` 舊紀錄與壞行照常讀取、`quotes` 只留 AI 來源且只新增不改寫）；畫面自測（選取表格列 → 存成補充詞並偵測 Module → 插入對話與「用這段繼續問」→ 回應對話框插入並寫入 `quotes` → 待確認標示 → 新對話帶入釘選）；1360／1040 寬度各分頁與回應對話框沒有橫向捲動、沒有 console error |
+| 12.6 編輯、12.1 | 未開始 | | |
 
 實作補充：
 - `report.mjs` 的 Stage `state` 實際只有 `done`／`review`／`failed`／`na`／`pending`；卡片色塊補上 `failed`、`na` 與目前節點外框。
