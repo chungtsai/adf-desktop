@@ -40,6 +40,7 @@
     <button id="btnNew" title="開始新的對話（AI 會忘記前面的內容）">新對話</button>
     <button id="btnExport" title="把目前對話存到專案的 .adf-desktop/discussions/">匯出對話</button>
     <button id="btnStop" disabled>停止</button>
+    <span class="style-pick"><label title="只影響你自己的對話，不會改到專案或其他人">對話方式<select id="style"></select></label><button type="button" id="btnStyle" title="調整對話方式">調整</button></span>
   <div class="ai">
       <label>AI<select id="agent"></select></label>
       <button type="button" id="agentBadge" class="badge checking" title="AI 登入狀態">● 檢查中</button>
@@ -89,6 +90,19 @@
     <label class="toggle"><input type="checkbox" id="respAsk" checked> 送出後請 AI 依我的回應建議處理方式</label>
     <p class="mute">回應會以你的名字記錄在專案的 <code>.adf-desktop/responses.jsonl</code>，提交到 git 後團隊都看得到。這是討論紀錄，不是 ADF 的正式核准。</p>
     <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">送出回應</button></div>
+  </form>
+</dialog>
+
+<dialog id="styleDlg">
+  <form method="dialog" id="styleForm">
+    <h3>對話方式</h3>
+    <p class="mute" style="margin:0">每個人習慣不同：這裡的設定只影響你自己和 AI 的對話，存在這台電腦，不會改到專案或其他人。ADF 的限制（例如不能代替人核准）一律優先。</p>
+    <label>從範本開始<select id="stBase"></select></label>
+    <label>名稱<input id="stName" maxlength="30" placeholder="例如：給主管看的精簡版"></label>
+    <div id="stFields" class="st-fields"></div>
+    <label>補充指示（選填）<textarea id="stExtra" rows="2" maxlength="500" placeholder="例如：金額一律用千分位；先列出風險再說明"></textarea><small id="stCount" class="mute"></small></label>
+    <details><summary>實際送給 AI 的說明</summary><pre id="stPreview"></pre></details>
+    <div class="actions"><button type="button" id="stDelete" class="danger">刪除</button><span style="flex:1"></span><button value="cancel" formnovalidate>取消</button><button type="button" id="stSaveAs">另存新的</button><button type="button" class="primary" id="stSave">儲存並使用</button></div>
   </form>
 </dialog>
 

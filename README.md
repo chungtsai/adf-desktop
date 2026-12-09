@@ -13,6 +13,7 @@
 | 回應紀錄 | 以名字與角色記錄在專案的 `.adf-desktop/responses.jsonl`（只新增），提交到 git 後多方都看得到。這是討論紀錄，**不是** ADF 的核准 | 否 |
 | Git | 遠端、分支、與遠端差多少、本機修改、最近提交；檢查更新、拉取（只做快轉）。不提供 push | 否 |
 | 詞彙 | 讀專案安裝的 `adf-tech` 網站副本中的術語表（與官方操作台同一份資料）；對話中的 ADF 術語自動加虛線，滑過看解釋 | 否 |
+| 對話方式 | 個人偏好：詳細程度、表格或條列、先講結論、用詞白話程度、一次問一題或一次列全部、是否附 ADF 說法、結尾是否建議下一步，加上自由補充。內建「精簡結論」「表格整理」「逐步引導」「工程細節」四個範本（依角色預設），可另存自己的版本；工具列隨時切換，下一則訊息生效。只存在自己電腦，ADF 的限制一律優先 | 否 |
 | 對話 | 依使用者角色（PM／SA／測試／工程師）調整說法；把日常說法對應成 ADF 說法（Work Type、Intent、Module、Skill）；說明下一步由誰做 | 是 |
 
 AI 預設**唯讀**：只能讀檔與執行 ADF 唯讀工具；寫檔要先開「允許修改檔案」且每次仍會詢問。`git push`、刪除檔案、改 `.adf/`、`skills-lock.json` 一律拒絕；AI 不能把任何 Review／Stage 改成 `APPROVED`。
@@ -82,7 +83,7 @@ ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄
 
 | 位置 | 內容 | 提交 git |
 |---|---|---|
-| `~/.adf-desktop/`（`ADF_DESKTOP_HOME` 可改） | 專案清單、設定、`agents.json`、匯出的報表 | — |
+| `~/.adf-desktop/`（`ADF_DESKTOP_HOME` 可改） | 專案清單、設定（含個人對話方式）、`agents.json`、匯出的報表 | — |
 | `<專案>/.adf-desktop/responses.jsonl` | 待確認事項的回應紀錄 | 是（團隊共用） |
 | `<專案>/.adf-desktop/discussions/` | 「匯出對話」的 Markdown | 依團隊決定 |
 

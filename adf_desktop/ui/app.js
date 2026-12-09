@@ -20,7 +20,7 @@ async function init() {
   }
   const usable = S.agents.find(a => a.id === S.settings.agent && a.available) || S.agents.find(a => a.available);
   $('agent').value = usable.id; if (usable.id !== S.settings.agent) await saveSettings({agent: usable.id});
-  fillModels(); $('allowWrite').checked = !!S.settings.allow_write;
+  fillModels(); fillStyles(); $('allowWrite').checked = !!S.settings.allow_write;
   for (const q of S.quick) {
     const b = document.createElement('button'); b.textContent = q.label; b.dataset.quick = q.label;
     b.onclick = () => q.send ? send(q.text) : ($('input').value = q.text, $('input').focus());
@@ -38,6 +38,94 @@ function fillModels() {
   $('modelList').innerHTML = ''; (a.models || []).forEach(m => $('modelList').append(new Option(m, m)));
   $('model').value = (S.settings.models || {})[a.id] || '';
 }
+
+// ---------- 個人對話策略 ----------
+const presetOf = id => S.styles.presets.find(p => p.id === id);
+const roleStyle = () => presetOf(S.styles.role_default[S.settings.role] || 'concise');
+const customStyles = () => S.settings.chat_styles || [];
+function styleName(id) {
+  if (!id) return roleStyle().name;
+  return (presetOf(id) || customStyles().find(c => c.id === id) || roleStyle()).name;
+}
+function fillStyles() {
+  const sel = $('style'); sel.innerHTML = '';
+  sel.add(new Option(`依角色（${roleStyle().name}）`, ''));
+  const g1 = document.createElement('optgroup'); g1.label = '範本';
+  S.styles.presets.forEach(p => { const o = new Option(p.name, p.id); o.title = p.desc; g1.appendChild(o); });
+  sel.appendChild(g1);
+  if (customStyles().length) {
+    const g2 = document.createElement('optgroup'); g2.label = '我的';
+    customStyles().forEach(c => g2.appendChild(new Option(c.name, c.id)));
+    sel.appendChild(g2);
+  }
+  const want = S.settings.chat_style || '';
+  sel.value = [...sel.options].some(o => o.value === want) ? want : '';
+}
+async function useStyle(id, quiet) {
+  await saveSettings({chat_style: id}); fillStyles();
+  if (current && !quiet) notice(current, `之後改用「${styleName(id)}」對話方式（下一則訊息生效）。`);
+}
+
+let styleEdit = null;  // {id: 自訂策略 id 或 null（以範本為基礎，儲存時另存）}
+function styleForm(base) {
+  $('stName').value = base.custom ? base.name : (base.id ? `我的${base.name}` : '');
+  for (const [k, f] of Object.entries(S.styles.fields)) $('st_' + k).value = base[k] || f.default;
+  $('stExtra').value = base.extra || ''; styleEdit = {id: base.custom ? base.id : null};
+  $('stDelete').hidden = !styleEdit.id; $('stSaveAs').hidden = !styleEdit.id;
+  styleChanged();
+}
+function collectStyle() {
+  const st = {name: $('stName').value.trim(), extra: $('stExtra').value};
+  for (const k of Object.keys(S.styles.fields)) st[k] = $('st_' + k).value;
+  return st;
+}
+let previewTimer = null;
+function styleChanged() {
+  $('stCount').textContent = `${$('stExtra').value.length} / ${S.styles.extra_max}`;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => { $('stPreview').textContent = await api().style_preview(collectStyle()); }, 150);
+}
+function openStyle() {
+  const box = $('stFields');
+  if (!box.childElementCount) {
+    for (const [k, f] of Object.entries(S.styles.fields)) {
+      const l = document.createElement('label'); l.textContent = f.label;
+      const sel = document.createElement('select'); sel.id = 'st_' + k;
+      f.options.forEach(([v, t]) => sel.add(new Option(t, v))); sel.onchange = styleChanged;
+      l.appendChild(sel); box.appendChild(l);
+    }
+    $('stExtra').oninput = styleChanged; $('stName').oninput = styleChanged;
+  }
+  const base = $('stBase'); base.innerHTML = '';
+  S.styles.presets.forEach(p => base.add(new Option(`範本：${p.name}－${p.desc}`, p.id)));
+  customStyles().forEach(c => base.add(new Option(`我的：${c.name}`, c.id)));
+  const cur = S.settings.chat_style || roleStyle().id;
+  base.value = [...base.options].some(o => o.value === cur) ? cur : roleStyle().id;
+  base.onchange = () => {
+    const c = customStyles().find(x => x.id === base.value);
+    styleForm(c ? {...c, custom: true} : presetOf(base.value));
+  };
+  base.onchange();
+  $('styleDlg').showModal();
+}
+async function saveStyle(asNew) {
+  const st = collectStyle();
+  if (!st.name) { alert('請為這個對話方式取個名字'); $('stName').focus(); return; }
+  if (styleEdit.id && !asNew) st.id = styleEdit.id;
+  const r = await api().save_chat_style(st);
+  if (r.error) { alert(r.error); return; }
+  S.settings = r.settings; $('styleDlg').close(); fillStyles();
+  if (current) notice(current, `已儲存「${r.style.name}」並開始使用（下一則訊息生效）。`);
+}
+$('style').onchange = () => useStyle($('style').value);
+$('btnStyle').onclick = openStyle;
+$('stSave').onclick = () => saveStyle(false);
+$('stSaveAs').onclick = () => saveStyle(true);
+$('stDelete').onclick = async () => {
+  if (!styleEdit?.id || !confirm(`刪除「${$('stName').value}」？`)) return;
+  const r = await api().delete_chat_style(styleEdit.id); S.settings = r.settings; $('styleDlg').close(); fillStyles();
+  if (current) notice(current, `已刪除，之後使用「${styleName(S.settings.chat_style)}」對話方式。`);
+};
 
 // ---------- 專案 ----------
 function renderProjects() {
@@ -452,7 +540,10 @@ $('gSearch').oninput = renderGlossary;
 $('form').onsubmit = ev => { ev.preventDefault(); const v = $('input').value; if (v.trim() && !chats[current]?.busy) { $('input').value = ''; send(v); } };
 $('input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); $('form').requestSubmit(); } };
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
-$('role').onchange = () => saveSettings({role: $('role').value});
+$('role').onchange = async () => {
+  await saveSettings({role: $('role').value}); fillStyles();
+  if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);
+};
 $('agent').onchange = async () => {
   await saveSettings({agent: $('agent').value}); fillModels();
   if (current) notice(current, `已切換到 ${agentLabel($('agent').value)}。新的 AI 看不到前面的對話內容，需要的話請把重點再說一次。`);

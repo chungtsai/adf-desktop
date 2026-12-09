@@ -138,6 +138,8 @@ DEFAULT_SETTINGS = {
     "agent": "claude",
     "models": {},
     "allow_write": False,
+    "chat_style": "",       # 個人對話策略 id；空白＝依角色預設（prompts.ROLE_STYLE）
+    "chat_styles": [],      # 自訂策略
     "workspace": str(Path.home() / "ADF-projects"),
 }
 

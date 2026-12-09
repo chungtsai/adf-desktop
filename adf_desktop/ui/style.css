@@ -192,3 +192,15 @@ dialog pre { background:#f6f7f9; padding:8px; border-radius:6px; font-size:12px;
 .result { font-size:13px; padding:6px 8px; border-radius:6px; margin:6px 0 0 !important; }
 .result.ok { background:#e9f7ef; color:#13653a; }
 .result.bad { background:#fdecec; color:#9b2c2c; }
+
+/* 個人對話策略 */
+#styleDlg { width:min(600px,94vw); }
+#styleDlg form { max-height:88vh; overflow-y:auto; }
+.st-fields { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; }
+.st-fields select { width:100%; }
+#stPreview { max-height:220px; }
+button.danger { color:var(--bad); border-color:#f0c4c4; }
+.style-pick { display:flex; gap:4px; align-items:center; font-size:12px; color:var(--mute); margin-left:6px; }
+.style-pick label { display:flex; gap:4px; align-items:center; }
+#style { max-width:140px; font-size:12px; padding:3px 4px; }
+#agent { max-width:170px; } #model { width:96px; }

@@ -62,12 +62,48 @@ class Api:
             "roles": ROLES,
             "decisions": responses.DECISIONS,
             "quick": prompts.QUICK,
+            "styles": {"fields": {k: {"label": v[0], "options": [[o[0], o[1]] for o in v[1]], "default": v[2]}
+                                  for k, v in prompts.STYLE_FIELDS.items()},
+                       "presets": prompts.STYLE_PRESETS, "role_default": prompts.ROLE_STYLE,
+                       "extra_max": prompts.EXTRA_MAX},
             "env": {"node": bool(shutil.which("node")), "git": bool(shutil.which("git")),
                     "billing": "API 金鑰" if os.environ.get("ANTHROPIC_API_KEY") else "Claude 訂閱登入"},
         }
 
     def save_settings(self, changes: dict) -> dict:
         return self._store.update_settings(changes)
+
+    # ---- 個人對話策略 ----
+    def style_preview(self, style: dict | None = None) -> str:
+        """實際送給 AI 的「對話方式」說明。style 為 None 時用目前設定。"""
+        s = dict(self._store.settings)
+        if style is not None:
+            s["chat_style"], s["chat_styles"] = "__preview", [{**style, "id": "__preview"}]
+        return prompts.style_section(s)
+
+    def save_chat_style(self, style: dict) -> dict:
+        """新增或更新自訂策略並設為目前使用；內建範本不能覆寫（以它為基礎另存）。"""
+        name = str(style.get("name") or "").strip()[:30]
+        if not name:
+            return {"error": "請為這個對話方式取個名字"}
+        customs = [c for c in self._store.settings.get("chat_styles") or [] if isinstance(c, dict)]
+        sid = style.get("id") if any(c.get("id") == style.get("id") for c in customs) else None
+        if not sid:
+            n = 1 + max([int(c["id"].split("-")[1]) for c in customs
+                         if str(c.get("id", "")).startswith("custom-") and c["id"].split("-")[1].isdigit()] or [0])
+            sid = f"custom-{n}"
+        rec = {"id": sid, "name": name, **prompts.normalize_style(style)}
+        customs = [rec if c.get("id") == sid else c for c in customs] + ([] if any(c.get("id") == sid for c in customs) else [rec])
+        return {"ok": True, "style": rec,
+                "settings": self._store.update_settings({"chat_styles": customs, "chat_style": sid})}
+
+    def delete_chat_style(self, style_id: str) -> dict:
+        s = self._store.settings
+        customs = [c for c in s.get("chat_styles") or [] if c.get("id") != style_id]
+        changes = {"chat_styles": customs}
+        if s.get("chat_style") == style_id:
+            changes["chat_style"] = ""
+        return {"ok": True, "settings": self._store.update_settings(changes)}
 
     # ---- 專案 ----
     def choose_folder(self) -> str | None:

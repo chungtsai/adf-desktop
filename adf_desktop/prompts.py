@@ -1,7 +1,102 @@
 """給 AI 的情境說明與快捷提問。目標使用者是不熟悉 ADF 的 SA、PM 等非工程角色。"""
 from __future__ import annotations
 
+import json
+import re
+
 from .config import ROLES
+
+# ---- 個人對話策略（設計 12.2）----
+# 欄位：key → (標題, [(值, 選項文字, 給 AI 的句子)], 預設值)。句子固定，使用者只選不寫提示詞。
+STYLE_FIELDS = {
+    "detail": ("詳細程度", [
+        ("brief", "簡短", "回答盡量精簡，正文以 5 行以內為原則；細節等使用者追問再補充。"),
+        ("standard", "標準", "回答長度適中，把重點說清楚即可。"),
+        ("detailed", "詳細教學", "回答要詳細，像教學一樣說明背景、原因並舉例。"),
+    ], "standard"),
+    "format": ("呈現方式", [
+        ("bullets", "條列", "以條列為主。"),
+        ("table", "表格優先", "能比較或列舉的內容優先用表格呈現。"),
+        ("paragraph", "段落", "以完整段落敘述，少用條列。"),
+    ], "bullets"),
+    "opening": ("開頭", [
+        ("conclusion", "先給結論", "第一句先給結論，再說明。"),
+        ("background", "先說背景", "先簡短說明背景與原因，再給結論。"),
+    ], "conclusion"),
+    "wording": ("用詞", [
+        ("plain", "白話優先", "用白話說明；ADF 術語第一次出現時寫成「術語（白話解釋）」。"),
+        ("terms", "保留 ADF 術語", "可以直接使用 ADF 術語（Work Type、Intent、Gate 等），不必每次解釋。"),
+        ("engineer", "工程用語", "使用工程用語，可以直接談檔案、指令與程式碼。"),
+    ], "plain"),
+    "interaction": ("需要我決定時", [
+        ("one", "一次問一題", "需要使用者決定時，一次只問一題，等回答後再問下一題。"),
+        ("all", "一次列出全部", "需要使用者決定時，一次列出所有要決定的事項與選項。"),
+    ], "all"),
+    "mapping": ("附「📘 對應的 ADF 說法」", [
+        ("always", "每次", "每次回答最後都附「📘 對應的 ADF 說法」：Work Type、Intent、相關 Module、建議 Skill。"),
+        ("when_needed", "需要時", "使用者用日常說法描述想做的事時，最後附「📘 對應的 ADF 說法」：Work Type"
+                                  "（NEW／CHANGE／MIGRATION）、Intent、相關 Module、建議 Skill，以及一段可以直接交給工程師或 AI 執行的正式說法。"),
+        ("never", "不要", "不用附「📘 對應的 ADF 說法」，除非使用者要求。"),
+    ], "when_needed"),
+    "closing": ("結尾", [
+        ("next", "建議下一步與負責人", "結尾說清楚下一步「誰」要做什麼：PM、SA、工程師，或 Human 核准者。"),
+        ("none", "不用", "結尾不用另外建議下一步，除非使用者問。"),
+    ], "next"),
+}
+EXTRA_MAX = 500
+STYLE_PRESETS = [
+    {"id": "concise", "name": "精簡結論", "desc": "先講結論、條列重點，適合快速掌握狀況",
+     "detail": "brief", "format": "bullets", "opening": "conclusion", "wording": "plain", "interaction": "all",
+     "mapping": "when_needed", "closing": "next"},
+    {"id": "table", "name": "表格整理", "desc": "能比較的內容都整理成表格，方便貼到文件或簡報",
+     "detail": "standard", "format": "table", "opening": "conclusion", "wording": "terms", "interaction": "all",
+     "mapping": "when_needed", "closing": "next"},
+    {"id": "guide", "name": "逐步引導", "desc": "白話詳細說明，一次問一題，適合第一次使用 ADF",
+     "detail": "detailed", "format": "paragraph", "opening": "background", "wording": "plain", "interaction": "one",
+     "mapping": "always", "closing": "next"},
+    {"id": "engineer", "name": "工程細節", "desc": "直接談檔案、指令與程式，省略白話解釋",
+     "detail": "standard", "format": "bullets", "opening": "conclusion", "wording": "engineer", "interaction": "all",
+     "mapping": "never", "closing": "none"},
+]
+ROLE_STYLE = {"pm": "concise", "sa": "table", "qa": "table", "dev": "engineer", "other": "guide"}
+
+
+def normalize_style(style: dict) -> dict:
+    """只保留已知欄位與合法值；不合法時用預設值。補充指示去掉控制用標籤並限制長度。"""
+    out = {}
+    for key, (_, options, default) in STYLE_FIELDS.items():
+        v = (style or {}).get(key)
+        out[key] = v if v in {o[0] for o in options} else default
+    extra = re.sub(r"</?\s*adf-desktop[^>]*>", "", str((style or {}).get("extra") or "")).strip()
+    out["extra"] = extra[:EXTRA_MAX]
+    return out
+
+
+def active_style(settings: dict) -> dict:
+    """目前使用的策略：chat_style 為空時依角色預設；找不到時回到角色預設。"""
+    sid = settings.get("chat_style") or ""
+    customs = {c.get("id"): c for c in settings.get("chat_styles") or [] if isinstance(c, dict)}
+    presets = {p["id"]: p for p in STYLE_PRESETS}
+    base = customs.get(sid) or presets.get(sid)
+    if not base:
+        base = presets[ROLE_STYLE.get(settings.get("role", "pm"), "concise")]
+        sid = ""
+    return {"id": sid, "name": base.get("name", ""), **normalize_style(base)}
+
+
+def style_section(settings: dict) -> str:
+    style = active_style(settings)
+    lines = [STYLE_FIELDS[k][1][[o[0] for o in STYLE_FIELDS[k][1]].index(style[k])][2] for k in STYLE_FIELDS]
+    body = "\n".join(f"- {x}" for x in lines)
+    role = ROLES.get(settings.get("role", "pm"), settings.get("role"))
+    extra = (f"\n- 使用者補充：{style['extra']}" if style["extra"] else "")
+    return (f"## 對話方式（使用者個人偏好：{style['name'] or '自訂'}）\n"
+            f"以下是這位使用者（{role}）偏好的回答方式；若與上方任何限制或 ADF 規則衝突，以上方為準。\n{body}{extra}")
+
+
+def style_key(settings: dict) -> str:
+    """策略內容的識別（含角色），用來判斷 ACP 是否需要補送。"""
+    return json.dumps([settings.get("role"), active_style(settings)], ensure_ascii=False, sort_keys=True)
 
 ROLE_GUIDE = {
     "pm": "關心時程、風險、誰要做什麼、哪些事要他決定；少講程式細節。",
@@ -33,11 +128,9 @@ def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
 - Skill 目錄：`{skills}`；Module 根目錄：`{root}`；Module：{', '.join(info.get('modules') or []) or '（尚無）'}
 
 ## 回答方式
-1. 一律使用繁體中文。先用一句話給結論，再條列說明。
-2. 第一次出現的 ADF 術語寫成「術語（白話解釋）」，解釋依下方詞彙表，不要自創定義。
-3. 使用者用日常說法描述想做的事時，最後附「📘 對應的 ADF 說法」：Work Type（NEW／CHANGE／MIGRATION）、Intent、相關 Module、建議 Skill，以及一段可以直接交給工程師或 AI 執行的正式說法。
-4. 說清楚下一步「誰」要做：PM、SA、工程師，或 Human 核准者。
-5. 需要使用者做選擇時，提供 2～3 個選項，推薦的放第一個並說明理由，另外保留「先不決定（REVIEW_REQUIRED）」。
+1. 一律使用繁體中文。長度、格式與用詞依最後的「對話方式」。
+2. 解釋 ADF 術語時依下方詞彙表，不要自創定義。
+3. 需要使用者做選擇時，提供 2～3 個選項，推薦的放第一個並說明理由，另外保留「先不決定（REVIEW_REQUIRED）」。
 
 ## 取得資料
 - 進度數字不要自己推算，執行唯讀工具：`node {script}/report.mjs {root} --json --no-git`、`node {script}/module-check.mjs {root}/modules/<id> --gate --json --no-rerun-hooks`。
@@ -50,6 +143,8 @@ def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
 - 不得 git push、刪除 .adf/、修改 skills-lock.json。
 - 目前{'允許' if allow_write else '不允許'}修改專案檔案。{'修改前先說明要改哪些檔案與原因。' if allow_write else '若需要修改，請說明要改什麼並請使用者在畫面上開啟「允許修改檔案」，或交給工程師。'}
 - 只處理此專案的 ADF 工作；其他問題簡短婉拒。
+
+{style_section(settings)}
 
 ## ADF 詞彙表
 {terms or '（此專案沒有安裝 adf-tech，無詞彙表）'}

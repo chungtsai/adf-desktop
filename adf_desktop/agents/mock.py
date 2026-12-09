@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
-from .. import project as proj
+from .. import project as proj, prompts
 from .runner import ADF_SCRIPT, AgentRunner, BaseAgent
 
 
@@ -37,7 +37,7 @@ class MockAgent(BaseAgent):
         t = s["totals"]
         rows = "\n".join(f"| {m['id']} | {m['percent']}% | {m['verdict_text']} | {m['next'] or '—'} |" for m in s["modules"])
         await self._stream(emit, (
-            f"（模擬回覆）**一句話結論：** {t.get('modules')} 個 Module 整體完成 {t.get('percent')}%，"
+            f"（模擬回覆，對話方式：{prompts.active_style(settings)['name']}）**一句話結論：** {t.get('modules')} 個 Module 整體完成 {t.get('percent')}%，"
             f"有 {t.get('verdicts', {}).get('BLOCKED', 0)} 個被阻擋（Blocked，結案預檢沒過）。\n\n"
             f"| Module | 完成度 | 結案預檢 | 建議 Skill |\n|---|---|---|---|\n{rows}\n\n"
             "📘 **對應的 ADF 說法**\n- **結案預檢（module-check --gate）**：結案前的自動檢查，結論是 READY／HUMAN_REQUIRED／BLOCKED。\n"

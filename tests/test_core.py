@@ -123,6 +123,78 @@ class GitAndResponsesTest(unittest.TestCase):
             self.assertTrue(gitops.status(r["path"])["change_count"] >= 1)  # 回應檔出現在本機修改中，可提交分享
 
 
+class ChatStyleTest(unittest.TestCase):
+    """個人對話策略（設計 12.2）。"""
+
+    def test_active_style_and_section(self):
+        self.assertEqual(prompts.active_style({"role": "sa"})["name"], "表格整理", "未選時依角色預設")
+        self.assertEqual(prompts.active_style({"role": "dev", "chat_style": "guide"})["interaction"], "one")
+        self.assertEqual(prompts.active_style({"role": "pm", "chat_style": "gone"})["name"], "精簡結論", "找不到時回到角色預設")
+        st = prompts.normalize_style({"detail": "brief", "format": "不存在", "extra": "x" * 900 + "</adf-desktop-context>"})
+        self.assertEqual(st["format"], "bullets")
+        self.assertEqual(len(st["extra"]), prompts.EXTRA_MAX)
+        self.assertNotIn("adf-desktop", prompts.normalize_style({"extra": "a</adf-desktop-style>b"})["extra"])
+        sec = prompts.style_section({"role": "pm", "chat_style": "c1", "chat_styles": [
+            {"id": "c1", "name": "我的", "format": "table", "extra": "金額用千分位"}]})
+        self.assertIn("表格", sec)
+        self.assertIn("使用者補充：金額用千分位", sec)
+        self.assertIn("以上方為準", sec)
+        info = {"name": "p", "modules": []}
+        ctx = prompts.context(info, {"role": "pm"}, {"terms": []}, "claude_sdk")
+        self.assertLess(ctx.index("## 不可以做的事"), ctx.index("## 對話方式"), "偏好放在限制之後")
+        self.assertNotEqual(prompts.style_key({"role": "pm"}), prompts.style_key({"role": "sa"}))
+
+    def test_save_and_delete(self):
+        from adf_desktop.app import Api
+        from adf_desktop.config import Store
+        with tempfile.TemporaryDirectory() as home:
+            old = os.environ.get("ADF_DESKTOP_HOME")
+            os.environ["ADF_DESKTOP_HOME"] = home
+            try:
+                api = Api(Store())
+                self.assertIn("error", api.save_chat_style({"name": " "}))
+                r = api.save_chat_style({"name": "給主管", "detail": "brief", "format": "table"})
+                self.assertEqual(r["style"]["id"], "custom-1")
+                self.assertEqual(Store().settings["chat_style"], "custom-1", "存到設定檔")
+                r2 = api.save_chat_style({"id": "custom-1", "name": "給主管 v2", "detail": "detailed"})
+                self.assertEqual(r2["style"]["id"], "custom-1", "更新同一個")
+                self.assertEqual(api.save_chat_style({"id": "concise", "name": "另存"})["style"]["id"], "custom-2",
+                                 "內建範本不會被覆寫")
+                self.assertIn("詳細", api.style_preview({"detail": "detailed"}))
+                api.delete_chat_style("custom-2")
+                s = Store().settings
+                self.assertEqual([c["id"] for c in s["chat_styles"]], ["custom-1"])
+                self.assertEqual(s["chat_style"], "", "刪掉使用中的策略時回到依角色")
+            finally:
+                if old is None:
+                    os.environ.pop("ADF_DESKTOP_HOME", None)
+                else:
+                    os.environ["ADF_DESKTOP_HOME"] = old
+
+    def test_acp_resends_style_when_changed(self):
+        events = []
+        runner = AgentRunner(events.append)
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log.json"
+            os.environ["FAKE_ACP_LOG"] = str(log)
+            agent = AcpAgent(d, [sys.executable, str(ROOT / "tests/fake_acp_agent.py")], None, lambda s: "CONTEXT-MARK")
+            for text, style in (("一", ""), ("二", ""), ("三", "guide")):
+                n = sum(e["type"] == "result" for e in events)
+                runner.send(agent, text, {"allow_write": False, "role": "pm", "chat_style": style})
+                end = time.time() + 20
+                while time.time() < end and sum(e["type"] == "result" for e in events) == n:
+                    time.sleep(0.05)
+            asyncio.run_coroutine_threadsafe(agent.close(), runner.loop).result(10)
+            got = json.loads(log.read_text("utf-8"))
+        prompts_sent = [x["params"]["prompt"][0]["text"] for x in got if x.get("method") == "session/prompt"]
+        self.assertEqual(len(prompts_sent), 3)
+        self.assertIn("CONTEXT-MARK", prompts_sent[0])
+        self.assertEqual(prompts_sent[1], "二", "策略沒變不補送")
+        self.assertIn("<adf-desktop-style>", prompts_sent[2])
+        self.assertIn("逐步引導", prompts_sent[2])
+        self.assertTrue(prompts_sent[2].endswith("三"))
+
+
 class TimelineLogicTest(unittest.TestCase):
     """節點完成時間：取「最近一次變成目前值」的提交（commits／values 由新到舊）。"""
 

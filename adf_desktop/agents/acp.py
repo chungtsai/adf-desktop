@@ -12,6 +12,7 @@ import json
 import os
 from typing import Any, Callable
 
+from .. import prompts
 from .runner import AgentRunner, AuthRequired, BaseAgent, WRITE_PATH_DENY, check_command
 
 EDIT_KINDS = {"edit", "delete", "move"}
@@ -71,6 +72,7 @@ class AcpAgent(BaseAgent):
         self.questions: list[dict] = []
         self.streaming = False
         self.sent_context = False
+        self.sent_style: str | None = None  # 已送出的對話方式（prompts.style_key）
 
     # ---- JSON-RPC ----
     async def _write(self, obj: dict) -> None:
@@ -245,9 +247,14 @@ class AcpAgent(BaseAgent):
                 raise
         await self._ensure_mode()
         prompt = text
+        key = prompts.style_key(settings)
         if not self.sent_context:
             prompt = f"<adf-desktop-context>\n{self.context(settings)}\n</adf-desktop-context>\n\n{text}"
-            self.sent_context = True
+            self.sent_context, self.sent_style = True, key
+        elif key != self.sent_style:
+            # 情境只在第一則送出；對話中改了對話方式（或角色）時，下一則前面補上新的說明，不用重開對話
+            prompt = f"<adf-desktop-style>\n{prompts.style_section(settings)}\n</adf-desktop-style>\n\n{text}"
+            self.sent_style = key
         res = await self.request("session/prompt", {"sessionId": self.sid,
                                                     "prompt": [{"type": "text", "text": prompt}]}, timeout=None)
         self._end_stream()
