@@ -621,7 +621,7 @@ PoC 期間的發現：
 | 12.6 連結開啟與唯讀預覽 | ✅ 已實作 | `adf_desktop/files.py`（`resolve`／`read_file`／`read_image`／`open_external`／`open_with_system`）、`md.js` 輸出 `data-href`／`data-src`、`app.js` 的 `linkify` 與文件檢視器 | 單元測試（網址 scheme、行號／`#L`／錨點、Module 根目錄與 Module 資料夾相對路徑、`..`／symlink／專案外、二進位與 2 MB 上限、BOM 與換行、md 不輸出 `href`／`src`）；畫面自測（對話中的檔案與網址連結、原始內容第 12 行標示、預覽、多頁籤） |
 | 12.6 md 編輯 | ✅ 已實作 | `files.read_file`（`sha`、編碼、BOM、換行、`editable`）、`diff_file`／`save_file`／`restore_backup`／`reveal_in_folder`、`Api.read_file` 補 `review_status`；文件檢視器「預覽／編輯／並排／原始內容」、差異對話框（`#diffDlg`） | 單元測試（唯讀路徑、UTF-8 BOM＋CRLF 與 Big5 保留、無法表示的字拒存、外部修改回傳衝突與仍要覆蓋、備份與復原、保留 20 份、系統開啟允許清單、UNC、遠端圖片、同頁錨點、括號網址）；畫面自測（見 12.8.2） |
 | 12.3 補充詞 | ✅ 已實作 | `adf_desktop/clips.py`（`list_clips`／`add`／`update`／`remove`／`detect_module`）、`Api.clips_*`、`responses.add(..., quotes)`；`app.js` 的選取浮動按鈕、訊息與 ADF 說法、推薦選項的「存」、「補充詞」分頁、回應對話框的補充詞清單、新對話帶入釘選 | 單元測試（新增與清理、釘選、超過 200 筆刪最舊未釘選、Module 整詞偵測與提問後援、API、`responses.jsonl` 舊紀錄與壞行照常讀取、`quotes` 只留 AI 來源且只新增不改寫）；畫面自測（選取表格列 → 存成補充詞並偵測 Module → 插入對話與「用這段繼續問」→ 回應對話框插入並寫入 `quotes` → 待確認標示 → 新對話帶入釘選）；1360／1040 寬度各分頁與回應對話框沒有橫向捲動、沒有 console error |
-| 12.1 | 未開始 | | |
+| 12.1 版本更新 | ✅ 已實作（見 12.8.3） | `adf_desktop/versions.py`（tag、排序、快取、相容性、比較）、`adf_desktop/updater.py`（前置檢查、下載目標 tag 的腳本、執行與記錄）、`Api.adf_version`／`adf_update_check`／`adf_update`／`open_update_logs`；進度分頁版本列、`#updDlg`、專案清單小點、Git 分頁建議提交訊息 | `tests/test_update.py`（18 項，假 repo `file://`＋假專案＋假腳本，不連網）；畫面自測（`ADF_DESKTOP_SELFTEST_UPDATE=1`）；另以真實 GitHub 唯讀查詢與真實 `update.sh`（暫存 clone，已是最新、不寫入）確認 |
 
 實作補充：
 - `report.mjs` 的 Stage `state` 實際只有 `done`／`review`／`failed`／`na`／`pending`；卡片色塊補上 `failed`、`na` 與目前節點外框。
@@ -676,10 +676,32 @@ PoC 期間的發現：
 
 **驗證**：`tests/test_core.py` 新增 `EditAndSafetyTest`（8 項）與括號網址，全部 32 項通過。畫面自測（macOS WebKit、`--agent mock`、暫存 clone、`ADF_DESKTOP_SELFTEST_EDIT=1`）：點回覆中的 md 路徑 → 預覽 → 同頁錨點跳到「第二節 細節」（不是前面的「第二節 細節 附錄」）→ 編輯 → 頁籤顯示未儲存 → 儲存前差異 → 儲存（BOM 與 CRLF 保留）→ 外部修改後再儲存 → 衝突對話框（取消／比較差異／重新載入／仍要覆蓋），檔案沒有被覆蓋 → 重新載入；已核准 Module 的文件要勾選才進入編輯；點右側分頁收合文件。1360 與 1040 寬（一般與放大）都沒有橫向捲動、分頁列沒有被蓋住、沒有 JS 錯誤。**Windows 沒有實測**：CSP 在 WebView2、`explorer /select,`、`os.startfile` 的允許清單與 UNC 拒絕都只有程式與單元測試層級的確認。
 
+### 12.8.3 第 6 步：12.1 版本更新
+
+**與 12.1 設計的差異與補充**：
+
+- **相容性來源**：GitHub 先讀 `raw.githubusercontent.com` 的單一檔案；讀不到時（實測：python.org 的 macOS Python 沒有安裝根憑證，`urllib` SSL 驗證失敗）改用 git 對該 tag 淺層 fetch 後讀檔（git 用系統的憑證設定，約 1.5 秒）。鏡像（非 GitHub）一律用 git。目標 tag 的 `resources.json` 內容不變，結果快取在 `versions.json` 不過期；離線且沒有快取時相容性為「無法確認」，**仍顯示按鈕**並註明「更新時官方腳本會再檢查」。
+- **更新腳本**：同樣讀目標 tag 的 `scripts/update.sh`（Windows 為 `update.ps1`），每次更新都重新下載到 `~/.adf-desktop/cache/<tag>/`，不沿用舊檔。tag 一律先驗證格式，不接受 `main` 或路徑。
+- **前置檢查拆成兩個 API**：按下按鈕時 `adf_update_check`（不寫入）先檢查，通過才顯示確認對話框；確認後 `adf_update` 再檢查一次才執行（對話框開著時狀態可能改變）。兩者都只接受畫面目前提供的目標版本（`versions.check` 的 `target`），所以從 API 也無法降版或指定任意 tag。
+- **前置檢查內容**：AI 沒有在處理（`AgentRunner.busy`；設計寫的 `JobRunner` 實際是 `AgentRunner`）、`node`／`git`／`bash`（Windows：`powershell`）存在、`.claude/skills`、`.agents/skills`、`skills-lock.json`、`.adf` 沒有未提交修改（含未追蹤檔；不是 git 專案時無法檢查、不擋）、`project.mjs VERIFY` 通過。不通過的原因一次全部列出。
+- **專案鎖**：更新期間 `send` 回錯誤並停用送出鈕，專案清單顯示處理中；`send` 與 `adf_update` 以同一把鎖判斷，不會同時開始。更新中不能按 Esc 關閉對話框，也**沒有「取消」**：中途終止官方腳本會讓它的 `trap` 刪掉專案外的備份，比等它跑完更危險；腳本也沒有逾時（`npx` 以 `-y`、stdin 為空執行，不會等輸入）。
+- **環境**：執行時設 `ADF_YES=1`、`GIT_TERMINAL_PROMPT=0`，移除 `ADF_VERSION`／`ADF_AGENT`／`ADF_SOURCE_DIR`（不讓 App 的環境改變腳本行為）。非 Windows 設 `LC_CTYPE`（macOS `en_US.UTF-8`）：Python 會把 `LC_CTYPE` 設為 `C.UTF-8`，macOS 的 bash 不認得而退回 C locale，`$變數` 後面緊接全形字時會被當成變數名稱的一部分（假腳本實測；官方腳本目前都用 `${...}` 沒有這個問題）。
+- **結果說明**：判斷以結束碼為準；失敗時依官方腳本的訊息（「已還原為」／「自動還原未完成」）選畫面說明：已自動還原、自動還原未完成（請立刻找工程師，先不要提交）、無法開始（下載或啟動失敗，沒有寫入）、其他（寫入前停止或已還原，請看記錄）。
+- **記錄**：`~/.adf-desktop/logs/adf-update-<時間>-<專案>-<tag>.log`（含來源、目前／目標版本與結束碼），保留最近 50 份；對話框可「開啟記錄資料夾」。
+- **成功後**：重新偵測專案、清詞彙與進度快取、關閉這個專案的 AI 連線並在對話提示、Git 分頁在還有未提交變更時顯示「ADF 已更新到 …，還沒提交」與可複製的 `chore: 更新 ADF 至 <tag>`。
+- **畫面**：版本列放在進度分頁最上方（目前 ref・最新、按鈕、重新檢查、「顯示測試版」勾選、版本說明／升級 SOP 連結、檢查時間或「無法連線，以上為 <時間> 的結果」）。「顯示測試版」是個人設定 `settings.json` 的 `show_prerelease`。左側專案清單的版本改顯示 `skills-lock.json` 的 ref（原本是 `release.json` 的內容版號，測試版看不出來）。版本說明與 SOP 連結只有來源是 GitHub 時才有。
+- **鏡像**：環境變數 `ADF_FRAMEWORK_REPO` 只影響 App 的版本查詢與腳本下載；**官方腳本本身仍從 GitHub 下載原始檔（codeload）並以 `npx skills add https://github.com/...` 安裝**，內網連不到 GitHub 時更新仍會失敗（並自動還原）。沒有設定畫面。
+
+**採用的預設（12.9 第 1、3 點仍待確認）**：所有角色都顯示更新按鈕，角色不是工程師時確認對話框多一行「建議由工程師執行或在場」；鏡像只能用 `ADF_FRAMEWORK_REPO` 環境變數。
+
+**驗證**：`tests/test_update.py` 18 項（排序與格式過濾、`v5.10` 與 `v5.9` 數字比較、測試版規則、不降版、不相容與只接受同版時不給按鈕、快取 6 小時、過期重查、離線沿用快取與時間、不同來源分開快取、目標 tag 的 `resources.json`、raw 失敗改用 git、前置檢查各原因、下載的是 tag 不是 main、拒絕不合格式的 tag、成功與失敗的事件串流（含 stderr）、記錄、`skills-lock.json` 結果、AI 連線關閉、更新中停用送出、API 拒絕未提供的版本、記錄輪替、顯示測試版設定），全部 55 項通過。畫面自測（macOS WebKit、`--agent mock`、暫存 clone、假 repo）：版本列「改用正式版 v5.9.0」與清單小點 → 改 `skills-lock.json` 後按更新被擋並列出檔案 → 確認對話框（含非工程師提醒）→ 執行中停用送出 → 完成、建議提交訊息 → 版本列「已是最新」、小點消失、Git 分頁提示；結束後 `skills-lock.json` 還原、clone `git status` 乾淨。（sample 已提交的狀態本身不通過 VERIFY——`adf-ask` 與 lock 不一致，工作區有未提交的 `skills-lock.json` 才通過；所以自測前在暫存 clone 中複製 sample 工作區的 `skills-lock.json` 並在 clone 裡提交，sample 本身不動。）1360／1040 寬各分頁、版本列與更新對話框沒有橫向捲動，沒有 console error。另外以真實 GitHub 做唯讀確認：`ls-remote` 取得 37 個 tag（約 3 秒），sample（`v5.9.0-beta.6`）顯示「目前是測試版，比最新正式版 v5.8.0 新」、沒有按鈕；下載 `v5.9.0-beta.6` 的 `update.sh` 與 tag 內容逐位元組相同，並在暫存 clone 執行，官方腳本通過 VERIFY 後回報「已是最新」，沒有寫入。
+
+**沒有驗證**：Windows（`update.ps1` 的參數與 `CREATE_NO_WINDOW`、PowerShell 輸出編碼、`os.startfile` 開記錄資料夾）完全沒有實測；真正會寫入的更新（`npx skills add` 下載並覆蓋 Skill）沒有實際跑過，因為目前 GitHub 上沒有比 sample 更新的版本，且不對真實專案執行；公司代理與鏡像環境沒有測。
+
 ### 12.9 待決事項
 
-1. 「更新 ADF」按鈕誰可以按：所有角色都顯示但非工程師多一行提醒（本設計預設），或只有角色為工程師才顯示？
+1. 「更新 ADF」按鈕誰可以按：所有角色都顯示但非工程師多一行提醒（本設計預設），或只有角色為工程師才顯示？（**已依預設實作，仍待確認**）
 2. 補充詞是否要提供「分享到專案」（寫到 `<專案>/.adf-desktop/clips.jsonl` 進 git），或維持只有個人？
-3. 版本檢查的來源在公司內網連不到 GitHub 時，是否需要可設定的鏡像位址？（與第 10 節第 4 點相同）
+3. 版本檢查的來源在公司內網連不到 GitHub 時，是否需要可設定的鏡像位址？（與第 10 節第 4 點相同；**目前只有環境變數 `ADF_FRAMEWORK_REPO`，沒有設定畫面，仍待確認**。官方腳本本身也要連 GitHub，只換 App 的來源不夠）
 4. 已核准（`APPROVED`）Module 的文件，App 內是否允許編輯（本設計：允許但需勾選確認），或一律唯讀、交給工程師在 ADF 流程中修改？
 5. 卡片是否需要顯示提交者 email，或只顯示名稱（email 放在滑過提示）？

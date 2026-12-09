@@ -4,7 +4,8 @@
   projects.json  專案清單（只存路徑與名稱，不複製專案內容）
   settings.json  使用者名稱、角色、選用的 AI、各 AI 的模型
   agents.json    （選填）覆寫或新增 AI 的啟動指令，格式同 DEFAULT_AGENTS 的項目
-  cache/         匯出的報表網頁
+  cache/         匯出的報表網頁、ADF 版本清單（versions.json）、下載的更新腳本（<tag>/）
+  logs/          ADF 更新記錄（adf-update-*.log，保留最近 50 份）
   clips/         個人的補充詞，每個專案一個檔（clips.py）
 """
 from __future__ import annotations
@@ -157,6 +158,7 @@ DEFAULT_SETTINGS = {
     "chat_style": "",       # 個人對話策略 id；空白＝依角色預設（prompts.ROLE_STYLE）
     "chat_styles": [],      # 自訂策略
     "workspace": str(Path.home() / "ADF-projects"),
+    "show_prerelease": False,  # ADF 版本檢查是否列入測試版（-beta／-rc）
 }
 
 

@@ -18,6 +18,12 @@ def _git(args: list[str], cwd: str | Path | None = None, timeout: int = 120) -> 
                           errors="replace", timeout=timeout, env={**os.environ, **_ENV}, **NO_WINDOW)
 
 
+def _git_bytes(args: list[str], cwd: str | Path | None = None, timeout: int = 120) -> subprocess.CompletedProcess:
+    """輸出為 bytes（讀檔內容時不做編碼轉換）。"""
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=timeout,
+                          env={**os.environ, **_ENV}, **NO_WINDOW)
+
+
 def repo_info(path: str | Path) -> dict | None:
     """專案是否在 git 工作區內（可以是 repo 的子資料夾或 worktree）。
 

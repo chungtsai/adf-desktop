@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const STATE_TEXT = {idle: '待命中', thinking: '思考中…', working: '查資料／執行工具中…', asking: '等待你的確認', error: '發生錯誤'};
-const PROJECT_STATE = {installed: v => 'ADF v' + v, legacy: () => '舊版痕跡（需升級）', not_installed: () => '尚未安裝 ADF', missing: () => '找不到資料夾'};
+const PROJECT_STATE = {installed: (v, ref) => 'ADF ' + (ref || 'v' + v), legacy: () => '舊版痕跡（需升級）', not_installed: () => '尚未安裝 ADF', missing: () => '找不到資料夾'};
 const LEVEL_TEXT = {BLOCKED: '阻擋', ERROR: '錯誤', HUMAN: '待人確認', WARN: '提醒'};
 const TOOL_TEXT = {Bash: '執行指令', Write: '建立／覆寫檔案', Edit: '修改檔案', MultiEdit: '修改檔案', edit: '修改檔案', delete: '刪除檔案', move: '搬移檔案'};
 let S = null, current = null, chats = {}, statusCache = {};
@@ -28,7 +28,7 @@ async function init() {
   }
   renderProjects();
   if (S.projects.length) selectProject(S.projects[0].path);
-  checkAllAgents();
+  checkAllAgents(); checkVersions();
 }
 
 async function saveSettings(changes) { S.settings = await api().save_settings(changes); }
@@ -131,11 +131,12 @@ $('stDelete').onclick = async () => {
 function renderProjects() {
   $('projects').innerHTML = '';
   for (const p of S.projects) {
-    const d = document.createElement('div'); d.className = 'proj' + (p.path === current ? ' on' : '') + (chats[p.path]?.busy ? ' busy' : '');
+    const d = document.createElement('div'); d.className = 'proj' + (p.path === current ? ' on' : '') + (chats[p.path]?.busy || updating[p.path] ? ' busy' : '');
     d.dataset.path = p.path;
-    d.innerHTML = `<span class="n"></span><span class="dot" title="AI 處理中"></span><small></small><button class="rm" title="從清單移除（不會刪除檔案）">×</button>`;
+    d.innerHTML = `<span class="n"></span><span class="dot" title="處理中"></span><span class="vdot" title="有新版 ADF 可以更新"></span><small></small><button class="rm" title="從清單移除（不會刪除檔案）">×</button>`;
+    d.querySelector('.vdot').hidden = !versionCache[p.path]?.button;
     d.querySelector('.n').textContent = p.name;
-    d.querySelector('small').textContent = (PROJECT_STATE[p.state] || (() => p.state))(p.version) + (p.modules?.length ? `・${p.modules.length} 個 Module` : '');
+    d.querySelector('small').textContent = (PROJECT_STATE[p.state] || (() => p.state))(p.version, p.ref) + (p.modules?.length ? `・${p.modules.length} 個 Module` : '');
     d.title = p.path;
     d.onclick = () => selectProject(p.path);
     d.querySelector('.rm').onclick = async ev => {
@@ -184,7 +185,7 @@ function welcome(p) {
 function setState(s) {
   $('robot').setAttribute('class', s); $('status').innerText = STATE_TEXT[s] || s;
   const busy = chats[current]?.busy;
-  $('sendBtn').disabled = !!busy; $('btnStop').disabled = !busy;
+  $('sendBtn').disabled = !!busy || !!updating[current]; $('btnStop').disabled = !busy;
 }
 function addEl(path, cls, text, html) {
   const c = chatOf(path); const d = document.createElement('div'); d.className = cls;
@@ -206,6 +207,7 @@ function notice(path, text) { addEl(path, 'notice', text); chatOf(path).log.push
 async function send(text) {
   if (!current || !text.trim()) return;
   const c = chatOf(current); if (c.busy) return;
+  if (updating[current]) { notice(current, '正在更新 ADF，完成後才能送出訊息。'); return; }
   const bg = c.background; addUser(current, text, bg); c.botMsg = null;
   c.busy = true; renderProjects(); setState('thinking');
   const r = await api().send(current, bg ? bg.text + '\n\n---\n\n' + text : text);
@@ -227,6 +229,7 @@ function renderStreaming(c) {
 }
 
 window.onAgentEvent = e => {
+  if (e.type === 'job') return onJob(e);
   const path = e.project, c = chatOf(path);
   switch (e.type) {
     case 'state':
@@ -322,6 +325,7 @@ async function loadStatus(quiet) {
   const labels = [...new Map(r.report.modules.flatMap(m => m.stages).map(s => [s.key, s.label])).entries()];
   const opts = (sel, first) => `<option value="">${first}</option>` + labels.map(([k, l]) => `<option value="${esc(k)}"${sel === k ? ' selected' : ''}>${esc(l)}</option>`).join('');
   box.innerHTML = `
+    <div id="adfVer" class="ver"></div>
     <div class="sum"><div><b>${t.percent ?? '—'}%</b><small>整體完成</small></div><div><b>${t.modules}</b><small>Module</small></div>
       <div><b style="color:var(--bad)">${v.BLOCKED || 0}</b><small>被阻擋</small></div><div><b style="color:var(--warn)">${v.HUMAN_REQUIRED || 0}</b><small>待人確認</small></div><div><b style="color:var(--ok)">${v.READY || 0}</b><small>可結案</small></div></div>
     <div id="projLast" class="last mute"></div>
@@ -342,7 +346,7 @@ async function loadStatus(quiet) {
   const bind = (id, k, ev = 'onchange') => { $(id)[ev] = () => { f[k] = $(id).value; renderMods(); }; };
   bind('qText', 'q', 'oninput'); bind('qCur', 'cur'); bind('qDone', 'done'); bind('qVerdict', 'verdict'); bind('qSort', 'sort');
   $('rpIn').onclick = () => openReport(false); $('rpOut').onclick = () => openReport(true); $('rpRe').onclick = () => loadStatus();
-  renderMods(); renderIssues(); loadActivity(path);
+  renderMods(); renderIssues(); loadActivity(path); renderVersion(path); loadVersion(path);
 }
 
 async function loadActivity(path) {
@@ -501,6 +505,162 @@ function respond(it) {
   $('respDlg').returnValue = ''; $('respDlg').showModal();
 }
 
+// ---------- ADF 版本與更新（設計 12.1）----------
+const versionCache = {}, updating = {}, updateDone = {};
+let upJob = null;  // {path, job, tag, running}
+const VER_ICON = {latest: '✅', newer: '⬆', to_final: '⬆', pre_ahead: 'ℹ', ahead: 'ℹ', needs_sop: '⚠', unknown: '⚠', no_tags: '⚠', error: '⚠'};
+
+async function checkVersions() {  // 啟動時依序檢查（tag 清單有快取，只連線一次），有新版的專案在清單加小點
+  for (const p of S.projects.filter(x => x.state === 'installed')) {
+    if (!versionCache[p.path]) versionCache[p.path] = await api().adf_version(p.path);
+  }
+  renderProjects();
+}
+async function loadVersion(path, refresh) {
+  if (refresh && $('adfVer') && path === current) $('adfVer').querySelector('.vmsg')?.replaceChildren('重新檢查中…');
+  versionCache[path] = await api().adf_version(path, !!refresh);
+  renderProjects(); if (path === current) renderVersion(path);
+}
+function renderVersion(path) {
+  const box = $('adfVer'), v = versionCache[path]; if (!box || path !== current) return;
+  if (!v) { box.innerHTML = '<span class="mute">ADF 版本檢查中…</span>'; return; }
+  if (!v.installed) { box.hidden = true; return; }
+  box.hidden = false;
+  const latest = v.latest && v.latest !== v.current ? `・最新 <b>${esc(v.latest)}</b>` : '';
+  box.className = 'ver ' + (v.button ? 'has-new' : v.status === 'needs_sop' ? 'warn' : '');
+  box.innerHTML = `<div class="vline"><span>ADF <b>${esc(v.current || '未知')}</b>${latest}</span>
+      <span class="vbtns">${v.button ? `<button type="button" class="primary" id="verGo"></button>` : ''}<button type="button" id="verRe" title="不使用 6 小時內的快取，重新查詢可用的版本">重新檢查</button></span></div>
+    <div class="vmsg"></div>
+    <div class="vfoot"><label class="toggle" title="把 -beta／-rc 測試版也列入比較（只建議在測試專案使用）"><input type="checkbox" id="verPre"> 顯示測試版</label><span class="vlinks"></span><span class="vtime mute"></span></div>`;
+  box.querySelector('.vmsg').textContent = `${VER_ICON[v.status] || ''} ${v.message || ''}`.trim();
+  if (v.button) { $('verGo').textContent = v.updating || updating[path] ? '更新中…' : v.button; $('verGo').disabled = !!(v.updating || updating[path]); $('verGo').onclick = () => startUpdate(path); }
+  $('verRe').onclick = () => loadVersion(path, true);
+  $('verPre').checked = !!S.settings.show_prerelease;
+  $('verPre').onchange = async () => { await saveSettings({show_prerelease: $('verPre').checked}); for (const k in versionCache) delete versionCache[k]; loadVersion(path); checkVersions(); };
+  const links = box.querySelector('.vlinks');
+  const link = (text, url) => { const a = document.createElement('a'); a.href = '#'; a.textContent = text; a.onclick = ev => { ev.preventDefault(); api().open_external(url); }; links.appendChild(a); };
+  if (v.notes_url && v.button) link('版本說明', v.notes_url);
+  if (v.sop_url) link('升級 SOP', v.sop_url);
+  const t = v.checked_at ? fmtTime(v.checked_at) : '';
+  box.querySelector('.vtime').textContent = v.offline ? (t ? `無法連線，以上為 ${t} 的結果` : '無法連線到版本來源') : (t ? `檢查時間 ${t}` : '');
+  if (v.offline && v.error) box.querySelector('.vtime').title = v.error;
+}
+
+function upDialog({title, body, log, result, buttons}) {
+  $('upTitle').textContent = title;
+  if (body !== undefined) { $('upBody').innerHTML = ''; if (body) $('upBody').append(body); }
+  if (log !== undefined) { $('upLog').hidden = !log; if (log === 'reset') $('upLog').textContent = ''; }
+  if (result !== undefined) { $('upResult').hidden = !result; $('upResult').innerHTML = ''; if (result) $('upResult').append(result); }
+  const acts = $('upActs'); acts.innerHTML = '';
+  for (const [label, fn, cls] of buttons || []) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (cls) b.className = cls;
+    b.onclick = fn; acts.appendChild(b);
+  }
+  if (!$('updDlg').open) $('updDlg').showModal();
+}
+const frag = html => document.createRange().createContextualFragment(html);
+$('updDlg').addEventListener('cancel', ev => { if (upJob?.running) ev.preventDefault(); });  // 更新中不能按 Esc 關閉
+
+async function startUpdate(path, preview) {
+  const v = versionCache[path]; if (!v?.button) return;
+  const tag = v.target, p = S.projects.find(x => x.path === path);
+  upDialog({title: '更新 ADF：檢查中…', body: frag('<p class="mute">確認目前沒有 AI 在處理、Skill 目錄沒有未提交的修改，並執行 VERIFY…</p>'), log: false, result: false, buttons: [['取消', () => $('updDlg').close()]]});
+  const chk = preview ? {ok: true} : await api().adf_update_check(path, tag);
+  if (!chk.ok) {
+    const ul = document.createElement('ul'); ul.className = 'up-reasons';
+    for (const r of chk.reasons || []) {
+      const li = document.createElement('li'); li.textContent = r.text;
+      if (r.detail) { const pre = document.createElement('pre'); pre.textContent = r.detail; li.appendChild(pre); }
+      ul.appendChild(li);
+    }
+    const f = frag('<p>目前不能更新，原因：</p>'); f.append(ul);
+    f.append(frag('<p class="mute">處理後再按一次更新。如果不確定怎麼處理，請把這個畫面給工程師看。</p>'));
+    upDialog({title: '更新 ADF：目前不能更新', body: f, buttons: [['關閉', () => $('updDlg').close(), 'primary']]});
+    return;
+  }
+  const dev = S.settings.role === 'dev';
+  const f = frag(`<div class="up-ver"><span></span> → <b></b></div>
+    <ul class="up-list">
+      <li>會改：<code>.claude/skills</code>／<code>.agents/skills</code> 下的 <code>adf-*</code> Skill 與 <code>skills-lock.json</code>。不改 <code>standards/</code>、<code>modules/</code>、<code>.adf/</code>，也不改核准狀態。</li>
+      <li>執行 ADF 官方更新腳本（下載自 <span class="tg"></span> 版本）：先備份到專案外，失敗會自動還原。過程需要網路（GitHub 與 npm），約需一到數分鐘。</li>
+      <li><b>更新後要提交到 git</b>，團隊拉取後才會一致；App 不代為提交。</li>
+      <li>更新後這個專案的 AI 對話會重新開始（Skill 已改變）。</li>
+    </ul>
+    ${v.target_pre ? '<p class="warn-line">⚠ 目標是測試版，只建議在測試專案或分支使用；正式版發布後請再更新一次。</p>' : ''}
+    ${dev ? '' : '<p class="warn-line">建議由工程師執行，或請工程師在場一起確認。</p>'}
+    <p class="up-links"></p>`);
+  f.querySelector('.up-ver span').textContent = `${p?.name || ''}：ADF ${v.current}`;
+  f.querySelector('.up-ver b').textContent = tag; f.querySelector('.tg').textContent = tag;
+  if (v.notes_url) { const a = document.createElement('a'); a.href = '#'; a.textContent = `${tag} 版本說明`; a.onclick = ev => { ev.preventDefault(); api().open_external(v.notes_url); }; f.querySelector('.up-links').appendChild(a); }
+  upDialog({title: '更新 ADF', body: f, log: false, result: false,
+            buttons: [['取消', () => $('updDlg').close()], [v.button, () => runUpdate(path, tag), 'primary']]});
+}
+
+async function runUpdate(path, tag) {
+  upDialog({title: `更新 ADF 到 ${tag}`, body: frag('<p class="mute">再次檢查後開始執行…</p>'), log: 'reset', result: false, buttons: [['更新中…', null]]});
+  $('upActs').querySelector('button').disabled = true;
+  upJob = {path, tag, running: true};
+  updating[path] = true; renderProjects(); if (path === current) setState(chatOf(path).state);
+  const r = await api().adf_update(path, tag);
+  if (!r.ok) {
+    upJob = null; delete updating[path]; renderProjects(); if (path === current) setState(chatOf(path).state);
+    const ul = document.createElement('ul'); ul.className = 'up-reasons';
+    for (const x of r.reasons || []) { const li = document.createElement('li'); li.textContent = x.text; ul.appendChild(li); }
+    const f = frag('<p>沒有執行更新：</p>'); f.append(ul);
+    upDialog({title: '更新 ADF：沒有執行', body: f, log: false, buttons: [['關閉', () => $('updDlg').close(), 'primary']]});
+    return;
+  }
+  upJob.job = r.job;
+  $('upBody').innerHTML = '<p class="up-run">更新中，請不要關閉 App…</p>';
+  notice(path, `開始更新 ADF 到 ${tag}（更新期間暫停送出訊息）。`);
+}
+
+function onJob(e) {
+  if (e.kind !== 'adf_update') return;
+  const mine = upJob && upJob.job === e.job, log = $('upLog');
+  if (e.phase === 'start' && mine) { log.hidden = false; log.textContent = ''; }
+  if (e.phase === 'line' && mine) {
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    log.textContent += e.text + '\n'; if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+  if (e.phase !== 'end') return;
+  const path = e.project; delete updating[path];
+  if (e.info) { const i = S.projects.findIndex(x => x.path === path); if (i >= 0) S.projects[i] = e.info; }
+  delete versionCache[path]; delete glossaries[path];
+  if (e.ok) {
+    updateDone[path] = {tag: e.tag, msg: e.commit_message};
+    const c = chatOf(path); c.botMsg = null;
+    notice(path, `ADF 已更新到 ${e.tag}。這個專案的 AI 連線已關閉，下一則訊息會開始新的對話。` +
+                 (e.changes ? `本機有 ${e.changes} 個檔案變更，請提交到 git（建議訊息：${e.commit_message}）。` : ''));
+  } else notice(path, `⚠ ADF 更新沒有完成（${e.tag}）。完整記錄：${e.log}`);
+  loadVersion(path);
+  if (path === current) { setState(chatOf(path).state); loadStatus(true); loadGlossary(); loadGit(); }
+  renderProjects();
+  if (!mine) return;
+  upJob.running = false;
+  const RES = {
+    ok: '✅ 已更新到 <b></b>，並通過 VERIFY。',
+    restored: '⚠ 更新失敗，官方腳本已自動還原成更新前的版本。',
+    restore_failed: '❌ 更新失敗，而且自動還原沒有完成。請立刻找工程師處理（記錄中有備份位置），先不要提交這些變更。',
+    not_started: '⚠ 無法開始更新（下載或啟動官方腳本失敗），專案沒有被修改。',
+    failed: '⚠ 更新沒有完成。官方腳本在寫入前停止，或已自動還原；請看記錄最後幾行。',
+  };
+  const f = frag(`<p>${RES[e.outcome] || RES.failed}</p>`);
+  if (e.ok) {
+    f.querySelector('b').textContent = e.tag;
+    f.append(frag(`<p>接下來：請把 <code>skills-lock.json</code> 與 Skill 目錄提交到 git${e.changes ? `（本機有 ${e.changes} 個檔案變更）` : ''}，App 不代為提交。建議的提交訊息：</p><div class="cmd"><code></code><button type="button">複製</button></div>`));
+    f.querySelector('.cmd code').textContent = e.commit_message;
+    const b = f.querySelector('.cmd button'); b.onclick = () => copyPlain(e.commit_message, b);
+  }
+  const lp = frag('<p class="mute">完整記錄：<span></span></p>'); lp.querySelector('span').textContent = e.log || ''; f.append(lp);
+  upDialog({title: e.ok ? 'ADF 已更新' : '更新 ADF：沒有完成', body: null, result: f,
+            buttons: [['開啟記錄資料夾', () => api().open_update_logs()], ['關閉', () => { $('updDlg').close(); upJob = null; }, 'primary']]});
+}
+function copyPlain(text, btn) {
+  const done = () => { const t = btn.textContent; btn.textContent = '已複製'; setTimeout(() => btn.textContent = t, 1500); };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done)); else fallbackCopy(text, done);
+}
+
 // ---------- Git ----------
 async function loadGit() {
   const path = current, box = $('tab-git'); box.innerHTML = '<p class="mute">讀取中…</p>';
@@ -513,7 +673,15 @@ async function loadGit() {
     <div class="btnrow"><button id="gFetch">檢查遠端更新</button><button id="gPull" class="${g.behind ? 'primary' : ''}">拉取最新內容</button></div>
     <p class="mute">「拉取」只做安全的快轉更新；本機有衝突時會停下來，請工程師協助。App 不提供推送（push）。</p>
     ${g.change_count ? `<details><summary>本機修改的檔案（${g.change_count}）</summary><div class="files"></div></details>` : ''}
+    <div id="gUpd"></div>
     <h4 style="margin:12px 0 4px">最近的提交（誰改了什麼）</h4><div id="commits"></div>`;
+  const ud = updateDone[path];
+  if (ud && g.change_count) {
+    $('gUpd').className = 'upd-commit';
+    $('gUpd').innerHTML = `<b>ADF 已更新到 ${esc(ud.tag)}，還沒提交</b><p class="mute">請提交 skills-lock.json 與 Skill 目錄，團隊拉取後才會一致（App 不代為提交）。建議的提交訊息：</p><div class="cmd"><code></code><button type="button">複製</button></div>`;
+    $('gUpd').querySelector('code').textContent = ud.msg;
+    const b = $('gUpd').querySelector('button'); b.onclick = () => copyPlain(ud.msg, b);
+  }
   box.querySelector('.r').textContent = g.remote || '（無）'; box.querySelector('.b').textContent = g.branch;
   if (g.change_count) box.querySelector('.files').textContent = g.changes.map(c => `${c.code.padEnd(2)} ${c.file}`).join('\n');
   for (const c of g.commits) {

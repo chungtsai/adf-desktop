@@ -13,11 +13,12 @@ import shutil
 import subprocess
 import sys
 import threading
+import uuid
 from pathlib import Path
 
 import webview
 
-from . import auth, clips, files, gitops, project as proj, prompts, responses
+from . import auth, clips, files, gitops, project as proj, prompts, responses, updater, versions
 from .agents import AgentRunner, make_agent
 from .config import ROLES, Store, agents
 
@@ -37,6 +38,7 @@ class Api:
         self._auth: dict[str, dict] = {}
         self._reports: dict[str, dict] = {}
         self._git_cache: dict[tuple, dict] = {}
+        self._updating: dict[str, str] = {}  # 專案路徑 → 更新工作 id（更新期間停用送出）
 
     def _emit(self, event: dict) -> None:
         self._events.append(event)
@@ -199,6 +201,85 @@ class Api:
     def glossary(self, path: str) -> dict:
         return self._gloss(path)
 
+    # ---- ADF 版本與更新（設計 12.1）----
+    def adf_version(self, path: str, refresh: bool = False) -> dict:
+        """目前版本、可取得的最新版本與要不要顯示更新按鈕。tag 清單快取 6 小時，refresh=True 強制重查。"""
+        info = self._project(path)
+        try:
+            v = versions.check(info, bool(refresh), bool(self._store.settings.get("show_prerelease")))
+        except Exception as e:  # noqa: BLE001
+            return {"installed": info.get("state") == "installed", "status": "error", "error": str(e),
+                    "message": f"無法檢查版本：{e}", "button": None}
+        v["updating"] = path in self._updating
+        return v
+
+    def _offered(self, path: str, tag: str) -> tuple[dict, dict | None]:
+        """只接受畫面目前提供的目標版本（不接受任意 tag，絕不降版）。"""
+        info = self._project(path)
+        v = versions.check(info, False, bool(self._store.settings.get("show_prerelease")))
+        if not v.get("button") or v.get("target") != tag:
+            return info, {"code": "not_offered", "text": f"{tag} 目前不能一鍵更新，請按「重新檢查」後再試"}
+        return info, None
+
+    def adf_update_check(self, path: str, tag: str) -> dict:
+        """按下更新按鈕時先做前置檢查（不寫入），通過才顯示確認對話框。"""
+        if path in self._updating:
+            return {"ok": False, "reasons": [{"code": "updating", "text": "這個專案正在更新"}]}
+        try:
+            info, bad = self._offered(path, tag)
+            reasons = [bad] if bad else updater.precheck(info, tag, bool(self._runner.busy.get(path)))
+        except Exception as e:  # noqa: BLE001
+            reasons = [{"code": "error", "text": str(e)}]
+        return {"ok": not reasons, "reasons": reasons, "script": updater.script_rel(),
+                "commit_message": updater.commit_message(tag)}
+
+    def adf_update(self, path: str, tag: str) -> dict:
+        """確認後執行官方更新腳本（背景執行，以 job 事件串流）。執行前再做一次前置檢查。"""
+        with self._lock:
+            if path in self._updating:
+                return {"ok": False, "reasons": [{"code": "updating", "text": "這個專案正在更新"}]}
+            self._updating[path] = job = uuid.uuid4().hex[:8]
+        started = False
+        try:
+            info, bad = self._offered(path, tag)
+            reasons = [bad] if bad else updater.precheck(info, tag, bool(self._runner.busy.get(path)))
+            if reasons:
+                return {"ok": False, "reasons": reasons}
+            threading.Thread(target=self._do_update, args=(info, tag, job), daemon=True).start()
+            started = True
+            return {"ok": True, "job": job}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "reasons": [{"code": "error", "text": str(e)}]}
+        finally:
+            if not started:
+                self._updating.pop(path, None)
+
+    def _do_update(self, info: dict, tag: str, job: str) -> None:
+        path = info["path"]
+        extra: dict = {}
+        try:
+            r = updater.run(info, tag, self._emit, job)
+            r.pop("lines", None)
+            new = self._project(path)
+            if r["ok"]:
+                # Skill 已變：清詞彙快取（adf-tech 網站副本可能改了）、關閉這個專案的 AI 連線，下一則訊息開新對話
+                self._glossary.pop(path, None)
+                self._reports.pop(path, None)
+                self.new_conversation(path)
+                st = gitops.status(path) if new.get("git") else {}
+                extra = {"commit_message": updater.commit_message(tag), "changes": st.get("change_count")}
+            extra["info"] = new
+        except Exception as e:  # noqa: BLE001
+            r = {"ok": False, "code": -1, "outcome": "failed", "error": str(e)}
+        finally:
+            self._updating.pop(path, None)
+        self._emit({"type": "job", "job": job, "kind": "adf_update", "project": path, "phase": "end",
+                    "tag": tag, **r, **extra})
+
+    def open_update_logs(self) -> dict:
+        updater.open_logs_dir()
+        return {"ok": True}
+
     # ---- 連結與文件 ----
     def resolve_links(self, path: str, texts: list[str], base: str | None = None) -> dict:
         info = self._info.get(path) or self._project(path)
@@ -342,6 +423,8 @@ class Api:
         return self._agents[key]
 
     def send(self, path: str, text: str) -> dict:
+        if path in self._updating:
+            return {"error": "正在更新 ADF，完成後才能送出訊息"}
         agent_id = self._store.settings.get("agent")
         if (self._auth.get(agent_id) or {}).get("status") == "logged_out":
             return {"error": "目前選的 AI 尚未登入", "auth": agent_id}
@@ -349,8 +432,11 @@ class Api:
             agent = self._agent(path)
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
-        if not self._runner.send(agent, text, dict(self._store.settings)):
-            return {"error": "AI 還在處理上一則訊息"}
+        with self._lock:  # 與 adf_update 的專案鎖互斥：更新開始後不再送出，送出後更新的前置檢查會看到 busy
+            if path in self._updating:
+                return {"error": "正在更新 ADF，完成後才能送出訊息"}
+            if not self._runner.send(agent, text, dict(self._store.settings)):
+                return {"error": "AI 還在處理上一則訊息"}
         return {"ok": True}
 
     def answer(self, req_id: str, value) -> None:

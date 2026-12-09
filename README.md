@@ -7,6 +7,7 @@
 | 區塊 | 內容 | 經過 AI？ |
 |---|---|---|
 | 專案 | 「Clone 專案」輸入 repository 網址下載；「加入資料夾」加入電腦上已有的專案 | 否 |
+| ADF 版本與更新 | 進度分頁最上方顯示目前版本（`skills-lock.json` 的 ref）與可取得的最新版本（`git ls-remote --tags`，只認 `vX.Y.Z`、`-rc.N`、`-beta.N`，快取 6 小時，連不上時沿用上次結果並註明時間）；有新版時左側專案加小點並提供「更新到…」／「改用正式版…」按鈕，**絕不提示降版**，新版不接受專案設定（`compatible_tool_versions`）時改請工程師依升級 SOP。「顯示測試版」預設關閉。更新前檢查 AI 沒有在處理、Skill 目錄／`skills-lock.json`／`.adf/` 沒有未提交修改、`project.mjs VERIFY` 通過；確認後下載**目標版本**的官方 `update.sh`／`update.ps1` 執行（備份、比對、VERIFY、失敗自動還原都由官方腳本負責），輸出即時顯示，完整記錄存 `~/.adf-desktop/logs/`。成功後關閉這個專案的 AI 連線並提供建議提交訊息；App 不代為提交 | 否 |
 | 進度 | 執行專案自己的 `report.mjs --json`：整體完成度、每個 Module 的階段、結案預檢結論、建議下一步；「開啟完整報表」以 `--out` 匯出離線報表網頁（不建立快照、不修改專案） | 否 |
 | 最後異動與節點 | 從 git 讀專案與每個 Module 的最後提交時間與帳號、本機未提交的檔案數；可依目前節點、已完成節點、結論搜尋與篩選；「查看節點」列出每個節點的狀態、完成時間與帳號（由 `manifest.yaml` 的 git 歷史推算），以及下一步由誰處理。專案可以是 repo 的子資料夾；淺層 clone 無法確定的時間會標示出來 | 否 |
 | 連結與文件 | AI 回覆與待確認事項中的網址、專案內檔案路徑（含 `:行號`、`#L行號`、`#標題`）自動變成連結：網址用系統瀏覽器開啟；md 在右側文件檢視器以「預覽／編輯／並排／原始內容」顯示，其他文字檔唯讀顯示並標示行號；圖片、PDF、Office 文件等允許清單內的類型用預設程式開啟，可執行檔與捷徑一律不開，資料夾改為在 Finder／檔案總管中顯示。只開專案資料夾內的檔案（拒絕 `..`、UNC 與 symlink 指到專案外），md 中的網路圖片不載入。編輯只限專案內的 `.md`（`.adf/`、`.claude/skills/`、`.agents/skills/`、`skills-lock.json` 唯讀）：保留編碼、BOM 與換行，儲存前顯示差異，檔案被 AI 或 git pull 改過時提示衝突而不覆蓋，儲存前的版本備份到 `~/.adf-desktop/backups/`（每個檔案保留 20 份，可復原上一版），已核准 Module 的文件要勾選確認才能編輯；App 不代為提交 | 否 |
@@ -83,6 +84,16 @@ ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄
 
 加上 `ADF_DESKTOP_SELFTEST_EDIT=1` 會另外測試 md 編輯（點回覆中的路徑 → 預覽 → 同頁錨點 → 編輯 → 儲存 → 衝突提示、已核准文件的確認）與 1360／1040 寬的版面。這一步會在專案中建立再刪除 `docs/adf-desktop-selftest.md`，**只對暫存 clone 使用**。結果中的 `dialogs` 是自測時攔下的 `alert`／`confirm`，`console_errors` 是畫面的 JS 錯誤。
 
+加上 `ADF_DESKTOP_SELFTEST_UPDATE=1` 會測試 ADF 版本列與一鍵更新，**只在 `ADF_FRAMEWORK_REPO` 指向假的 repo 時執行**（不連網、不跑官方腳本）。假 repo 的更新腳本只改專案的 `skills-lock.json`，自測結束時還原。專案必須通過 `project.mjs VERIFY` 且 `skills-lock.json` 沒有未提交修改（sample 的 clone 需要先處理，見 `docs/design.md` 12.8.3）：
+
+```bash
+.venv/bin/python tests/fake_framework.py /tmp/adf-fw   # 印出 file:///tmp/adf-fw
+ADF_FRAMEWORK_REPO=file:///tmp/adf-fw ADF_DESKTOP_SELFTEST_UPDATE=1 ADF_DESKTOP_HOME=/tmp/adf-home \
+  ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <暫存 clone> --agent mock
+```
+
+版本查詢的來源預設是 `https://github.com/chungtsai/adf-framework`，可用環境變數 `ADF_FRAMEWORK_REPO` 改成鏡像（只影響 App 的查詢與腳本下載；官方腳本本身仍會連 GitHub 與 npm）。
+
 自測會實際送出一筆待確認事項的回應（寫入專案的 `.adf-desktop/responses.jsonl`），請用 sample 的暫存 clone，並以 `ADF_DESKTOP_HOME` 指到暫存資料夾。
 
 ## 資料位置
@@ -90,6 +101,8 @@ ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄
 | 位置 | 內容 | 提交 git |
 |---|---|---|
 | `~/.adf-desktop/`（`ADF_DESKTOP_HOME` 可改） | 專案清單、設定（含個人對話方式）、`agents.json`、匯出的報表 | — |
+| `~/.adf-desktop/cache/versions.json`、`cache/<tag>/` | ADF 版本清單與相容性快取、下載的官方更新腳本 | — |
+| `~/.adf-desktop/logs/` | ADF 更新記錄（最近 50 份） | — |
 | `~/.adf-desktop/backups/` | 在 App 內編輯 md 時，儲存前的版本（每個檔案保留最近 20 份） | — |
 | `~/.adf-desktop/clips/<專案路徑雜湊>.json` | 個人的補充詞（用在回應時，內容才隨回應寫入專案） | — |
 | `<專案>/.adf-desktop/responses.jsonl` | 待確認事項的回應紀錄 | 是（團隊共用） |

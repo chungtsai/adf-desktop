@@ -2,8 +2,11 @@
 
 流程：選第一個專案 → 等進度與待確認載入 → 送出快捷提問「專案現況」→ 自動回答提問卡片與權限卡片
 → 檢查詞彙標示、連結與文件檢視器 → 補充詞（選取文字 → 存成補充詞 → 插入回應，會寫入專案的
-responses.jsonl，請用暫存 clone）→ Git 分頁、詞彙分頁 → 1360／1040 寬度的橫向捲動 → 輸出事件、畫面文字與
-console 錯誤。
+responses.jsonl，請用暫存 clone）→ Git 分頁、詞彙分頁 →（ADF_DESKTOP_SELFTEST_UPDATE=1）ADF 版本列與一鍵更新 →
+1360／1040 寬度的橫向捲動 → 輸出事件、畫面文字與 console 錯誤。
+
+更新流程只在 ADF_FRAMEWORK_REPO 是 file://（tests/fake_framework.py 建立的假 repo）時執行：假的 update.sh 只改
+專案的 skills-lock.json，自測結束時還原成原本的內容。
 """
 from __future__ import annotations
 
@@ -238,6 +241,11 @@ def run(api, out: str) -> None:
             _clips(w, clip_steps)
         except Exception as e:  # noqa: BLE001
             clip_steps["error"] = f"{type(e).__name__}: {e}"
+        if os.environ.get("ADF_DESKTOP_SELFTEST_UPDATE") == "1":
+            if os.environ.get("ADF_FRAMEWORK_REPO", "").startswith("file://"):
+                result["steps"]["update"] = _update_flow(api, w)
+            else:
+                result["steps"]["update"] = "skip：ADF_FRAMEWORK_REPO 必須是 file:// 的假 repo"
         result["steps"]["layout"] = _layout(w)
         result["ui"] = json.loads(w.evaluate_js(
             "JSON.stringify({robot: document.getElementById('robot').getAttribute('class'),"
@@ -326,6 +334,54 @@ def _clips(w, r: dict) -> None:
     r["background_notice"] = js("[...document.querySelectorAll('.chat.on .notice')].map(x=>x.textContent).join(' | ')")
 
 
+def _update_flow(api, w) -> dict:
+    """版本列 → 前置檢查不通過（skills-lock.json 未提交）→ 確認對話框 → 執行假的更新腳本 → 成功與建議提交訊息。
+
+    會改專案的 skills-lock.json（假腳本改 ref）：不論成功或失敗，結束時寫回原本的內容。
+    """
+    project = Path(api._store.projects[0]["path"])
+    lock = project / "skills-lock.json"
+    before = lock.read_bytes()
+    r: dict = {}
+    js = w.evaluate_js
+    try:
+        js("document.querySelector('[data-tab=status]').click()")
+        r["row"] = _wait(w, "(()=>{const b=document.getElementById('verGo');return b?document.getElementById('adfVer').innerText:''})()", 90)
+        r["dot"] = js("(()=>{const d=document.querySelector('.proj.on .vdot');return !!d&&!d.hidden})()")
+        lock.write_bytes(before + b"\n")  # 未提交的修改：前置檢查要擋下
+        js("document.getElementById('verGo').click()")
+        r["blocked"] = _wait(w, "document.getElementById('updDlg').open && document.getElementById('upTitle').textContent.includes('不能更新')"
+                                " && document.getElementById('upBody').innerText", 60)
+        js("document.getElementById('updDlg').close()")
+        lock.write_bytes(before)
+        js("document.getElementById('verGo').click()")
+        r["confirm"] = _wait(w, "document.getElementById('updDlg').open && document.getElementById('upTitle').textContent==='更新 ADF'"
+                                " && document.getElementById('upBody').innerText", 60)
+        js("document.querySelector('#upActs button.primary').click()")
+        r["send_blocked"] = _wait(w, "document.getElementById('sendBtn').disabled && document.querySelector('.proj.on').classList.contains('busy')", 10)
+        r["done"] = _wait(w, "document.getElementById('upTitle').textContent==='ADF 已更新' && document.getElementById('upResult').innerText", 120)
+        r["log"] = js("document.getElementById('upLog').textContent.split('\\n').filter(x=>x.includes('FAKE-UPDATE')||x.includes('完成')).join(' | ')")
+        if not r["done"]:
+            r["title"] = js("document.getElementById('upTitle').textContent")
+            r["result"] = js("document.getElementById('upResult').innerText")
+            r["full_log"] = js("document.getElementById('upLog').textContent")[-2000:]
+        r["ref_after"] = json.loads(lock.read_text("utf-8"))["skills"]["adf-project-install"]["ref"]
+        js("[...document.querySelectorAll('#upActs button')].find(b=>b.textContent==='關閉').click()")
+        r["row_after"] = _wait(w, "(()=>{const e=document.getElementById('adfVer');return e&&e.innerText.includes('已是最新')?e.innerText:''})()", 60)
+        r["dot_after"] = js("(()=>{const d=document.querySelector('.proj.on .vdot');return !!d&&!d.hidden})()")
+        r["send_enabled"] = js("!document.getElementById('sendBtn').disabled")
+        r["notice"] = js("[...document.querySelectorAll('.chat.on .notice')].map(x=>x.textContent).filter(t=>t.includes('ADF')).join(' | ')")
+        js("document.querySelector('[data-tab=git]').click()")
+        r["git_hint"] = _wait(w, "(()=>{const e=document.getElementById('gUpd');return e&&e.innerText})()", 30)
+    except Exception as e:  # noqa: BLE001
+        r["error"] = f"{type(e).__name__}: {e}"
+    finally:
+        lock.write_bytes(before)
+        r["restored"] = lock.read_bytes() == before
+        js("document.querySelector('[data-tab=status]').click()")
+    return r
+
+
 def _layout(w) -> dict:
     """1360 與 1040 寬度：每個分頁與對話框都沒有橫向捲動。"""
     out = {}
@@ -334,7 +390,8 @@ def _layout(w) -> dict:
              "over(document.documentElement,'page');over(document.body,'body');over(document.querySelector('main'),'main');"
              "over(document.querySelector('.chat.on'),'chat');over(document.querySelector('.toolbar'),'toolbar');"
              "over(document.querySelector('.tab.on'),document.querySelector('.tab.on').id);"
-             "document.querySelectorAll('dialog[open] form').forEach(f=>over(f,'dialog'));"
+             "document.querySelectorAll('dialog[open] form, dialog[open] .dlg, dialog[open] pre').forEach(f=>over(f,'dialog'));"
+             "over(document.getElementById('adfVer'),'adfVer');"
              "return {width: innerWidth, bad}})())")
     for width in (1360, 1040):
         w.resize(width, 860)
@@ -348,6 +405,14 @@ def _layout(w) -> dict:
         time.sleep(0.3)
         res.append(json.loads(w.evaluate_js(check)))
         w.evaluate_js("document.getElementById('respDlg').close()")
+        # 更新確認對話框（以假的目標版本預覽，不執行）；結束後重新讀版本資訊
+        w.evaluate_js("document.querySelector('[data-tab=status]').click();"
+                      "versionCache[current]={...(versionCache[current]||{}),installed:true,current:'v5.9.0-beta.6',target:'v9.9.9-beta.1',"
+                      "target_pre:true,button:'更新到 v9.9.9-beta.1',message:'有較新的測試版 v9.9.9-beta.1。'};renderVersion(current);startUpdate(current,true)")
+        time.sleep(0.4)
+        res.append(json.loads(w.evaluate_js(check)))
+        w.evaluate_js("document.getElementById('updDlg').close(); loadVersion(current)")
+        time.sleep(0.3)
         out[str(width)] = {"inner_width": res[0]["width"], "overflow": sorted({b for x in res for b in x["bad"]})}
     w.resize(1360, 860)
     return out
