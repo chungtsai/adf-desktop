@@ -68,6 +68,20 @@ python3 -m venv .venv
 
 參數中的資料夾會加入專案清單（之後記在 `~/.adf-desktop/projects.json`，下次不用再給）；`--agent mock` 以模擬 AI 啟動。Windows 改用 `.venv\Scripts\python`。
 
+## 打包成 Mac App
+
+```bash
+packaging/build_mac.sh            # 產生 dist/ADF Desktop.app
+packaging/build_mac.sh --install  # 另外安裝到 ~/Applications（已存在的舊版移到垃圾桶）
+```
+
+- 內嵌 Python：[python-build-standalone](https://github.com/astral-sh/python-build-standalone) 的 3.12（Apple Silicon），第一次打包時下載並以固定的 SHA256 核對，快取在 `packaging/.cache/`。使用者不需要另外安裝 Python。
+- 套件從專案的 `.venv` 複製（先執行 `.venv/bin/pip install -r requirements.txt`），打包時不另外下載；Claude Agent SDK 內附 Claude CLI，所以 App 約 510 MB。
+- **不包含 Node.js 與 Git**：仍需安裝在系統上。從 Finder 開啟時，啟動器會讀登入 shell 的 PATH（最多等 5 秒），所以 Homebrew、nvm 安裝的 node 與 AI CLI 都找得到。
+- 執行記錄在 `~/.adf-desktop/logs/app.log`。
+- 只有 ad-hoc 簽章，適合在自己的電腦使用；給別人時對方第一次要在 Finder 按右鍵選「打開」。正式發佈需要 Apple 開發者簽章與公證。
+- 打包後的 App 也能跑畫面自測：`ADF_DESKTOP_SELFTEST=st.json "dist/ADF Desktop.app/Contents/MacOS/ADF Desktop" <暫存 clone> --agent mock`。
+
 ## 測試
 
 ```bash

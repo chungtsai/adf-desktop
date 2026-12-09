@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 selftest.json
 selftest.png
+dist/
+packaging/.cache/
