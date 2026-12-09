@@ -163,7 +163,7 @@ async function selectProject(path) {
   document.querySelectorAll('.chat').forEach(c => c.classList.remove('on'));
   const c = chatOf(path); c.el.classList.add('on'); setState(c.state);
   if (!c.el.childElementCount) welcome(p);
-  loadGlossary(); loadStatus(); loadGit(); renderDoc();
+  loadGlossary(); loadStatus(); loadGit(); loadClips(); renderDoc();
 }
 
 function welcome(p) {
@@ -175,7 +175,7 @@ function welcome(p) {
       `- 想做什麼用自己的話說就好，我會幫你對應成 ADF 的說法，並說明下一步由誰處理。\n\n` +
       `可以先點下方「**專案現況**」或「**ADF 入門導覽**」。`
     : `這個資料夾${PROJECT_STATE[p.state] ? '「' + PROJECT_STATE[p.state](p.version) + '」' : ''}，進度與待確認功能需要已安裝 ADF 的專案。仍然可以問 AI 一般問題。`;
-  addBot(p.path, text);
+  addBot(p.path, text, true);
 }
 
 // ---------- 對話 ----------
@@ -189,19 +189,25 @@ function addEl(path, cls, text, html) {
   if (html !== undefined) d.innerHTML = html; else d.textContent = text;
   c.el.appendChild(d); c.el.scrollTop = 1e9; return d;
 }
-function addBot(path, text) {
+function addBot(path, text, noclip) {
   const d = addEl(path, 'msg bot', '', md(text)); d.dataset.raw = text; markTerms(d); linkify(d, path);
+  if (noclip) d.classList.add('noclip'); else clipControls(d, path);
   chatOf(path).log.push({who: 'AI', text}); return d;
 }
-function addUser(path, text) { chatOf(path).lastUser = text; addEl(path, 'msg user', text); chatOf(path).log.push({who: S.settings.user_name || '我', text}); }
+function addUser(path, text, bg) {
+  chatOf(path).lastUser = text; const d = addEl(path, 'msg user', text);
+  if (bg) { const n = document.createElement('small'); n.className = 'bgnote'; n.textContent = `＋ 背景：${bg.n} 則釘選補充詞`; d.appendChild(n); }
+  chatOf(path).log.push({who: S.settings.user_name || '我', text: bg ? bg.text + '\n\n' + text : text});
+}
 function notice(path, text) { addEl(path, 'notice', text); chatOf(path).log.push({who: '系統', text}); }
 
 async function send(text) {
   if (!current || !text.trim()) return;
   const c = chatOf(current); if (c.busy) return;
-  addUser(current, text); c.botMsg = null;
+  const bg = c.background; addUser(current, text, bg); c.botMsg = null;
   c.busy = true; renderProjects(); setState('thinking');
-  const r = await api().send(current, text);
+  const r = await api().send(current, bg ? bg.text + '\n\n---\n\n' + text : text);
+  if (r.ok && bg) c.background = null;
   if (r.auth) {
     c.busy = false; renderProjects(); setState('idle');
     notice(current, '這則訊息還沒送出：目前選的 AI 尚未登入。登入後可以一鍵重新送出。');
@@ -225,9 +231,10 @@ window.onAgentEvent = e => {
       c.state = e.state; if (path === current) setState(e.state); break;
     case 'delta':
       if (!c.botMsg) { c.botMsg = addEl(path, 'msg bot', ''); c.botMsg.dataset.raw = ''; }
+      c.botMsg.dataset.agent = c.botMsg.dataset.agent || S.settings.agent; c.botMsg.dataset.q = c.lastUser || '';
       c.botMsg.dataset.raw += e.text; renderStreaming(c); break;
     case 'text_end':
-      if (c.botMsg) { c.botMsg.innerHTML = md(c.botMsg.dataset.raw); markTerms(c.botMsg); linkify(c.botMsg, path); c.log.push({who: 'AI', text: c.botMsg.dataset.raw}); }
+      if (c.botMsg) { c.botMsg.innerHTML = md(c.botMsg.dataset.raw); markTerms(c.botMsg); linkify(c.botMsg, path); clipControls(c.botMsg, path); c.log.push({who: 'AI', text: c.botMsg.dataset.raw}); }
       c.botMsg = null; break;
     case 'text': c.botMsg = null; addBot(path, e.text); break;
     case 'tool': if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path}); addEl(path, 'tool', `⚙ ${e.name}：${e.summary}`); break;
@@ -260,7 +267,7 @@ function questionCard(path, e) {
   chatOf(path).botMsg = null;
   const answers = {}; const c = addEl(path, 'card q', '');
   const done = () => {
-    c.classList.add('done'); c.querySelectorAll('button,input').forEach(x => x.disabled = true);
+    c.classList.add('done'); c.querySelectorAll('button:not(.clipbtn),input').forEach(x => x.disabled = true);
     if (e.followup) send(Object.entries(answers).map(([q, a]) => `${q}：${a}`).join('\n'));
     else api().answer(e.id, answers);
   };
@@ -271,11 +278,18 @@ function questionCard(path, e) {
       c.querySelectorAll(`[data-q="${CSS.escape(q.question)}"]`).forEach(x => x.classList.toggle('primary', x.dataset.label === label));
       if (Object.keys(answers).length === e.questions.length) done();
     };
-    for (const o of q.options || []) {
+    const opts = q.options || [], recIdx = Math.max(0, opts.findIndex(o => /推薦|建議|recommend/i.test(o.label)));
+    opts.forEach((o, i) => {
       const b = document.createElement('button'); b.className = 'opt'; b.dataset.q = q.question; b.dataset.label = o.label;
       b.innerHTML = '<span></span><small></small>'; b.querySelector('span').textContent = o.label; b.querySelector('small').textContent = o.description || '';
-      b.onclick = () => pick(o.label); c.appendChild(b);
-    }
+      b.onclick = () => pick(o.label);
+      if (i !== recIdx) { c.appendChild(b); return; }
+      const row = document.createElement('div'); row.className = 'optrow'; row.appendChild(b);
+      const s = document.createElement('button'); s.type = 'button'; s.className = 'clipbtn'; s.textContent = '存'; s.title = '把這個建議存成補充詞';
+      s.onclick = () => openClip(path, {text: o.label + (o.description ? '：' + o.description : ''), source: 'option',
+                                         agent: S.settings.agent, question: q.question});
+      row.appendChild(s); c.appendChild(row);
+    });
     const row = document.createElement('div'); row.className = 'row';
     row.innerHTML = '<input placeholder="都不是？輸入自己的回答" style="flex:1"> <button>用這個回答</button>';
     row.style.display = 'flex'; row.style.gap = '6px'; row.style.marginTop = '4px';
@@ -452,6 +466,11 @@ function renderIssues() {
     for (const rs of it.responses) {
       const p = document.createElement('div'); p.className = 'resp';
       p.textContent = `${rs.author}（${S.roles[rs.role] || rs.role}）${rs.time.replace('T', ' ').slice(0, 16)}：${S.decisions[rs.decision] || rs.decision}${rs.note ? '－' + rs.note : ''}`;
+      if (rs.quotes?.length) {
+        const t = document.createElement('span'); t.className = 'tag aiq'; t.textContent = '含 AI 摘錄';
+        t.title = `補充說明中有 ${rs.quotes.length} 段摘自 AI 回覆（${rs.quotes.map(q => `${agentLabel(q.agent)} ${fmtShort(q.time)}`).join('、')}），由 ${rs.author} 採用`;
+        p.append(' ', t);
+      }
       d.querySelector('.resps').appendChild(p);
     }
     d.querySelector('.explain').onclick = async () => send(await api().issue_prompt(it));
@@ -466,17 +485,18 @@ function respond(it) {
   if (!S.settings.user_name) { alert('請先在左下角填寫你的名字，回應會以名字記錄，讓團隊知道是誰決定的。'); $('userName').focus(); return; }
   $('respIssue').textContent = `${it.module}・${it.code}：${it.title}`;
   $('respChoices').innerHTML = Object.entries(S.decisions).map(([k, v], i) => `<label><input type="radio" name="dec" value="${k}" ${i ? '' : 'checked'}> ${esc(v)}</label>`).join('');
-  $('respNote').value = '';
+  $('respNote').value = ''; respQuotes = []; $('respClipQ').value = ''; respClipFor = it; renderRespClips();
   $('respDlg').onclose = async () => {
     if ($('respDlg').returnValue !== 'ok') return;
     const dec = document.querySelector('input[name=dec]:checked').value, note = $('respNote').value;
-    const r = await api().save_response(current, it, dec, note);
+    const quotes = respQuotes.filter(q => note.includes(q.mark)).map(({source, agent, time}) => ({source, agent, time}));
+    const r = await api().save_response(current, it, dec, note, quotes);
     if (r.error) { alert(r.error); return; }
     notice(current, `已記錄回應：${it.module} ${it.code} → ${S.decisions[dec]}（.adf-desktop/responses.jsonl）`);
     it.responses.push(r.record); renderIssues();
     if ($('respAsk').checked) send(r.followup);
   };
-  $('respDlg').showModal();
+  $('respDlg').returnValue = ''; $('respDlg').showModal();
 }
 
 // ---------- Git ----------
@@ -663,6 +683,195 @@ document.addEventListener('click', ev => {
   const l = ev.target.closest('.lnk'); if (l && l.dataset.link) { ev.preventDefault(); openLink(l); }
 });
 
+// ---------- 補充詞（設計 12.3）----------
+// 內容一律以 textContent 顯示；存在 ~/.adf-desktop/clips/，用在回應時才隨回應寫入專案。
+const clipsCache = {};
+const CLIP_SOURCE = {selection: '選取文字', message: '整則訊息', adf_terms: 'ADF 說法', option: '建議選項'};
+const fmtShort = iso => { if (!iso) return ''; const d = new Date(iso);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const clipLabel = x => x.title || x.text.replace(/\s+/g, ' ').slice(0, 30) + (x.text.length > 30 ? '…' : '');
+const quoteOf = t => t.split('\n').map(l => '> ' + l).join('\n');
+let respQuotes = [], respClipFor = null, clipCtx = null;  // clipCtx: {path, clip（新增）或 id（編輯）}
+
+async function loadClips(path = current) {
+  if (!path) return;
+  clipsCache[path] = await api().clips_list(path);
+  if (path === current) renderClips();
+}
+
+function detectModule(texts, mods) {  // 與 clips.detect_module 相同：整個詞相符，第一段文字裡最早出現的
+  for (const t of texts) {
+    let best = null;
+    for (const m of mods) {
+      const re = new RegExp(`(?<![\\w-])${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`); const h = re.exec(t || '');
+      if (h && (!best || h.index < best[0])) best = [h.index, m];
+    }
+    if (best) return best[1];
+  }
+  return '';
+}
+
+// 每則 AI 訊息：滑過出現「存成補充詞」；「📘 對應的 ADF 說法」區塊旁有「存」
+function clipControls(d, path) {
+  const meta = () => ({agent: d.dataset.agent || S.settings.agent, question: d.dataset.q || ''});
+  const all = document.createElement('button'); all.type = 'button'; all.className = 'clip-all'; all.textContent = '存成補充詞';
+  all.title = '把整則回覆存成補充詞'; all.onclick = () => openClip(path, {text: d.dataset.raw, source: 'message', ...meta()});
+  d.appendChild(all);
+  const head = [...d.querySelectorAll('p, h2, h3, h4, h5')].find(x => x.textContent.trim().startsWith('📘'));
+  if (!head) return;
+  const parts = [head.textContent.trim()];
+  for (let n = head.nextElementSibling; n && /^(UL|OL|TABLE|BLOCKQUOTE)$/.test(n.tagName); n = n.nextElementSibling)
+    parts.push(n.tagName === 'UL' || n.tagName === 'OL' ? [...n.children].map(li => '- ' + li.textContent.trim()).join('\n') : n.innerText.trim());
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'clip-mini'; b.textContent = '存';
+  b.title = '把「對應的 ADF 說法」存成補充詞';
+  b.onclick = () => openClip(path, {text: parts.join('\n'), source: 'adf_terms', title: 'ADF 說法', ...meta()});
+  head.appendChild(b);
+}
+
+// 選取 AI 訊息中的文字 → 浮出「＋ 存成補充詞」
+let selClip = null;
+function rangeText(rg) {  // WebKit 對跨表格儲存格的選取 sel.toString() 可能是空字串：用畫面上的文字（保留儲存格的 Tab 與換行）
+  const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:-9999px;top:0;white-space:pre-wrap';
+  box.appendChild(rg.cloneContents()); document.body.appendChild(box);
+  const t = box.innerText; box.remove(); return t;
+}
+function checkSelection() {
+  const sel = window.getSelection(), btn = $('clipSel');
+  const text = sel && !sel.isCollapsed && sel.rangeCount ? (sel.toString() || rangeText(sel.getRangeAt(0))).trim() : '';
+  const anc = text && sel.rangeCount ? sel.getRangeAt(0).commonAncestorContainer : null;
+  const msg = anc && (anc.nodeType === 1 ? anc : anc.parentElement).closest('.msg.bot');
+  if (!msg || msg.classList.contains('noclip') || !current) { btn.hidden = true; selClip = null; return; }
+  selClip = {path: current, text, source: 'selection', agent: msg.dataset.agent || S.settings.agent, question: msg.dataset.q || ''};
+  const r = sel.getRangeAt(0).getBoundingClientRect();
+  btn.hidden = false;
+  btn.style.left = Math.max(8, Math.min(r.right - btn.offsetWidth, innerWidth - btn.offsetWidth - 8)) + 'px';
+  btn.style.top = (r.bottom + 6 + btn.offsetHeight > innerHeight ? Math.max(8, r.top - btn.offsetHeight - 6) : r.bottom + 6) + 'px';
+}
+document.addEventListener('mouseup', ev => { if (ev.target.id !== 'clipSel') setTimeout(checkSelection, 0); });
+document.addEventListener('keyup', ev => { if (ev.shiftKey || ev.key === 'Shift') checkSelection(); });
+$('chats').addEventListener('scroll', () => { $('clipSel').hidden = true; }, true);
+$('clipSel').addEventListener('mousedown', ev => ev.preventDefault());  // 不讓點擊清掉選取
+$('clipSel').onclick = () => { $('clipSel').hidden = true; if (selClip) openClip(selClip.path, selClip); };
+
+function fillModuleSelect(sel, mods, value, auto) {
+  sel.innerHTML = ''; sel.add(new Option(auto ? '（沒有偵測到，不指定）' : '不指定', ''));
+  mods.forEach(m => sel.add(new Option(m, m)));
+  sel.value = mods.includes(value) ? value : '';
+}
+
+function openClip(path, clip) {
+  const editing = !!clip.id, p = S.projects.find(x => x.path === path) || {};
+  clipCtx = {path, clip};
+  $('clipHead').textContent = editing ? '編輯補充詞' : '存成補充詞';
+  $('clipSave').textContent = editing ? '儲存' : '存下';
+  $('clipText').textContent = clip.text;
+  const mod = editing ? clip.module : detectModule([clip.text, clip.question], p.modules || []);
+  fillModuleSelect($('clipModule'), p.modules || [], mod, !editing);
+  if (mod && !editing) $('clipModule').options[$('clipModule').selectedIndex].text = `${mod}（自動偵測）`;
+  $('clipTitle').value = clip.title || ''; $('clipPin').checked = !!clip.pinned;
+  $('clipMeta').textContent = `來源：${agentLabel(clip.agent)}${clip.time ? '・' + fmtShort(clip.time) : '・現在'}・${CLIP_SOURCE[clip.source] || ''}` +
+    (clip.question ? `・提問：「${clip.question.replace(/\s+/g, ' ').slice(0, 60)}${clip.question.length > 60 ? '…' : ''}」` : '');
+  $('clipDlg').returnValue = ''; $('clipDlg').showModal(); $('clipTitle').focus();
+}
+$('clipDlg').onclose = async () => {
+  const ctx = clipCtx; clipCtx = null;
+  if (!ctx || $('clipDlg').returnValue !== 'ok') return;
+  const fields = {title: $('clipTitle').value, pinned: $('clipPin').checked, module: $('clipModule').value};
+  const r = ctx.clip.id ? await api().clips_update(ctx.path, ctx.clip.id, fields)
+    : await api().clips_add(ctx.path, {...ctx.clip, ...fields});
+  if (r.error) { alert(r.error); return; }
+  window.getSelection()?.removeAllRanges();
+  if (!ctx.clip.id) notice(ctx.path, `已存成補充詞「${clipLabel(r.clip)}」${r.clip.module ? `（${r.clip.module}）` : ''}，可在右側「補充詞」分頁使用。`);
+  await loadClips(ctx.path);
+};
+
+function renderClips() {
+  const items = clipsCache[current] || [], q = $('cSearch').value.trim().toLowerCase(), box = $('cList');
+  $('clipCount').textContent = items.length || '';
+  box.innerHTML = '';
+  if (!items.length) { box.innerHTML = '<p class="mute">還沒有補充詞。</p>'; return; }
+  const list = items.filter(x => !q || [x.text, x.title, x.module, x.question].some(v => (v || '').toLowerCase().includes(q)));
+  if (!list.length) { box.innerHTML = '<p class="mute">沒有符合的補充詞。</p>'; return; }
+  const groups = new Map();
+  for (const x of list) { if (!groups.has(x.module || '')) groups.set(x.module || '', []); groups.get(x.module || '').push(x); }
+  const order = [...groups.keys()].sort((a, b) => (!a) - (!b) || groups.get(b).some(x => x.pinned) - groups.get(a).some(x => x.pinned) || a.localeCompare(b));
+  for (const g of order) {
+    const h = document.createElement('div'); h.className = 'cgroup'; h.textContent = g || '未指定 Module'; box.appendChild(h);
+    const rows = groups.get(g).sort((a, b) => b.pinned - a.pinned || b.time.localeCompare(a.time));
+    for (const x of rows) box.appendChild(clipCard(x));
+  }
+}
+
+function clipCard(x) {
+  const path = current, d = document.createElement('div'); d.className = 'clip' + (x.pinned ? ' pinned' : ''); d.dataset.id = x.id;
+  d.innerHTML = `<div class="ch"><b class="ct"></b><span class="tag gray"></span><button type="button" class="pin link"></button></div>
+    <div class="cx" title="點一下展開／收合"></div><div class="cm mute"></div>
+    <div class="btnrow"><button type="button" class="ins">插入對話</button><button type="button" class="cont">用這段繼續問</button><button type="button" class="ed">編輯</button><button type="button" class="del danger">刪除</button></div>`;
+  d.querySelector('.ct').textContent = clipLabel(x); d.querySelector('.ct').title = x.title || '';
+  d.querySelector('.tag').textContent = CLIP_SOURCE[x.source] || x.source;
+  const pin = d.querySelector('.pin'); pin.textContent = '📌'; pin.title = x.pinned ? '取消釘選' : '釘選（置頂、不會被自動刪除）';
+  const cx = d.querySelector('.cx'); cx.textContent = x.text; cx.onclick = ev => { if (!ev.target.closest('.lnk')) cx.classList.toggle('open'); };
+  d.querySelector('.cm').textContent = `${agentLabel(x.agent)}・${fmtShort(x.time)}` + (x.question ? `・提問：${x.question}` : '');
+  pin.onclick = async () => { const r = await api().clips_update(path, x.id, {pinned: !x.pinned}); if (r.error) alert(r.error); loadClips(path); };
+  d.querySelector('.ins').onclick = () => insertInput(quoteOf(x.text));
+  d.querySelector('.cont').onclick = () => insertInput(quoteOf(x.text) + '\n\n請依這段內容，');
+  d.querySelector('.ed').onclick = () => openClip(path, x);
+  d.querySelector('.del').onclick = async () => {
+    if (!confirm(`刪除補充詞「${clipLabel(x)}」？`)) return;
+    await api().clips_remove(path, x.id); loadClips(path);
+  };
+  markTerms(cx); linkify(cx, path);
+  return d;
+}
+$('cSearch').oninput = renderClips;
+
+function insertInput(text) {
+  const el = $('input'), cur = el.value.replace(/\s+$/, '');
+  el.value = (cur ? cur + '\n\n' : '') + text; el.focus(); el.setSelectionRange(el.value.length, el.value.length); el.scrollTop = 1e9;
+}
+
+// 「回應待確認事項」對話框：補充說明欄上方列出補充詞（同 Module 優先），插入時標註出處
+function renderRespClips() {
+  const items = clipsCache[current] || [], it = respClipFor, q = $('respClipQ').value.trim().toLowerCase();
+  $('respClips').hidden = !items.length;
+  const list = items.filter(x => !q || [x.text, x.title, x.module].some(v => (v || '').toLowerCase().includes(q)))
+    .sort((a, b) => (b.module === it?.module) - (a.module === it?.module) || b.pinned - a.pinned || b.time.localeCompare(a.time));
+  const box = $('respClipList'); box.innerHTML = '';
+  if (!list.length) { box.innerHTML = '<span class="mute">沒有符合的補充詞。</span>'; return; }
+  for (const x of list) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'rc' + (x.module && x.module === it?.module ? ' same' : '');
+    b.innerHTML = '<b></b><span></span>'; b.querySelector('b').textContent = (x.pinned ? '📌 ' : '') + clipLabel(x);
+    b.querySelector('span').textContent = x.text.replace(/\s+/g, ' ');
+    if (x.module) { const t = document.createElement('i'); t.className = 'tag gray'; t.textContent = x.module; b.appendChild(t); }
+    b.title = x.text;
+    b.onclick = () => {
+      const mark = `（摘自 AI 回覆，${fmtShort(x.time)}）`, ta = $('respNote');
+      const s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? s;
+      const before = ta.value.slice(0, s), add = (before && !/\s$/.test(before) ? '\n' : '') + x.text + mark;
+      ta.value = before + add + ta.value.slice(e); ta.focus(); ta.setSelectionRange(s + add.length, s + add.length);
+      respQuotes.push({source: 'ai', agent: x.agent, time: x.time, mark: x.text + mark});
+    };
+    box.appendChild(b);
+  }
+}
+$('respClipQ').oninput = renderRespClips;
+
+// 新對話：帶入已釘選的補充詞作為背景（在下一則訊息前附上）
+function backgroundOf(pinned) {
+  let text = '以下是我先前從 AI 回覆存下並釘選的補充詞，請當作這次對話的背景；內容可能已過時，與專案現況不符時請指出。\n';
+  pinned.forEach((x, i) => {
+    const part = `\n### ${i + 1}. ${clipLabel(x)}（${x.module ? 'Module：' + x.module + '，' : ''}${fmtShort(x.time)} 摘自 ${agentLabel(x.agent)}）\n${quoteOf(x.text)}\n`;
+    if (text.length + part.length <= 6000) text += part;
+  });
+  return {text, n: pinned.length, titles: pinned.map(clipLabel)};
+}
+function backgroundNotice(path, bg) {
+  const n = addEl(path, 'notice', `下一則訊息會附上 ${bg.n} 則釘選補充詞作為背景：${bg.titles.join('、')}。`);
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'link'; b.textContent = '不要帶入';
+  b.onclick = () => { chatOf(path).background = null; n.textContent = '已取消帶入釘選補充詞。'; };
+  n.append(' ', b);
+}
+
 // ---------- 詞彙 ----------
 const glossaries = {};
 async function loadGlossary() {
@@ -725,8 +934,19 @@ $('allowWrite').onchange = async () => {
 };
 $('btnNew').onclick = async () => {
   if (!current || chats[current]?.busy) return;
-  await api().new_conversation(current); const c = chatOf(current); c.el.innerHTML = ''; c.log = [];
-  welcome(S.projects.find(x => x.path === current));
+  const path = current, pinned = (clipsCache[path] || []).filter(x => x.pinned);
+  let bg = null;
+  if (pinned.length) {
+    const list = $('newBgList'); list.innerHTML = '';
+    pinned.forEach(x => { const li = document.createElement('li'); li.textContent = clipLabel(x) + (x.module ? `（${x.module}）` : ''); list.appendChild(li); });
+    $('newDlg').returnValue = ''; $('newDlg').showModal();
+    const ok = await new Promise(r => { $('newDlg').onclose = () => r($('newDlg').returnValue === 'ok'); });
+    if (!ok) return;
+    if ($('newBg').checked) bg = backgroundOf(pinned);
+  }
+  await api().new_conversation(path); const c = chatOf(path); c.el.innerHTML = ''; c.log = []; c.background = bg;
+  welcome(S.projects.find(x => x.path === path));
+  if (bg) backgroundNotice(path, bg);
 };
 $('btnStop').onclick = () => current && api().stop(current);
 $('btnExport').onclick = async () => {

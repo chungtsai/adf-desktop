@@ -3,6 +3,9 @@
 存在專案內 .adf-desktop/responses.jsonl（每行一筆、只新增不改寫），提交到 git 後團隊其他人看得到誰在何時
 對哪個事項做了什麼回應。這是討論紀錄，不是 ADF 的核准：Review／Stage 的 APPROVED 仍要在 ADF 流程中由
 Human 核准者處理。
+
+選填欄位 quotes（設計 12.3）：補充說明中含有從 AI 回覆擷取的補充詞時，記錄 [{"source": "ai", "agent", "time"}]，
+讓團隊看得出這段文字是 AI 產生、經回應者採用。舊紀錄沒有此欄，讀取時照常處理。
 """
 from __future__ import annotations
 
@@ -39,7 +42,15 @@ def latest_by_issue(project: str) -> dict[str, list[dict]]:
     return by
 
 
-def add(project: str, issue: dict, decision: str, note: str, author: str, role: str) -> dict:
+def clean_quotes(quotes) -> list[dict]:
+    out = []
+    for q in quotes or []:
+        if isinstance(q, dict) and q.get("source", "ai") == "ai":
+            out.append({"source": "ai", "agent": str(q.get("agent") or "")[:40], "time": str(q.get("time") or "")[:40]})
+    return out[:20]
+
+
+def add(project: str, issue: dict, decision: str, note: str, author: str, role: str, quotes=None) -> dict:
     if decision not in DECISIONS:
         raise ValueError(f"未知的回應：{decision}")
     if not author.strip():
@@ -50,6 +61,8 @@ def add(project: str, issue: dict, decision: str, note: str, author: str, role: 
         "title": issue.get("title"), "decision": decision, "note": note.strip(),
         "author": author.strip(), "role": role,
     }
+    if clean_quotes(quotes) and rec["note"]:
+        rec["quotes"] = clean_quotes(quotes)
     path = Path(project) / FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import webview
 
-from . import auth, files, gitops, project as proj, prompts, responses
+from . import auth, clips, files, gitops, project as proj, prompts, responses
 from .agents import AgentRunner, make_agent
 from .config import ROLES, Store, agents
 
@@ -231,11 +231,35 @@ class Api:
     def git_pull(self, path: str) -> dict:
         return gitops.pull(path)
 
+    # ---- 補充詞（個人，設計 12.3）----
+    def _modules(self, path: str) -> list[str]:
+        return (self._info.get(path) or self._project(path)).get("modules") or []
+
+    def clips_list(self, path: str) -> list[dict]:
+        return clips.list_clips(path)
+
+    def clips_add(self, path: str, clip: dict) -> dict:
+        clip = dict(clip or {})
+        clip.setdefault("agent", self._store.settings.get("agent", ""))
+        try:
+            return {"ok": True, "clip": clips.add(path, clip, self._modules(path))}
+        except ValueError as e:
+            return {"error": str(e)}
+
+    def clips_update(self, path: str, clip_id: str, changes: dict) -> dict:
+        try:
+            return {"ok": True, "clip": clips.update(path, clip_id, changes or {}, self._modules(path))}
+        except ValueError as e:
+            return {"error": str(e)}
+
+    def clips_remove(self, path: str, clip_id: str) -> dict:
+        return {"ok": clips.remove(path, clip_id)}
+
     # ---- 待確認事項的回應 ----
-    def save_response(self, path: str, issue: dict, decision: str, note: str) -> dict:
+    def save_response(self, path: str, issue: dict, decision: str, note: str, quotes: list | None = None) -> dict:
         s = self._store.settings
         try:
-            rec = responses.add(path, issue, decision, note, s.get("user_name", ""), s.get("role", ""))
+            rec = responses.add(path, issue, decision, note, s.get("user_name", ""), s.get("role", ""), quotes)
         except ValueError as e:
             return {"error": str(e)}
         return {"ok": True, "record": rec,

@@ -5,6 +5,7 @@
   settings.json  使用者名稱、角色、選用的 AI、各 AI 的模型
   agents.json    （選填）覆寫或新增 AI 的啟動指令，格式同 DEFAULT_AGENTS 的項目
   cache/         匯出的報表網頁
+  clips/         個人的補充詞，每個專案一個檔（clips.py）
 """
 from __future__ import annotations
 
