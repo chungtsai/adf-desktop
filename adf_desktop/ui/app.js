@@ -197,6 +197,13 @@ function questionCard(path, e) {
 }
 
 // ---------- 進度 ----------
+const STAGE_TEXT = {done: '完成', review: '審查中', failed: '失敗', na: '不適用', pending: '未開始'};
+const SINCE_TEXT = {done: '完成', review: '送審', failed: '標為失敗', na: '標為不適用'};
+const activityCache = {}, progFilter = {}, openNodes = {};
+const fmtTime = iso => { if (!iso) return ''; const d = new Date(iso);
+  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const commitTip = c => `${c.subject}\n${c.author} <${c.email}>・${fmtTime(c.time)}・${c.short}`;
+
 async function loadStatus(quiet) {
   if (!current) return;
   const path = current, box = $('tab-status');
@@ -207,28 +214,120 @@ async function loadStatus(quiet) {
   const pi = S.projects.findIndex(x => x.path === path); if (pi >= 0 && r.info) { S.projects[pi] = r.info; renderProjects(); }
   if (r.error) { box.innerHTML = `<p>⚠ </p>`; box.querySelector('p').append(r.error); renderIssues(); return; }
   const t = r.report.totals, v = t.verdicts || {};
+  const f = progFilter[path] || (progFilter[path] = {q: '', cur: '', done: '', verdict: '', sort: ''});
+  const labels = [...new Map(r.report.modules.flatMap(m => m.stages).map(s => [s.key, s.label])).entries()];
+  const opts = (sel, first) => `<option value="">${first}</option>` + labels.map(([k, l]) => `<option value="${esc(k)}"${sel === k ? ' selected' : ''}>${esc(l)}</option>`).join('');
   box.innerHTML = `
     <div class="sum"><div><b>${t.percent ?? '—'}%</b><small>整體完成</small></div><div><b>${t.modules}</b><small>Module</small></div>
       <div><b style="color:var(--bad)">${v.BLOCKED || 0}</b><small>被阻擋</small></div><div><b style="color:var(--warn)">${v.HUMAN_REQUIRED || 0}</b><small>待人確認</small></div><div><b style="color:var(--ok)">${v.READY || 0}</b><small>可結案</small></div></div>
+    <div id="projLast" class="last mute"></div>
     <div class="btnrow"><button id="rpIn">開啟完整報表</button><button id="rpOut">用瀏覽器開啟</button><button id="rpRe">重新整理</button></div>
-    <div id="mods"></div><p class="mute">資料時間：${esc(r.report.generated_at ? new Date(r.report.generated_at).toLocaleString('zh-TW', {hour12: false}) : '')}（不建立快照、不修改專案）</p>`;
-  for (const m of r.report.modules) {
-    const d = document.createElement('div'); d.className = 'mod';
+    <div class="query">
+      <input id="qText" placeholder="搜尋 Module ID、名稱或工作標題" value="${esc(f.q)}">
+      <div class="qrow">
+        <label>目前節點<select id="qCur">${opts(f.cur, '全部')}<option value="__none"${f.cur === '__none' ? ' selected' : ''}>全部完成</option></select></label>
+        <label>已完成節點<select id="qDone">${opts(f.done, '不限')}</select></label>
+      </div>
+      <div class="qrow">
+        <label>結論<select id="qVerdict"><option value="">全部</option>${Object.entries({READY: '可以結案', HUMAN_REQUIRED: '等待人確認', BLOCKED: '被阻擋', FATAL: '檢查失敗'}).map(([k, l]) => `<option value="${k}"${f.verdict === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>排序<select id="qSort"><option value="">原始順序</option><option value="recent"${f.sort === 'recent' ? ' selected' : ''}>最後異動（新到舊）</option><option value="percent"${f.sort === 'percent' ? ' selected' : ''}>完成度（低到高）</option></select></label>
+      </div>
+      <div id="qCount" class="mute"></div>
+    </div>
+    <div id="mods"></div><p class="mute">資料時間：${esc(r.report.generated_at ? fmtTime(r.report.generated_at) : '')}（不建立快照、不修改專案）</p>`;
+  const bind = (id, k, ev = 'onchange') => { $(id)[ev] = () => { f[k] = $(id).value; renderMods(); }; };
+  bind('qText', 'q', 'oninput'); bind('qCur', 'cur'); bind('qDone', 'done'); bind('qVerdict', 'verdict'); bind('qSort', 'sort');
+  $('rpIn').onclick = () => openReport(false); $('rpOut').onclick = () => openReport(true); $('rpRe').onclick = () => loadStatus();
+  renderMods(); renderIssues(); loadActivity(path);
+}
+
+async function loadActivity(path) {
+  const a = await api().module_activity(path);
+  activityCache[path] = a;
+  if (path === current && $('mods')) renderMods();
+}
+
+function renderMods() {
+  const path = current, r = statusCache[path]; if (!r?.report || !$('mods')) return;
+  const f = progFilter[path], act = activityCache[path] || {}, ma = act.modules || {};
+  const pl = $('projLast');
+  if (!act.git) pl.textContent = act.git === false ? '' : '讀取最後異動中…';
+  else if (act.error) pl.textContent = '⚠ 無法讀取 git 紀錄：' + act.error;
+  else {
+    pl.textContent = act.project ? `專案最後異動：${fmtTime(act.project.time)}・${act.project.author}` : '專案還沒有任何提交';
+    if (act.project) pl.title = commitTip(act.project);
+    if (act.shallow) pl.textContent += '（淺層 clone，較早的時間可能不完整）';
+  }
+  const q = f.q.trim().toLowerCase();
+  let list = r.report.modules.filter(m =>
+    (!q || [m.id, m.name, m.title].some(x => (x || '').toLowerCase().includes(q))) &&
+    (!f.cur || (f.cur === '__none' ? !m.current_key : m.current_key === f.cur)) &&
+    (!f.done || m.stages.some(s => s.key === f.done && s.state === 'done')) &&
+    (!f.verdict || m.verdict === f.verdict));
+  if (f.sort === 'recent') list = [...list].sort((a, b) => (ma[b.id]?.last?.time || '').localeCompare(ma[a.id]?.last?.time || ''));
+  if (f.sort === 'percent') list = [...list].sort((a, b) => (a.percent ?? 0) - (b.percent ?? 0));
+  $('qCount').textContent = list.length === r.report.modules.length ? '' : `符合 ${list.length} / ${r.report.modules.length} 個 Module`;
+  const box = $('mods'); box.innerHTML = '';
+  if (!list.length) box.innerHTML = '<p class="mute">沒有符合條件的 Module。</p>';
+  for (const m of list) {
+    const d = document.createElement('div'); d.className = 'mod'; d.dataset.id = m.id;
     d.innerHTML = `<div class="top"><span class="name"></span><span class="tag gray"></span><span class="tag ${esc(m.verdict)}">${esc(m.verdict_text || '')}</span></div>
       <div class="mute id"></div><div class="bar"><i style="width:${m.percent || 0}%"></i></div>
-      <div class="stages">${m.stages.map(s => `<i class="${esc(s.state)}" title="${esc(s.label)}：${esc(s.state)}"></i>`).join('')}</div>
-      <div class="why"></div><div class="btnrow" style="margin:6px 0 0"><button class="ask">問 AI 這個 Module</button><button class="iss">看待確認事項</button></div>`;
+      <div class="stages">${m.stages.map(s => `<i class="${esc(s.state)}${s.key === m.current_key ? ' cur' : ''}" title="${esc(s.label)}：${esc(STAGE_TEXT[s.state] || s.state)}"></i>`).join('')}</div>
+      <div class="last mute"></div>
+      <div class="why"></div><div class="nodes" hidden></div>
+      <div class="btnrow" style="margin:6px 0 0"><button class="nd">查看節點</button><button class="ask">問 AI 這個 Module</button><button class="iss">看待確認事項</button></div>`;
     d.querySelector('.name').textContent = m.name || m.id;
     d.querySelector('.tag.gray').textContent = m.work_type + (m.intents.length ? '＋' + m.intents.join('、') : '');
-    d.querySelector('.id').textContent = `${m.id}・完成 ${m.percent ?? 0}%・目前：${m.current || '全部完成'}`;
+    const doneN = m.stages.filter(s => s.state === 'done').length;
+    d.querySelector('.id').textContent = `${m.id}・完成 ${doneN}/${m.stages.length} 個節點（${m.percent ?? 0}%）・目前：${m.current || '全部完成'}`;
+    const info = ma[m.id], last = d.querySelector('.last');
+    if (info?.last) { last.textContent = `最後異動：${fmtTime(info.last.time)}・${info.last.author}`; last.title = commitTip(info.last); }
+    else if (act.git && !act.error) last.textContent = '最後異動：尚未提交到 git';
+    if (info?.local_changes) {
+      const b = document.createElement('span'); b.className = 'local'; b.textContent = `本機 ${info.local_changes} 個檔案未提交`;
+      b.title = '這些修改還在這台電腦上，提交並推送前其他人看不到'; last.append(' ', b);
+    }
     d.querySelector('.why').textContent = m.next ? `建議下一步：${m.next}（${m.next_reason || ''}）` : '';
     d.querySelector('.ask').onclick = async () => send(await api().module_prompt(m.id));
     d.querySelector('.iss').onclick = () => { showTab('issues'); $('issueFilter').value = m.id; renderIssues(); };
+    d.querySelector('.nd').onclick = () => toggleNodes(path, m, d);
     markTerms(d.querySelector('.why')); markTerms(d.querySelector('.top'));
-    $('mods').appendChild(d);
+    box.appendChild(d);
+    if (openNodes[path + '|' + m.id]) toggleNodes(path, m, d, true);
   }
-  $('rpIn').onclick = () => openReport(false); $('rpOut').onclick = () => openReport(true); $('rpRe').onclick = () => loadStatus();
-  renderIssues();
+}
+
+async function toggleNodes(path, m, d, keep) {
+  const box = d.querySelector('.nodes'), btn = d.querySelector('.nd'), k = path + '|' + m.id;
+  if (!keep && !box.hidden) { box.hidden = true; btn.textContent = '查看節點'; delete openNodes[k]; return; }
+  openNodes[k] = true; box.hidden = false; btn.textContent = '收合節點';
+  box.innerHTML = '<p class="mute">讀取節點歷程中（manifest 的 git 紀錄）…</p>';
+  const t = await api().module_timeline(path, m.id);
+  if (!d.isConnected) return;
+  if (t.error) { box.innerHTML = '<p></p>'; box.querySelector('p').textContent = '⚠ ' + t.error; return; }
+  box.innerHTML = '';
+  for (const s of t.stages) {
+    const row = document.createElement('div'); const isCur = s.key === m.current_key;
+    row.className = `node ${s.state}${isCur ? ' cur' : ''}`;
+    row.innerHTML = '<span class="ic"></span><span class="lb"></span><span class="st"></span><span class="when"></span>';
+    row.querySelector('.ic').textContent = isCur ? '▶' : {done: '✓', review: '…', failed: '✕', na: '—'}[s.state] || '○';
+    row.querySelector('.lb').textContent = s.label;
+    row.querySelector('.st').textContent = isCur ? '目前' : (STAGE_TEXT[s.state] || s.state);
+    const w = row.querySelector('.when');
+    if (s.state !== 'pending' && s.local_only) { w.textContent = '本機已更新，尚未提交'; w.classList.add('local'); }
+    else if (s.state !== 'pending' && s.since) { w.textContent = `${SINCE_TEXT[s.state] || '更新'} ${fmtTime(s.since.time)}・${s.since.author}`; w.title = commitTip(s.since); }
+    box.appendChild(row);
+    if (isCur) {
+      const n = document.createElement('div'); n.className = 'node-next';
+      n.innerHTML = '<span></span> <button class="link">問 AI 這個節點要做什麼</button>';
+      n.querySelector('span').textContent = s.skill ? `建議使用 ${s.skill}` : (m.next ? `建議：${m.next}` : '');
+      n.querySelector('button').onclick = () => send(`Module「${m.id}」目前在「${s.label}」節點。請用白話說明這個節點要完成什麼、需要誰做什麼、完成的判斷標準，以及建議使用的 ADF Skill。`);
+      markTerms(n.querySelector('span')); box.appendChild(n);
+    }
+  }
+  if (!t.git) box.insertAdjacentHTML('beforeend', '<p class="mute">這個資料夾不是 Git repository，無法顯示完成時間。</p>');
+  else if (t.shallow) box.insertAdjacentHTML('beforeend', '<p class="mute">淺層 clone：較早的完成時間可能是 clone 時最早的那個提交。</p>');
 }
 async function openReport(external) {
   notice(current, '正在產生報表網頁（report.mjs --out，離線單檔）…');

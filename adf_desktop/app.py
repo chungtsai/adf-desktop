@@ -35,6 +35,8 @@ class Api:
         self._events: list[dict] = []
         self._lock = threading.Lock()
         self._auth: dict[str, dict] = {}
+        self._reports: dict[str, dict] = {}
+        self._git_cache: dict[tuple, dict] = {}
 
     def _emit(self, event: dict) -> None:
         self._events.append(event)
@@ -99,11 +101,44 @@ class Api:
             data = proj.raw_report(info)
         except Exception as e:  # noqa: BLE001
             return {"info": info, "error": str(e)}
+        self._reports[path] = summary = proj.summarize(data)
         items = proj.issues(data)
         history = responses.latest_by_issue(path)
         for it in items:
             it["responses"] = history.get(it["key"], [])
-        return {"info": info, "report": proj.summarize(data), "issues": items}
+        return {"info": info, "report": summary, "issues": items}
+
+    def _cached(self, path: str, name: str, compute):
+        """以 HEAD＋git status 為鍵快取 git 查詢結果；工作區一變就重算。"""
+        key = (path, name, gitops.state_key(path))
+        if key[2] is None or key not in self._git_cache:
+            value = compute()
+            if key[2] is None:
+                return value
+            self._git_cache = {k: v for k, v in self._git_cache.items() if k[:2] != key[:2]}
+            self._git_cache[key] = value
+        return self._git_cache[key]
+
+    def module_activity(self, path: str) -> dict:
+        """專案與每個 Module 的最後異動（git 提交時間、帳號）與本機未提交數。"""
+        info = self._info.get(path) or self._project(path)
+        try:
+            return self._cached(path, "activity", lambda: gitops.module_activity(
+                path, info.get("module_root"), info.get("modules") or []))
+        except Exception as e:  # noqa: BLE001
+            return {"git": True, "error": str(e)}
+
+    def module_timeline(self, path: str, module_id: str) -> dict:
+        """Module 每個節點的狀態與完成（進入目前狀態）的時間、帳號。"""
+        info = self._info.get(path) or self._project(path)
+        module = next((m for m in (self._reports.get(path) or {}).get("modules", []) if m["id"] == module_id), None)
+        if not module:
+            return {"error": "請先重新整理進度"}
+        try:
+            return self._cached(path, f"timeline:{module_id}:{json.dumps(module['stages'], sort_keys=True)}",
+                                lambda: proj.module_timeline(info, module))
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
 
     def open_report(self, path: str, external: bool = False) -> dict:
         info = self._project(path)

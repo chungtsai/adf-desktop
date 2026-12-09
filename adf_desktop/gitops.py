@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 URL_RE = re.compile(r"^(https://|ssh://|git@[\w.-]+:|file://|/|~)")
@@ -80,3 +81,94 @@ def pull(path: str) -> dict:
             "overwritten" in msg or "Not possible to fast-forward" in msg or "diverg" in msg) else ""
         return {"ok": False, "error": (msg[-1200:] + ("\n\n" + hint if hint else ""))}
     return {"ok": True, "log": p.stdout.strip()[-800:]}
+
+
+# ---- 進度的最後異動（git）----
+_FMT = "%H%x1f%aN%x1f%aE%x1f%aI%x1f%s"  # %aN／%aE 會套用 .mailmap
+_KEYS = ("hash", "author", "email", "time", "subject")
+
+
+def _commit(line: str) -> dict | None:
+    parts = line.rstrip("\n").split("\x1f")
+    if len(parts) != 5:
+        return None
+    c = dict(zip(_KEYS, parts))
+    c["short"] = c["hash"][:7]
+    return c
+
+
+def last_commit(path: str, rel: str | None = None) -> dict | None:
+    args = ["log", "-1", f"--format={_FMT}"] + (["--", rel] if rel else [])
+    p = _git(args, cwd=path)
+    return _commit(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+
+
+def module_dir(module_root: str | None, module_id: str) -> str:
+    """Module 資料夾相對於專案根目錄的 git 路徑（posix）。"""
+    return (Path(module_root or ".") / "modules" / module_id).as_posix()
+
+
+def _status_paths(path: str, rel: str) -> list[str]:
+    p = _git(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", rel],
+             cwd=path)
+    if p.returncode != 0:
+        return []
+    out, items = [], p.stdout.split("\0")
+    i = 0
+    while i < len(items):
+        it = items[i]
+        if len(it) > 3:
+            out.append(it[3:])
+            if it[0] in "RC":  # rename／copy 後面接原路徑
+                i += 1
+        i += 1
+    return out
+
+
+def state_key(path: str) -> str | None:
+    """工作區狀態摘要（HEAD＋git status），作為快取鍵；不是 git repo 時回傳 None。"""
+    if not (Path(path) / ".git").exists():
+        return None
+    head = _git(["rev-parse", "HEAD"], cwd=path).stdout.strip()
+    st = _git(["status", "--porcelain=v1", "--untracked-files=all"], cwd=path).stdout
+    return f"{head}:{hash(st)}"
+
+
+def module_activity(path: str, module_root: str | None, modules: list[str]) -> dict:
+    """專案與每個 Module 的最後一次提交（時間、帳號）與本機未提交的檔案數。不修改專案。"""
+    if not (Path(path) / ".git").exists():
+        return {"git": False}
+    rels = {m: module_dir(module_root, m) for m in modules}
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(modules)))) as pool:
+        lasts = dict(zip(rels, pool.map(lambda r: last_commit(path, r), rels.values())))
+    root = (Path(module_root or ".") / "modules").as_posix()
+    changed = _status_paths(path, root)
+    out = {}
+    for m, rel in rels.items():
+        prefix = rel + "/"
+        out[m] = {"last": lasts[m], "local_changes": sum(1 for f in changed if f.startswith(prefix))}
+    return {"git": True, "project": last_commit(path), "modules": out,
+            "shallow": (Path(path) / ".git" / "shallow").exists()}
+
+
+def file_history(path: str, rel: str, limit: int = 200) -> tuple[list[dict], list[str]]:
+    """某個檔案的提交歷史（新到舊）與每個版本的內容。"""
+    p = _git(["log", f"-n{limit}", f"--format={_FMT}", "--", rel], cwd=path)
+    commits = [c for c in map(_commit, p.stdout.splitlines()) if c]
+    if not commits:
+        return [], []
+    req = "".join(f"{c['hash']}:{rel}\n" for c in commits).encode()
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    q = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input=req, capture_output=True, timeout=120, env=env)
+    data, texts, pos = q.stdout, [], 0
+    for _ in commits:
+        nl = data.index(b"\n", pos)
+        line = data[pos:nl]
+        if line.endswith(b" missing"):
+            texts.append("")
+            pos = nl + 1
+            continue
+        size = int(line.split()[2])
+        texts.append(data[nl + 1:nl + 1 + size].decode("utf-8", "replace"))
+        pos = nl + 1 + size + 1
+    return commits, texts

@@ -53,6 +53,18 @@ def run(api, out: str) -> None:
         result["steps"]["issues"] = w.evaluate_js("document.querySelectorAll('.issue').length")
         result["steps"]["issue_badge"] = w.evaluate_js("document.getElementById('issueCount').textContent")
         result["steps"]["terms_in_status"] = w.evaluate_js("document.querySelectorAll('#tab-status .term').length")
+        # 最後異動（git）與節點查詢
+        result["steps"]["last_change"] = _wait(w, "(()=>{const e=document.querySelector('.mod .last');"
+                                                 "return e&&e.textContent.includes('最後異動')?e.textContent:''})()", 30)
+        result["steps"]["project_last"] = w.evaluate_js("document.getElementById('projLast').textContent")
+        w.evaluate_js("document.querySelector('.mod .nd').click()")
+        result["steps"]["nodes"] = _wait(w, "document.querySelectorAll('.mod .node').length", 30)
+        result["steps"]["node_text"] = w.evaluate_js("document.querySelector('.mod .nodes').innerText.slice(0, 600)")
+        total = w.evaluate_js("document.querySelectorAll('.mod').length")
+        w.evaluate_js("const s=document.getElementById('qCur'); s.value='__none'; s.onchange()")
+        result["steps"]["filter_all_done"] = [w.evaluate_js("document.querySelectorAll('.mod').length"), total,
+                                              w.evaluate_js("document.getElementById('qCount').textContent")]
+        w.evaluate_js("const s=document.getElementById('qCur'); s.value=''; s.onchange()")
         w.evaluate_js("document.querySelector('[data-quick=\"專案現況\"]').click()")
         end = time.time() + 300
         clicked = []

@@ -123,6 +123,84 @@ class GitAndResponsesTest(unittest.TestCase):
             self.assertTrue(gitops.status(r["path"])["change_count"] >= 1)  # 回應檔出現在本機修改中，可提交分享
 
 
+class TimelineLogicTest(unittest.TestCase):
+    """節點完成時間：取「最近一次變成目前值」的提交（commits／values 由新到舊）。"""
+
+    def test_since_and_local_only(self):
+        c = [{"hash": h, "time": t, "author": a} for h, t, a in
+             (("c4", "4", "小華"), ("c3", "3", "小明"), ("c2", "2", "小明"), ("c1", "1", "小明"))]
+        values = [{"a": "done", "b": "done", "c": "pending"},
+                  None,  # 無法解析的版本略過
+                  {"a": "done", "b": "in_progress", "c": "pending"},
+                  {"a": "pending", "b": "done", "c": "pending"}]  # b 曾完成、退回、再完成
+        stages = [{"key": "a", "raw": "done"}, {"key": "b", "raw": "done"}, {"key": "c", "raw": "pending"},
+                  {"key": "d", "raw": None}, {"key": "e", "raw": "done"}]
+        out = {r["key"]: r for r in proj.timeline(stages, c, values, values[0])}
+        self.assertEqual(out["a"]["since"]["hash"], "c2")
+        self.assertEqual(out["b"]["since"]["hash"], "c4", "退回後再完成，以最近一次為準")
+        self.assertEqual(out["c"]["since"]["hash"], "c1")
+        self.assertIsNone(out["d"]["since"])
+        self.assertTrue(out["e"]["local_only"], "工作區已完成但 HEAD 還不是：本機未提交")
+        self.assertTrue(all(r["local_only"] for r in proj.timeline(stages[:1], [], [], None)), "manifest 從未提交")
+
+
+@unittest.skipUnless(HAS_SAMPLE, "找不到 sample 專案")
+class ActivityAndTimelineTest(unittest.TestCase):
+    """在暫存 repo 以指定作者與時間提交，檢查最後異動與節點歷程。"""
+
+    def _commit(self, repo, msg, author, date):
+        env = {**os.environ, "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": f"{author}@example.com",
+               "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_NAME": author, "GIT_COMMITTER_EMAIL": f"{author}@example.com",
+               "GIT_COMMITTER_DATE": date}
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, env=env)
+        subprocess.run(["git", "commit", "-q", "-m", msg], cwd=repo, check=True, env=env)
+
+    def _manifest(self, repo, mid, analysis, spec):
+        d = Path(repo) / "modules" / mid
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "manifest.yaml").write_text(
+            f"module:\n  id: {mid}\nstatus:\n  analysis: {analysis}\n  specification: {spec}\n"
+            "  prototype:\n    status: not_applicable\n    reason: null\n", "utf-8")
+
+    def test_activity_and_timeline(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as repo:
+            for name in ("adf-project-install", "adf-feature-init"):
+                shutil.copytree(SAMPLE / ".claude/skills" / name, Path(repo) / ".claude/skills" / name)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            self._commit(repo, "init", "admin", "2026-12-01T09:00:00+08:00")
+            self._manifest(repo, "order", "in_progress", "pending")
+            self._manifest(repo, "user", "pending", "pending")
+            self._commit(repo, "feat: 建立 Module", "小明", "2026-12-02T10:00:00+08:00")
+            self._manifest(repo, "order", "done", "pending")
+            self._commit(repo, "docs(order): 分析完成", "小華", "2026-12-03T11:00:00+08:00")
+            self._manifest(repo, "order", "done", "done")
+            (Path(repo) / "modules/order/note.md").write_text("草稿", "utf-8")
+
+            a = gitops.module_activity(repo, ".", ["order", "user"])
+            self.assertTrue(a["git"])
+            self.assertFalse(a["shallow"])
+            self.assertEqual(a["modules"]["order"]["last"]["author"], "小華")
+            self.assertTrue(a["modules"]["order"]["last"]["time"].startswith("2026-12-03T11:00:00"))
+            self.assertEqual(a["modules"]["order"]["local_changes"], 2, "改過的 manifest＋未追蹤的 note.md")
+            self.assertEqual(a["modules"]["user"]["last"]["author"], "小明")
+            self.assertEqual(a["modules"]["user"]["local_changes"], 0)
+            self.assertEqual(a["project"]["subject"], "docs(order): 分析完成")
+
+            info = {"path": repo, "skills_dir": ".claude/skills", "module_root": ".", "git": True}
+            stages = [{"key": "analysis", "label": "分析", "state": "done", "raw": "done"},
+                      {"key": "specification", "label": "規格", "state": "done", "raw": "done"},
+                      {"key": "prototype", "label": "畫面原型", "state": "na", "raw": "not_applicable"},
+                      {"key": "design", "label": "設計", "state": "pending", "raw": None}]
+            t = {s["key"]: s for s in proj.module_timeline(info, {"id": "order", "stages": stages})["stages"]}
+            self.assertEqual(t["analysis"]["since"]["author"], "小華")
+            self.assertTrue(t["specification"]["local_only"], "規格完成只在本機")
+            self.assertEqual(t["prototype"]["since"]["author"], "小明")
+            self.assertIsNone(t["design"]["since"])
+
+            self.assertEqual(gitops.module_activity(tempfile.gettempdir(), ".", [])["git"], False)
+
+
 class AcpAgentTest(unittest.TestCase):
     def test_fake_agent_flow(self):
         events = []

@@ -114,7 +114,25 @@ section#panel { background:var(--panel); display:flex; flex-direction:column; }
 .bar i { display:block; height:100%; background:var(--accent); }
 .stages { display:flex; gap:2px; margin:4px 0; }
 .stages i { flex:1; height:5px; border-radius:2px; background:#e3e6eb; }
-.stages i.done { background:var(--ok); } .stages i.in_progress, .stages i.review { background:#f5b301; } .stages i.blocked { background:var(--bad); } .stages i.not_applicable, .stages i.na { background:#c9ced6; }
+.stages i.done { background:var(--ok); } .stages i.in_progress, .stages i.review { background:#f5b301; } .stages i.blocked, .stages i.failed { background:var(--bad); } .stages i.not_applicable, .stages i.na { background:#c9ced6; }
+.stages i.cur { outline:2px solid var(--accent); outline-offset:1px; }
+.last { font-size:12px; margin:2px 0; }
+.local { font-size:11px; color:#8a5a00; background:#fff4d6; border-radius:4px; padding:0 6px; white-space:nowrap; }
+.query { background:#f6f7f9; border-radius:8px; padding:8px; margin-bottom:10px; display:flex; flex-direction:column; gap:6px; }
+.query input { width:100%; }
+.qrow { display:flex; gap:6px; }
+.qrow label { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; font-size:11px; color:var(--mute); }
+.qrow select { width:100%; font-size:12px; padding:3px 4px; }
+.nodes { border-top:1px dashed var(--line); margin-top:6px; padding-top:4px; }
+.node { display:grid; grid-template-columns:16px minmax(0,1fr) auto; column-gap:6px; font-size:12px; padding:2px 0; align-items:baseline; }
+.node .ic { text-align:center; color:var(--mute); }
+.node .st { color:var(--mute); }
+.node .when { grid-column:2 / 4; color:var(--mute); font-size:11px; }
+.node .when:empty { display:none; }
+.node.done .ic { color:var(--ok); } .node.failed .ic { color:var(--bad); } .node.review .ic { color:#b7791f; }
+.node.cur { background:#eef4ff; border-radius:5px; font-weight:600; }
+.node.cur .ic, .node.cur .st { color:var(--accent); }
+.node-next { font-size:12px; margin:0 0 4px 22px; color:#3b4352; }
 .tag { font-size:11px; padding:1px 7px; border-radius:4px; color:#fff; white-space:nowrap; }
 .tag.gray { background:#8a93a2; }
 .BLOCKED, .ERROR { background:var(--bad); } .READY { background:var(--ok); } .HUMAN_REQUIRED, .HUMAN { background:var(--warn); } .FATAL { background:#555; } .WARN { background:#b7791f; }

@@ -77,13 +77,14 @@ def summarize(data: dict) -> dict:
     modules = []
     for m in data.get("modules", []):
         prog = m.get("progress") or {}
-        stages = [{"key": s.get("key"), "label": s.get("label"), "state": s.get("state")}
-                  for s in prog.get("stages", [])]
+        stages = [{"key": s.get("key"), "label": s.get("label"), "state": s.get("state"),
+                   "raw": s.get("raw"), "skill": s.get("skill")} for s in prog.get("stages", [])]
         current = next((s["label"] for s in stages if s["key"] == prog.get("current")), prog.get("current"))
         wi = m.get("work_item") or {}
         gate = m.get("gate") or {}
         modules.append({
             "id": m.get("id"), "name": m.get("name"), "path": m.get("path"),
+            "current_key": prog.get("current"),
             "work_type": wi.get("type") or m.get("origin"), "intents": wi.get("intents") or [],
             "title": wi.get("title"),
             "percent": prog.get("percent"), "current": current, "stages": stages,
@@ -159,3 +160,59 @@ def glossary(info: dict) -> dict:
         return json.loads(p.stdout)
     except ValueError:
         return {"categories": {}, "terms": []}
+
+
+TIMELINE_JS = Path(__file__).parent / "scripts" / "timeline.mjs"
+
+
+def stage_values(info: dict, keys: list[str], texts: list[str]) -> list[dict | None]:
+    """以專案的 module-check.mjs parseYaml 取各版本 manifest 的 Stage 原始值。"""
+    if not texts:
+        return []
+    p = subprocess.run(["node", str(TIMELINE_JS), str(_script(info, "module-check.mjs"))],
+                       input=json.dumps({"keys": keys, "texts": texts}), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout)[-800:] or "無法解析 manifest 歷史")
+    return json.loads(p.stdout)
+
+
+def timeline(stages: list[dict], commits: list[dict], values: list[dict | None], head_values: dict | None) -> list[dict]:
+    """每個節點目前的原始值最近一次「變成目前值」的提交。
+
+    commits／values 由新到舊。只比對 raw 是否相同，不把 raw 轉成 state（對應規則在 report.mjs）。
+    head_values：HEAD 版本的值（None 表示 manifest 尚未提交）；與目前工作區不同時標示 local_only。
+    """
+    out = []
+    for s in stages:
+        key, raw = s["key"], s.get("raw")
+        row = {**s, "since": None, "local_only": False}
+        if raw is not None:
+            if head_values is None or head_values.get(key) != raw:
+                row["local_only"] = True
+            else:
+                since = None
+                for c, v in zip(commits, values):
+                    if v is None:  # 該版本無法解析：略過，不中斷
+                        continue
+                    if v.get(key) != raw:
+                        break
+                    since = c
+                row["since"] = since
+        out.append(row)
+    return out
+
+
+def module_timeline(info: dict, module: dict) -> dict:
+    from . import gitops
+    rel = gitops.module_dir(info.get("module_root"), module["id"]) + "/manifest.yaml"
+    stages = module.get("stages") or []
+    if not info.get("git"):
+        return {"git": False, "stages": [{**s, "since": None, "local_only": False} for s in stages]}
+    commits, texts = gitops.file_history(info["path"], rel)
+    keys = [s["key"] for s in stages]
+    values = stage_values(info, keys, texts) if texts else []
+    head_values = values[0] if values else None
+    # HEAD 的 manifest 與工作區內容不同、但節點值相同時仍視為已提交；只有值不同才是 local_only
+    return {"git": True, "stages": timeline(stages, commits, values, head_values),
+            "commits": len(commits), "shallow": (Path(info["path"]) / ".git" / "shallow").exists()}

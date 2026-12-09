@@ -382,3 +382,239 @@ PoC 期間的發現：
 - 尚未做：安裝／更新 ADF 按鈕、規則表、對話續接、打包。
 
 **登入引導（2026-12-09 追加，`auth.py`）**：啟動、切換 AI、送出前（快取狀態）與執行中（`AuthRequired`／Claude 的 auth 錯誤）四個時機偵測未登入，畫面提供四個方案（終端機登入＋自動重新檢查與重送、改用已登入的 AI、先用不經 AI 的功能、複製求助訊息給 IT）。檢查不耗額度；登入由使用者在自己的終端機完成，App 不經手帳密。實測：agy 登出時 `agy usage` 結束碼 1；Gemini 個人帳號回「不再支援」歸類為「無法使用」。ACP agent 結束時部分 CLI 的子程序會繼續握著輸出管道，`close()` 每一步都要有時限並直接關閉管道。
+
+## 12. 第二輪基礎功能設計（2026-12-09，DRAFT）
+
+六項功能：ADF 版本檢查與更新、個人對話策略、從對話擷取補充詞、進度的最後異動（git）、Module 卡片的節點查詢、對話連結開啟與 md 預覽／編輯。原則沿用前面各節：
+
+- 讀資料不經 AI、不耗額度；資料來源一律是專案自己安裝的 ADF 工具與 git，不另抄 ADF 規則。
+- 會寫入專案的動作（「更新 ADF」與使用者編輯 md）要先確認，失敗由官方腳本自動還原；App 仍不 commit、不 push。
+- 個人偏好存在 `~/.adf-desktop/`（不進 git），團隊共用的內容才放 `<專案>/.adf-desktop/`。
+
+### 12.1 查詢 ADF 版本，有差異時提供更新按鈕
+
+**目前版本**：`project.detect()` 已取得 `skills-lock.json` 的 `ref`（例：`v5.9.0-beta.6`）與 `release.json` 的 `version`，照用。
+
+**最新版本**：`git ls-remote --tags --refs https://github.com/chungtsai/adf-framework`（不需登入、不下載內容）。
+
+- 只接受 `vX.Y.Z`、`vX.Y.Z-beta.N`、`vX.Y.Z-rc.N`（與 `update.*` 的 `--version` 同一個格式），依語意版本排序：正式版 > `rc` > `beta`。
+- 結果快取在 `~/.adf-desktop/cache/versions.json`，6 小時內不重查；「重新檢查」按鈕強制查。連不上時顯示「無法連線，以下為 <時間> 的結果」。
+- 設定「顯示測試版」（預設關）。目前已經是測試版的專案，一律把同版號較新的測試版與正式版列入比較。
+
+**比較結果與按鈕**：
+
+| 情況 | 例 | 畫面 |
+|---|---|---|
+| 相同 | `v5.9.0` = 最新 `v5.9.0` | ✅ 已是最新 |
+| 有較新正式版 | `v5.8.0` → `v5.9.0` | 「更新到 v5.9.0」按鈕＋版本說明連結 |
+| 測試版，同版號正式版已發布 | `v5.9.0-beta.6` → `v5.9.0` | 「改用正式版 v5.9.0」按鈕 |
+| 測試版，正式版較舊 | `v5.9.0-beta.6`，最新正式 `v5.8.0` | 「目前是測試版，比最新正式版新」；**絕不提示降版** |
+| 新版不接受專案格式 | 目標 `resources.json.compatible_tool_versions` 不含 `.adf/project.yaml` 的 `tool_version` | 「這次升級需要依升級 SOP，請工程師處理」＋ SOP 連結，**不給按鈕** |
+| 不是已安裝狀態 | `legacy`／`not_installed` | 不顯示更新，維持既有說明 |
+
+相容性判斷：只抓目標 tag 的 `skills/adf-project-install/references/resources.json`（`raw.githubusercontent.com/.../<tag>/...`，單一小檔），規則與 `update.sh` 第 116 行一致；腳本本身仍會再檢查一次，App 的判斷只用來決定要不要顯示按鈕。
+
+**更新流程**（按下按鈕後）：
+
+1. 前置檢查，不通過就說明原因、不執行：
+   - 這個專案的 AI 沒有在處理中（`JobRunner` 專案鎖；更新期間停用送出）。
+   - `git status` 中 `.claude/skills/`、`.agents/skills/`、`skills-lock.json`、`.adf/` 沒有未提交修改（避免和更新混在一起，也避免覆蓋別人的工作）。
+   - 先跑 `project.mjs VERIFY`；失敗（常見是 Skill 被手動改過）時不提供 `--force`，請工程師處理。
+2. 確認對話框：目前版本 → 目標版本、會改的範圍（Skill 目錄與 `skills-lock.json`）、版本說明連結（`docs/releases/<版本>.md`）、「更新後要提交到 git，團隊拉取後才會一致」。角色不是工程師時多一行「建議由工程師執行或在場」。
+3. 下載**目標 tag** 的 `scripts/update.sh`／`update.ps1` 到 `~/.adf-desktop/cache/<tag>/`（不從 `main`、不 `curl | bash`），執行：
+   - macOS／Linux：`bash update.sh --project <dir> --version <tag> --yes`
+   - Windows：`powershell -NoProfile -ExecutionPolicy Bypass -File update.ps1 -Project <dir> -Version <tag> -Yes`（`CREATE_NO_WINDOW`）
+4. 輸出即時顯示在對話框的記錄區（新事件 `job`：`start`／`line`／`end`）。結束碼非 0 時顯示「更新失敗，官方腳本已自動還原」並保留完整記錄到 `~/.adf-desktop/logs/`。
+5. 成功後：重新偵測專案、清掉詞彙快取（`adf-tech` 網站副本可能改了）、關閉這個專案的 AI 連線（Skill 已變，下一則訊息開新對話並提示使用者）、Git 分頁顯示變更檔案數與建議的提交訊息 `chore: 更新 ADF 至 <tag>`（可複製，App 不代為提交）。
+
+**畫面位置**：進度分頁最上方一列「ADF v5.9.0-beta.6・最新 v5.9.0［改用正式版］［重新檢查］」；左側專案清單在有新版時加一個小點。
+
+**新增 API**：`adf_version(path, refresh=False)`、`adf_update(path, tag)`（串流 `job` 事件）。程式放 `adf_desktop/versions.py`、`adf_desktop/updater.py`。
+
+### 12.2 自訂對話策略（個人）
+
+每個人習慣不同，策略是**個人設定**，存在 `~/.adf-desktop/settings.json` 的 `chat_styles`，不進專案、不影響其他成員。與專案規則表（5.6）的優先順序：
+
+> ADF 不變條件與「不可以做的事」 ＞ 專案規則表 ＞ 個人對話策略
+
+**策略內容**（表單，不用寫提示詞）：
+
+| 欄位 | 選項 | 預設 |
+|---|---|---|
+| 詳細程度 | 簡短（5 行內）／標準／詳細教學 | 標準 |
+| 呈現方式 | 條列／表格優先／段落 | 條列 |
+| 開頭 | 先給結論／先說背景再結論 | 先給結論 |
+| 用詞 | 白話優先（術語加解釋）／保留 ADF 術語／工程用語 | 依角色 |
+| 互動 | 一次問一題逐步引導／一次列出全部選項 | 一次列出 |
+| 附「📘 對應的 ADF 說法」 | 每次／需要時／不要 | 需要時 |
+| 結尾 | 建議下一步與負責人／不用 | 建議 |
+| 補充指示（自由文字，500 字內） | 例：「金額一律用千分位」「回答先列出風險」 | 空白 |
+
+- 內建四個範本，選了再微調：**精簡結論**（PM 預設）、**表格整理**（SA、測試預設）、**逐步引導**（第一次用 ADF 的人預設）、**工程細節**（工程師預設）。可另存多個自訂策略並命名。
+- 工具列加「對話方式」下拉，隨時切換；切換在下一則訊息生效，對話中顯示一行提示「之後改用：表格整理」。
+- 設定對話框下方顯示「實際送給 AI 的說明」預覽，讓使用者知道會送出什麼。
+
+**注入方式**：`prompts.context()` 在「回答方式」之後加「## 對話方式（使用者個人偏好）」一節，由欄位組成固定句子；補充指示放在最後並加一句「以下是使用者偏好，若與上方任何限制衝突，以上方為準」。
+
+- Claude SDK：每次 `run()` 都重算 `context(settings)`，切換即生效。
+- ACP：情境只在第一則訊息送出（`sent_context`）。改為記錄已送出策略的雜湊；策略改變時，在下一則 prompt 前加 `<adf-desktop-style>…</adf-desktop-style>`，不用重開對話。
+
+角色欄位維持原意（決定 AI 怎麼看待你的身分與職責），策略只管「怎麼回答」；兩者分開，同一個 PM 可以今天要表格、明天要精簡。
+
+### 12.3 從對話擷取內容當回應補充詞
+
+目的：AI 的解釋或建議常常就是要回覆給團隊的內容；讓使用者把片段存起來，回應待確認事項或下次繼續工作時直接帶入，不用重打或重問。
+
+**擷取**：
+
+| 方式 | 操作 |
+|---|---|
+| 選取文字 | 在 AI 訊息中選取一段文字，旁邊浮出「＋ 存成補充詞」 |
+| 整則訊息 | 每則 AI 訊息滑過時出現「存成補充詞」 |
+| 建議項目 | AI 訊息中的「📘 對應的 ADF 說法」區塊、提問卡片的推薦選項，旁邊直接有「存」的小按鈕 |
+
+存下時自動帶入：來源 AI、時間、前一則使用者提問（摘要）、偵測到的 Module ID（比對專案的 `modules` 清單）；使用者可補一個短標題與釘選。
+
+**使用**：
+
+- 右側面板新增「補充詞」分頁：依 Module 分組、可搜尋、釘選置頂；每筆有「插入對話」「用這段繼續問」「刪除」。
+- 「回應待確認事項」對話框：補充說明欄上方列出補充詞（同 Module 優先），點一下插入補充說明，並在文字後標註「（摘自 AI 回覆，12/09 10:31）」。
+- 對話輸入框：「插入對話」以引用格式 `> ...` 放進輸入框；「用這段繼續問」放入引用並接一句「請依這段內容，…」讓使用者補完。
+- 按「新對話」時，可勾選「帶入已釘選的補充詞作為背景」，讓 AI 從上次的結論接著做（持續作業）。
+
+**存放**：`~/.adf-desktop/clips/<專案路徑雜湊>.json`，個人工作區、不進 git；沒釘選的最多保留 200 筆，超過刪最舊的。補充詞被用在回應時，內容才隨回應寫入共用的 `responses.jsonl`。
+
+**回應紀錄擴充**（向下相容，舊紀錄沒有此欄）：`responses.jsonl` 新增選填欄位 `quotes: [{"source": "ai", "agent": "claude", "time": "..."}]`，讓團隊看得出這段文字是 AI 產生、經某人採用，不會被當成人親自寫的判斷。
+
+**新增 API**：`clips_list(path)`、`clips_add(path, clip)`、`clips_update(path, id, changes)`、`clips_remove(path, id)`；程式放 `adf_desktop/clips.py`。
+
+### 12.4 進度：最後異動時間與帳號（來自 git）
+
+`report.mjs` 以 `--no-git` 執行（較快、不受 git 影響），git 資訊由 App 另外取得並合併到卡片。
+
+| 層級 | 來源 | 顯示 |
+|---|---|---|
+| 專案 | `git log -1 --format=%H%x1f%aN%x1f%aE%x1f%aI%x1f%s` | 進度摘要下方：「最後異動 2026-12-03 23:08・andytsai」 |
+| Module | 同一格式加 `-- <module_root>/modules/<id>` | 卡片：「最後異動 12/03 23:08・andytsai」；滑過顯示提交訊息、短 hash、email |
+| 本機未提交 | `git status --porcelain -- <module_root>/modules/<id>` | 卡片標記「本機有 N 個檔案未提交」（別人還看不到這些修改） |
+
+- 帳號用 `%aN`／`%aE`（會套用 `.mailmap`），時間用作者時間並轉成本機時區。
+- 效能：在背景執行緒平行查（每個 Module 一次 `git log -1`），以「HEAD hash＋status 摘要」為快取鍵；進度先顯示，git 資訊回來再補上，不拖慢進度面板。
+- 淺層 clone（`.git/shallow` 存在）時提示「淺層 clone，時間可能不完整」；不是 git repo 時不顯示這一列。
+- 卡片可依「最後異動」排序，方便看最近誰動了哪個 Module。
+
+**新增 API**：`module_activity(path)` → `{project: {...}, modules: {<id>: {hash, author, email, time, subject, local_changes}}, shallow}`；程式放 `gitops.py`。
+
+### 12.5 Module 卡片：查詢目前節點與完成節點
+
+「節點」就是 `report.mjs` 回傳的 `progress.stages`（分析、規格、規範適用性、畫面原型、設計、後端開發……驗收），各 Module 依 Work Type 不同而有不同節點。目前卡片只有一排小色塊，看不出名稱與時間。
+
+**進度分頁上方的查詢列**：
+
+- 搜尋框：比對 Module ID、名稱、Work Item 標題。
+- 「目前節點」下拉：列出所有 Module 出現過的節點，例如選「設計」，只顯示目前卡在設計的 Module。
+- 「已完成節點」下拉：例如選「規格」，顯示規格已完成的 Module。
+- 結論篩選（可結案／待人確認／被阻擋）與排序（完成度、最後異動）。
+- 篩選條件記在畫面狀態，重新整理後保留。
+
+**卡片展開「節點」**（每張卡片一個「查看節點」按鈕）：
+
+```
+✅ 分析         12/03 23:08  andytsai   docs(admin-auth): add legacy…
+✅ 規格         12/04 10:12  amy        spec(admin-auth): BR-001~010
+▶ 設計（目前）  建議：adf-development-design・由工程師執行
+○ 後端開發
+○ 前端開發
+—  安全驗證（不適用）
+```
+
+- 狀態文字沿用 `report.mjs` 的 `state`，不自行判斷。
+- 完成時間與帳號：讀 `manifest.yaml` 的 git 歷史（`git log --format=... -- <module>/manifest.yaml`，再 `git show <hash>:<path>`），以專案安裝的 `module-check.mjs` 匯出的 `parseYaml` 解析；對每個已完成節點，找出**它的原始值（`raw`）最近一次變成目前值的提交**。只比對 `raw` 是否相同，不需要把 `raw` 轉成 `state`，避免抄 ADF 的對應規則。
+- 節點已完成但只在本機、還沒提交時，顯示「本機已完成，尚未提交」。
+- 歷史只在展開卡片時才查（manifest 提交通常不多），結果與 12.4 共用同一個快取鍵。
+- 目前節點列出 `next.skill` 與 `next.reason`，並有「問 AI 這個節點要做什麼」按鈕（帶入 Module 與節點名稱）。
+
+**新增 API**：`module_timeline(path, module_id)` → `[{key, label, state, raw, done_at, author, hash, subject, local_only}]`；解析腳本放 `adf_desktop/scripts/timeline.mjs`，由 Python 以 `node` 執行並傳入專案的 `module-check.mjs` 路徑。
+
+### 12.6 對話中的連結可開啟，md 檔可切換預覽與編輯
+
+目前 `md.js` 刻意不產生可點擊的連結（避免 App 視窗被導走），連結只顯示成 `文字 (網址)`。AI 回答常常會附上檔案路徑與行號（「回答時附上依據的檔案路徑」），能直接點開才方便核對與修改。
+
+**可點擊的內容與開啟方式**：
+
+| 內容 | 辨識方式 | 點下後 |
+|---|---|---|
+| 網址 | `[文字](https://…)`、裸露的 `https://…` | 以系統預設瀏覽器開啟（只接受 `http`、`https`、`mailto`）；滑過顯示完整網址 |
+| 專案內的 `.md` 檔 | Markdown 連結、行內程式碼或文字中的相對路徑，例 `modules/admin-auth/specification.md`、`spec/business-rules.md:42` | 在 App 內「文件檢視器」開啟，可切換**預覽／編輯** |
+| 專案內其他文字檔 | `.yaml`、`.json`、`.java`、`.sql`、`.jsp` 等 | 文件檢視器唯讀顯示，捲到指定行並標示；另有「用預設程式開啟」 |
+| 圖片、PDF、Office 等 | 副檔名 | 以系統預設程式開啟 |
+| 找不到或在專案外 | 解析後不存在，或 realpath 不在專案目錄內 | 不做成連結，維持一般文字（滑過說明「找不到檔案」） |
+
+- 路徑解析：先以專案根目錄、再以 Module 根目錄（`info.module_root`）解析；支援 `檔案:行號`、`檔案#L42` 與 md 內的 `#標題` 錨點。拒絕 `..` 跳出專案與 symlink 逃逸（與 `project.mjs` 的原則一致）。
+- 偵測只做在畫面上已渲染的文字，存在與否由 Python 一次批次確認（`resolve_links`），不在每次串流更新時查檔。
+- `md.js` 改為輸出 `<a data-href>`（不放 `href`），所有點擊由 App 攔截處理；`javascript:`、`file:` 等其他 scheme 一律不處理。pywebview 視窗本身也攔截導覽，確保 App 頁面不會被換掉。
+- 同一套連結處理也套用到「待確認」的 finding 位置（`file:line`）、文件檢視器內的連結，以及補充詞（12.3）。
+
+**文件檢視器**：
+
+- 位置：右側面板上方滑出的抽屜，可「放大」蓋住對話區閱讀長文件；可同時開多份，以頁籤切換。
+- 預覽：沿用 `md.js` 並補上 frontmatter（顯示成摘要表）、md 內相對連結、錨點、本機圖片（由 Python 讀成 data URL）；ADF 術語一樣加虛線提示；可選取文字存成補充詞。
+- 編輯：純文字編輯區（不引入外部套件），可切「編輯／預覽／左右並排」；Ctrl／Cmd＋S 儲存；有未儲存修改時，關閉頁籤或切換專案會先詢問。
+
+**編輯的安全規則**（這是使用者本人編輯，與「允許 AI 修改檔案」開關無關）：
+
+1. 只能編輯專案內的 `.md`；`.adf/`、`.claude/skills/`、`.agents/skills/`、`skills-lock.json` 以及規則表的 `deny_paths` 一律唯讀（與 AI 的 `WRITE_PATH_DENY` 共用同一份清單）。
+2. 檔案屬於 Review 狀態為 `APPROVED` 的 Module 時，編輯前顯示「這是已核准的文件，修改後通常需要重新審查」，需勾選確認才進入編輯。
+3. 儲存前顯示差異（diff）。開啟時記下檔案雜湊，儲存時若檔案已被 AI、`git pull` 或其他程式改過，不直接覆蓋：提供「重新載入」「比較差異」「仍要覆蓋」。
+4. 這個專案的 AI 正在處理且已允許寫檔時，儲存前提醒可能互相覆蓋。
+5. 保留原本的編碼、BOM 與換行（LF／CRLF），以暫存檔再取代的方式寫入；儲存前的版本另存到 `~/.adf-desktop/backups/`（保留最近 20 份），提供「復原上一版」，不使用 `git checkout` 這類會丟失修改的指令。
+6. 儲存後：Git 分頁與卡片的「本機未提交」數字更新（12.4），進度重新整理；提供「請 AI 檢查這次修改」（把 diff 帶進對話）。App 不代為提交。
+
+**新增 API**（程式放 `adf_desktop/files.py`）：
+
+- `resolve_links(path, candidates)` → 每個候選回傳 `{kind: url|file|missing|outside, rel, line, anchor, ext}`
+- `open_external(url)`、`open_with_system(path, rel)`
+- `read_file(path, rel)` → `{text, sha, encoding, bom, eol, editable, readonly_reason, module, review_status}`（預覽上限 2 MB，超過只提供用預設程式開啟）
+- `save_file(path, rel, text, base_sha)` → `{ok, backup}` 或 `{conflict, current_text, current_sha}`
+
+### 12.7 實作順序與測試
+
+| 順序 | 功能 | 理由 |
+|---|---|---|
+| 1 | 12.4 最後異動、12.5 節點查詢 | 唯讀、只用 git 與既有報表，風險最低；兩者共用快取 |
+| 2 | 12.2 對話策略 | 只動設定與提示詞，ACP 補一個送出時機 |
+| 3 | 12.6 連結開啟與 md 預覽 | 先做開啟與唯讀預覽（不寫檔）；補充詞與待確認的檔案位置都會用到 |
+| 4 | 12.3 補充詞 | 新增前端互動較多，回應紀錄格式要向下相容 |
+| 5 | 12.6 md 編輯 | 使用者寫入專案檔案，衝突偵測、備份與已核准提醒要完整 |
+| 6 | 12.1 版本更新 | 寫入範圍最大（整個 Skill 目錄），前置檢查與失敗處理要最完整 |
+
+測試（沿用 `tests/test_core.py` 的暫存 clone 方式，不動 sample）：
+
+- 版本：tag 排序與格式過濾（含 beta／rc）、測試版不提示降版、`compatible_tool_versions` 不相容時不給按鈕；更新以假的 `update.sh`（成功／失敗兩種）驗證事件串流、專案鎖與失敗訊息，不連網。
+- 對話策略：各欄位組出的提示詞、補充指示放在限制之後、ACP 在策略改變後下一則 prompt 帶 `<adf-desktop-style>`。
+- 補充詞：新增、釘選、超過 200 筆的刪除規則、Module 偵測；`responses.jsonl` 新舊格式都能讀。
+- 最後異動：在暫存 repo 以指定作者與時間建立提交，檢查每個 Module 的作者、時間與未提交數；非 git 與淺層 clone 的顯示。
+- 節點：在暫存 repo 依序提交 manifest 狀態變化（含退回再完成），檢查完成時間取「最近一次變成目前值」；未提交時標示本機。
+- 連結與檔案：路徑解析（根目錄／Module 根目錄、`:行號`、`#L`、錨點）、`..` 與 symlink 逃逸被拒、不允許的 scheme 不處理；唯讀路徑不可編輯；儲存時保留編碼與換行；檔案被外部修改時回傳衝突不覆蓋；備份與復原。
+- 畫面：模擬 AI 自測補上「點擊回覆中的 md 路徑 → 預覽 → 編輯 → 儲存」，以及「選取文字 → 存成補充詞 → 插入回應」與「篩選目前節點」兩個流程。
+
+### 12.8 實作狀態
+
+| 功能 | 狀態 | 程式 | 驗證 |
+|---|---|---|---|
+| 12.4 最後異動 | ✅ 已實作 | `gitops.module_activity`、`Api.module_activity`（以 HEAD＋`git status` 快取） | 暫存 repo 指定作者與時間的單元測試；sample 3 個 Module 約 0.06 秒 |
+| 12.5 節點查詢 | ✅ 已實作 | `adf_desktop/scripts/timeline.mjs`、`project.timeline`／`module_timeline`、進度分頁查詢列與「查看節點」 | 純邏輯測試（退回再完成、無法解析的版本、未提交）、暫存 repo 測試、畫面自測 |
+| 12.2、12.6、12.3、12.1 | 未開始 | | |
+
+實作補充：
+- `report.mjs` 的 Stage `state` 實際只有 `done`／`review`／`failed`／`na`／`pending`；卡片色塊補上 `failed`、`na` 與目前節點外框。
+- 未開始（`pending`）的節點不顯示時間，只有完成、送審、失敗、不適用顯示「進入此狀態」的提交。
+- 「目前節點」篩選多一個「全部完成」選項（`progress.current` 為空）。
+
+### 12.9 待決事項
+
+1. 「更新 ADF」按鈕誰可以按：所有角色都顯示但非工程師多一行提醒（本設計預設），或只有角色為工程師才顯示？
+2. 補充詞是否要提供「分享到專案」（寫到 `<專案>/.adf-desktop/clips.jsonl` 進 git），或維持只有個人？
+3. 版本檢查的來源在公司內網連不到 GitHub 時，是否需要可設定的鏡像位址？（與第 10 節第 4 點相同）
+4. 已核准（`APPROVED`）Module 的文件，App 內是否允許編輯（本設計：允許但需勾選確認），或一律唯讀、交給工程師在 ADF 流程中修改？
+5. 卡片是否需要顯示提交者 email，或只顯示名稱（email 放在滑過提示）？
