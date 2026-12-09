@@ -351,3 +351,6 @@ blockquote p { margin:.2em 0; }
 .upd-commit { border:1px solid #f3d19c; background:#fffaf0; border-radius:8px; padding:8px 10px; margin:10px 0; font-size:13px; display:flex; flex-direction:column; gap:6px; }
 .upd-commit p { margin:0; }
 .upd-commit .cmd code, .up-result .cmd code { overflow-wrap:anywhere; }
+.ver .vpair { min-width:0; overflow-wrap:anywhere; }
+.ver .vnote { font-size:12px; margin-top:3px; color:#9a5b00; }
+.up-proj { font-size:12px; }

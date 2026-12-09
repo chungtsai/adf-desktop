@@ -526,24 +526,33 @@ function renderVersion(path) {
   if (!v) { box.innerHTML = '<span class="mute">ADF 版本檢查中…</span>'; return; }
   if (!v.installed) { box.hidden = true; return; }
   box.hidden = false;
-  const latest = v.latest && v.latest !== v.current ? `・最新 <b>${esc(v.latest)}</b>` : '';
+  const run = v.button && v.can_run;
   box.className = 'ver ' + (v.button ? 'has-new' : v.status === 'needs_sop' ? 'warn' : '');
-  box.innerHTML = `<div class="vline"><span>ADF <b>${esc(v.current || '未知')}</b>${latest}</span>
-      <span class="vbtns">${v.button ? `<button type="button" class="primary" id="verGo"></button>` : ''}<button type="button" id="verRe" title="不使用 6 小時內的快取，重新查詢可用的版本">重新檢查</button></span></div>
-    <div class="vmsg"></div>
+  box.innerHTML = `<div class="vline"><span class="vpair">${verPair(v)}</span>
+      <span class="vbtns">${run ? `<button type="button" class="primary" id="verGo"></button>` : ''}<button type="button" id="verRe" title="不使用 6 小時內的快取，重新查詢可用的版本">重新檢查</button></span></div>
+    <div class="vmsg"></div>${v.button && !v.can_run ? '<div class="vnote"></div>' : ''}
     <div class="vfoot"><label class="toggle" title="把 -beta／-rc 測試版也列入比較（只建議在測試專案使用）"><input type="checkbox" id="verPre"> 顯示測試版</label><span class="vlinks"></span><span class="vtime mute"></span></div>`;
   box.querySelector('.vmsg').textContent = `${VER_ICON[v.status] || ''} ${v.message || ''}`.trim();
-  if (v.button) { $('verGo').textContent = v.updating || updating[path] ? '更新中…' : v.button; $('verGo').disabled = !!(v.updating || updating[path]); $('verGo').onclick = () => startUpdate(path); }
+  if (v.button && !v.can_run) box.querySelector('.vnote').textContent = '🔒 ' + (v.run_note || '需要由工程師執行更新');
+  if (run) { $('verGo').textContent = v.updating || updating[path] ? '更新中…' : v.button; $('verGo').disabled = !!(v.updating || updating[path]); $('verGo').onclick = () => startUpdate(path); }
   $('verRe').onclick = () => loadVersion(path, true);
   $('verPre').checked = !!S.settings.show_prerelease;
   $('verPre').onchange = async () => { await saveSettings({show_prerelease: $('verPre').checked}); for (const k in versionCache) delete versionCache[k]; loadVersion(path); checkVersions(); };
   const links = box.querySelector('.vlinks');
   const link = (text, url) => { const a = document.createElement('a'); a.href = '#'; a.textContent = text; a.onclick = ev => { ev.preventDefault(); api().open_external(url); }; links.appendChild(a); };
-  if (v.notes_url && v.button) link('版本說明', v.notes_url);
+  if (v.notes_url && v.other) link(`${v.other} 版本說明`, v.notes_url);
   if (v.sop_url) link('升級 SOP', v.sop_url);
   const t = v.checked_at ? fmtTime(v.checked_at) : '';
   box.querySelector('.vtime').textContent = v.offline ? (t ? `無法連線，以上為 ${t} 的結果` : '無法連線到版本來源') : (t ? `檢查時間 ${t}` : '');
   if (v.offline && v.error) box.querySelector('.vtime').title = v.error;
+}
+
+function verPair(v) {  // 「目前 vX → 更新到 vY」；不能更新時也列出比較的版本
+  const cur = `目前 <b>${esc(v.current || '未知')}</b>`, o = v.other ? `<b>${esc(v.other)}</b>` : '';
+  if (!o) return `ADF ${cur}`;
+  if (v.button) return `ADF ${cur} → 更新到 ${o}`;
+  if (v.status === 'needs_sop') return `ADF ${cur} → 新版 ${o}（不能一鍵更新）`;
+  return `ADF ${cur}・${v.status === 'pre_ahead' ? '最新正式版' : '可取得的最新版本'} ${o}`;
 }
 
 function upDialog({title, body, log, result, buttons}) {
@@ -578,8 +587,7 @@ async function startUpdate(path, preview) {
     upDialog({title: '更新 ADF：目前不能更新', body: f, buttons: [['關閉', () => $('updDlg').close(), 'primary']]});
     return;
   }
-  const dev = S.settings.role === 'dev';
-  const f = frag(`<div class="up-ver"><span></span> → <b></b></div>
+  const f = frag(`<div class="up-proj mute"></div><div class="up-ver">目前 <b class="cv"></b> → 更新到 <b class="tv"></b></div>
     <ul class="up-list">
       <li>會改：<code>.claude/skills</code>／<code>.agents/skills</code> 下的 <code>adf-*</code> Skill 與 <code>skills-lock.json</code>。不改 <code>standards/</code>、<code>modules/</code>、<code>.adf/</code>，也不改核准狀態。</li>
       <li>執行 ADF 官方更新腳本（下載自 <span class="tg"></span> 版本）：先備份到專案外，失敗會自動還原。過程需要網路（GitHub 與 npm），約需一到數分鐘。</li>
@@ -587,11 +595,10 @@ async function startUpdate(path, preview) {
       <li>更新後這個專案的 AI 對話會重新開始（Skill 已改變）。</li>
     </ul>
     ${v.target_pre ? '<p class="warn-line">⚠ 目標是測試版，只建議在測試專案或分支使用；正式版發布後請再更新一次。</p>' : ''}
-    ${dev ? '' : '<p class="warn-line">建議由工程師執行，或請工程師在場一起確認。</p>'}
     <p class="up-links"></p>`);
-  f.querySelector('.up-ver span').textContent = `${p?.name || ''}：ADF ${v.current}`;
-  f.querySelector('.up-ver b').textContent = tag; f.querySelector('.tg').textContent = tag;
-  if (v.notes_url) { const a = document.createElement('a'); a.href = '#'; a.textContent = `${tag} 版本說明`; a.onclick = ev => { ev.preventDefault(); api().open_external(v.notes_url); }; f.querySelector('.up-links').appendChild(a); }
+  f.querySelector('.up-proj').textContent = `專案：${p?.name || ''}`;
+  f.querySelector('.cv').textContent = v.current; f.querySelector('.tv').textContent = tag; f.querySelector('.tg').textContent = tag;
+  if (v.notes_url) { const a = document.createElement('a'); a.href = '#'; a.textContent = `${tag} 版本說明（${v.notes_url.split('/').slice(-3).join('/')}）`; a.onclick = ev => { ev.preventDefault(); api().open_external(v.notes_url); }; f.querySelector('.up-links').appendChild(a); }
   upDialog({title: '更新 ADF', body: f, log: false, result: false,
             buttons: [['取消', () => $('updDlg').close()], [v.button, () => runUpdate(path, tag), 'primary']]});
 }
@@ -1351,6 +1358,8 @@ $('input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isC
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
 $('role').onchange = async () => {
   await saveSettings({role: $('role').value}); fillStyles();
+  for (const k in versionCache) if (versionCache[k]) versionCache[k].can_run = S.settings.role === 'dev';  // 畫面提示；後端仍會檢查角色
+  if (current) loadVersion(current);
   if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);
 };
 $('agent').onchange = async () => {

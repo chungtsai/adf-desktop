@@ -335,7 +335,8 @@ def _clips(w, r: dict) -> None:
 
 
 def _update_flow(api, w) -> dict:
-    """版本列 → 前置檢查不通過（skills-lock.json 未提交）→ 確認對話框 → 執行假的更新腳本 → 成功與建議提交訊息。
+    """版本列（非工程師只有說明）→ 角色改工程師 → 前置檢查不通過（skills-lock.json 未提交）→ 確認對話框
+    → 執行假的更新腳本 → 成功與建議提交訊息。
 
     會改專案的 skills-lock.json（假腳本改 ref）：不論成功或失敗，結束時寫回原本的內容。
     """
@@ -344,8 +345,14 @@ def _update_flow(api, w) -> dict:
     before = lock.read_bytes()
     r: dict = {}
     js = w.evaluate_js
+    role = api._store.settings.get("role")
     try:
         js("document.querySelector('[data-tab=status]').click()")
+        js("document.getElementById('role').value='pm'; document.getElementById('role').onchange()")
+        r["row_not_engineer"] = _wait(w, "(()=>{const e=document.getElementById('adfVer');return e&&e.querySelector('.vnote')"
+                                         "&&!document.getElementById('verGo')?e.innerText:''})()", 90)
+        r["api_rejects_not_engineer"] = api.adf_update(str(project), "v5.9.0")
+        js("document.getElementById('role').value='dev'; document.getElementById('role').onchange()")
         r["row"] = _wait(w, "(()=>{const b=document.getElementById('verGo');return b?document.getElementById('adfVer').innerText:''})()", 90)
         r["dot"] = js("(()=>{const d=document.querySelector('.proj.on .vdot');return !!d&&!d.hidden})()")
         lock.write_bytes(before + b"\n")  # 未提交的修改：前置檢查要擋下
@@ -357,6 +364,7 @@ def _update_flow(api, w) -> dict:
         js("document.getElementById('verGo').click()")
         r["confirm"] = _wait(w, "document.getElementById('updDlg').open && document.getElementById('upTitle').textContent==='更新 ADF'"
                                 " && document.getElementById('upBody').innerText", 60)
+        r["confirm_links"] = js("[...document.querySelectorAll('#upBody a')].map(a=>a.textContent).join(' | ')")
         js("document.querySelector('#upActs button.primary').click()")
         r["send_blocked"] = _wait(w, "document.getElementById('sendBtn').disabled && document.querySelector('.proj.on').classList.contains('busy')", 10)
         r["done"] = _wait(w, "document.getElementById('upTitle').textContent==='ADF 已更新' && document.getElementById('upResult').innerText", 120)
@@ -378,6 +386,7 @@ def _update_flow(api, w) -> dict:
     finally:
         lock.write_bytes(before)
         r["restored"] = lock.read_bytes() == before
+        js(f"document.getElementById('role').value={json.dumps(role)}; document.getElementById('role').onchange()")
         js("document.querySelector('[data-tab=status]').click()")
     return r
 

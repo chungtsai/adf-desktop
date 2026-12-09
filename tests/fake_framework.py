@@ -65,6 +65,8 @@ TAGS = {
     "v5.9.0-beta.0": (["5.8.0"], OK_SH),
 }
 
+NOTES = {"v5.9.0", "v5.8.0"}
+
 
 def git(args: list[str], cwd: Path) -> str:
     return subprocess.run(["git", *args], cwd=cwd, env=ENV, check=True, capture_output=True, text=True).stdout
@@ -82,6 +84,10 @@ def make_repo(d: str | Path, tags: dict | None = None) -> str:
         res.write_text(json.dumps({"version": version, "compatible_tool_versions": compat}), "utf-8")
         (repo / "scripts/update.sh").write_text(sh.replace("@@TAG@@", tag), "utf-8")
         (repo / "scripts/update.ps1").write_text(f"Write-Host '[ADF] FAKE-UPDATE {tag}'\n", "utf-8")
+        if tag in NOTES:  # 只有部分版本有版本說明（docs/releases/<主.次>.md）
+            notes = repo / "docs/releases" / f"{version.rsplit('.', 1)[0]}.md"
+            notes.parent.mkdir(parents=True, exist_ok=True)
+            notes.write_text(f"# {tag}\n", "utf-8")
         git(["add", "-A"], repo)
         git(["commit", "-q", "-m", tag], repo)
         git(["tag", tag], repo)

@@ -211,7 +211,20 @@ class Api:
             return {"installed": info.get("state") == "installed", "status": "error", "error": str(e),
                     "message": f"無法檢查版本：{e}", "button": None}
         v["updating"] = path in self._updating
+        v["can_run"] = self._is_engineer()
+        if v.get("button") and not v["can_run"]:
+            v["run_note"] = "需要由工程師執行更新：請通知專案的工程師（設定中角色為「工程師」的人）處理。"
         return v
+
+    def _is_engineer(self) -> bool:
+        """設計 12.1：只有角色為工程師（dev）的人可以執行更新；其他角色只看得到版本資訊。"""
+        return self._store.settings.get("role") == "dev"
+
+    def _role_reason(self) -> list[dict]:
+        if self._is_engineer():
+            return []
+        role = ROLES.get(self._store.settings.get("role"), self._store.settings.get("role") or "未設定")
+        return [{"code": "role", "text": f"只有工程師可以執行 ADF 更新（你目前的角色是「{role}」），請通知專案的工程師處理"}]
 
     def _offered(self, path: str, tag: str) -> tuple[dict, dict | None]:
         """只接受畫面目前提供的目標版本（不接受任意 tag，絕不降版）。"""
@@ -225,6 +238,8 @@ class Api:
         """按下更新按鈕時先做前置檢查（不寫入），通過才顯示確認對話框。"""
         if path in self._updating:
             return {"ok": False, "reasons": [{"code": "updating", "text": "這個專案正在更新"}]}
+        if self._role_reason():
+            return {"ok": False, "reasons": self._role_reason()}
         try:
             info, bad = self._offered(path, tag)
             reasons = [bad] if bad else updater.precheck(info, tag, bool(self._runner.busy.get(path)))
@@ -235,6 +250,8 @@ class Api:
 
     def adf_update(self, path: str, tag: str) -> dict:
         """確認後執行官方更新腳本（背景執行，以 job 事件串流）。執行前再做一次前置檢查。"""
+        if self._role_reason():  # 不只靠畫面隱藏按鈕
+            return {"ok": False, "reasons": self._role_reason()}
         with self._lock:
             if path in self._updating:
                 return {"ok": False, "reasons": [{"code": "updating", "text": "這個專案正在更新"}]}

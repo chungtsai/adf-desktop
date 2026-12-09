@@ -140,7 +140,8 @@ class RemoteAndCacheTest(HomeMixin, unittest.TestCase):
 
     def test_target_resources_from_tag(self):
         rs = versions.target_resources("v5.8.0")
-        self.assertEqual(rs, {"version": "5.8.0", "compatible_tool_versions": ["5.7.0", "5.8.0"]})
+        self.assertEqual(rs, {"version": "5.8.0", "compatible_tool_versions": ["5.7.0", "5.8.0"], "notes": True})
+        self.assertFalse(versions.target_resources("v5.9.0-rc.1")["notes"])  # 沒有 docs/releases/5.9.md
         shutil.move(str(self.tmp / "framework"), str(self.tmp / "gone"))
         self.assertEqual(versions.target_resources("v5.8.0"), rs)  # tag 內容不變：快取不過期
         self.assertIsNone(versions.target_resources("v5.9.0"))      # 沒有快取又連不上
@@ -150,7 +151,8 @@ class RemoteAndCacheTest(HomeMixin, unittest.TestCase):
         v = versions.check(info)
         self.assertEqual((v["status"], v["target"], v["button"], v["compat"]),
                          ("to_final", "v5.9.0", "改用正式版 v5.9.0", True))
-        self.assertIsNone(v["notes_url"])  # 不是 GitHub 沒有網頁連結
+        self.assertEqual((v["other"], v["notes"]), ("v5.9.0", True))
+        self.assertIsNone(v["notes_url"])  # 測試用的 file:// 來源沒有網頁連結
         # 新版不接受專案格式：不給按鈕，請工程師依 SOP
         info = proj.detect(self.project("old", ref="v5.8.0", tool_version="5.7.0"))
         v = versions.check(info)
@@ -164,7 +166,7 @@ class RemoteAndCacheTest(HomeMixin, unittest.TestCase):
         # 測試版比最新正式版新：不給按鈕
         info = proj.detect(self.project("pre", ref="v5.10.0-beta.1", tool_version="5.9.0"))
         v = versions.check(info)
-        self.assertEqual((v["status"], v["button"]), ("pre_ahead", None))
+        self.assertEqual((v["status"], v["button"], v["other"], v["notes"]), ("pre_ahead", None, "v5.9.0", True))
         self.assertIn("v5.9.0", v["message"])
         # 未安裝
         (self.tmp / "empty").mkdir()
@@ -178,6 +180,20 @@ class RemoteAndCacheTest(HomeMixin, unittest.TestCase):
             data = versions.fetch_files(self.repo, "v5.8.0", ["scripts/update.sh", versions.RESOURCES])
         self.assertIn(b"FAKE-UPDATE v5.8.0", data["scripts/update.sh"])
         self.assertIn(b'"5.7.0"', data[versions.RESOURCES])
+
+    def test_github_notes_url(self):
+        """來源是 GitHub 且該版有版本說明時才給連結。"""
+        os.environ.pop("ADF_FRAMEWORK_REPO")
+        info = proj.detect(self.project(ref="v5.8.0"))
+        tags = {"tags": ["v5.9.0", "v5.8.0"], "checked_at": "2026-12-09T00:00:00+00:00", "offline": False, "error": None}
+        rs = {"version": "5.9.0", "compatible_tool_versions": ["5.8.0"], "notes": True}
+        with mock.patch.object(versions, "remote_tags", return_value=tags), \
+                mock.patch.object(versions, "target_resources", return_value=rs):
+            v = versions.check(info)
+            self.assertEqual(v["notes_url"], "https://github.com/chungtsai/adf-framework/blob/v5.9.0/docs/releases/5.9.md")
+            self.assertEqual(v["repo"], versions.DEFAULT_REPO)
+            with mock.patch.object(versions, "target_resources", return_value={**rs, "notes": False}):
+                self.assertIsNone(versions.check(info)["notes_url"])
 
     def test_offline_without_resources_still_offers(self):
         info = proj.detect(self.project(ref="v5.8.0"))
@@ -196,6 +212,7 @@ class UpdaterTest(HomeMixin, unittest.TestCase):
         from adf_desktop.app import Api
         from adf_desktop.config import Store
         self.api = Api(Store())
+        self.api.save_settings({"role": "dev"})  # 只有工程師可以執行更新
 
     def end_event(self, job, timeout=30):
         end = time.time() + timeout
@@ -308,6 +325,25 @@ class UpdaterTest(HomeMixin, unittest.TestCase):
         self.assertEqual(self.api._updating, {})
         self.assertEqual(updater.outcome(1, ["[ADF] 自動還原未完成；更新前備份保留在：/x"]), "restore_failed")
         self.assertEqual(updater.outcome(1, ["[ADF] 停止：找不到 npx"]), "failed")
+
+    def test_only_engineer_can_update(self):
+        p = self.project()
+        for role in ("pm", "sa", "qa", "other"):
+            self.api.save_settings({"role": role})
+            v = self.api.adf_version(p)
+            self.assertEqual((v["button"], v["can_run"]), ("改用正式版 v5.9.0", False), role)  # 版本資訊照常顯示
+            self.assertIn("工程師", v["run_note"])
+            for fn in (self.api.adf_update_check, self.api.adf_update):
+                r = fn(p, "v5.9.0")
+                self.assertEqual((r["ok"], [x["code"] for x in r["reasons"]]), (False, ["role"]), role)
+        self.assertEqual(self.api._updating, {})
+        self.assertFalse([e for e in self.api._events if e.get("type") == "job"])
+        self.assertEqual(json.loads(Path(p, "skills-lock.json").read_text())["skills"]["adf-ask"]["ref"], "v5.9.0-beta.4")
+        self.api.save_settings({"role": "dev"})
+        v = self.api.adf_version(p)
+        self.assertTrue(v["can_run"])
+        self.assertNotIn("run_note", v)
+        self.assertTrue(self.api.adf_update_check(p, "v5.9.0")["ok"])
 
     def test_precheck_blocks_api(self):
         p = self.project()

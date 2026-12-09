@@ -8,9 +8,9 @@
   更新腳本執行時還會再檢查一次，這裡的判斷只決定畫面要不要顯示更新按鈕。
 - 絕不建議降版：可取得的最新版比目前舊時只顯示說明。
 
-來源位址預設 https://github.com/chungtsai/adf-framework，可用環境變數 ADF_FRAMEWORK_REPO 改成鏡像
-（https、ssh 或 file://）。GitHub 以 raw.githubusercontent.com 讀單一檔案（失敗時改用 git），其他位址以 git 淺層
-fetch 該 tag 後讀檔。
+來源固定是 GitHub（https://github.com/chungtsai/adf-framework），以 raw.githubusercontent.com 讀單一檔案，
+失敗時改用 git 淺層 fetch 該 tag 後讀檔。環境變數 ADF_FRAMEWORK_REPO **只供測試**（指向 file:// 的假 repo），
+不是使用者功能（設計 12.1：不提供鏡像設定）。
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,16 +86,30 @@ def file_url(repo: str, tag: str, rel: str) -> str | None:
     return f"https://github.com/{m[1]}/{m[2]}/{'tree' if rel.endswith('/') else 'blob'}/{tag}/{rel.rstrip('/')}" if m else None
 
 
-def fetch_files(repo: str, tag: str, rels: list[str], timeout: int = 60) -> dict[str, bytes]:
-    """讀目標 tag 的檔案內容（不是 main）。tag 必須符合格式，避免被當成其他 ref 或路徑。"""
+def notes_rel(tag: str) -> str:
+    """版本說明的路徑（與 update.sh 結尾印出的相同）：v5.9.0-beta.6 → docs/releases/5.9.md。"""
+    return f"docs/releases/{base(tag).rsplit('.', 1)[0]}.md"
+
+
+def fetch_files(repo: str, tag: str, rels: list[str], timeout: int = 60,
+                optional: tuple[str, ...] = ()) -> dict[str, bytes]:
+    """讀目標 tag 的檔案內容（不是 main）。tag 必須符合格式，避免被當成其他 ref 或路徑。
+
+    optional 中的檔案不存在時不算錯誤，結果中沒有該項。
+    """
     if not parse(tag):
         raise ValueError(f"版本格式不正確：{tag}")
     out: dict[str, bytes] = {}
     if raw_url(repo, tag, rels[0]):
         try:
             for rel in rels:
-                with urllib.request.urlopen(raw_url(repo, tag, rel), timeout=timeout) as r:  # noqa: S310 — 固定 https
-                    out[rel] = r.read()
+                try:
+                    with urllib.request.urlopen(raw_url(repo, tag, rel), timeout=timeout) as r:  # noqa: S310 — 固定 https
+                        out[rel] = r.read()
+                except urllib.error.HTTPError as e:
+                    if e.code == 404 and rel in optional:
+                        continue
+                    raise
             return out
         except OSError:
             # 例：python.org 的 macOS Python 沒有安裝根憑證（SSL 驗證失敗）、公司代理。改用 git（用系統的憑證設定）
@@ -108,6 +123,8 @@ def fetch_files(repo: str, tag: str, rels: list[str], timeout: int = 60) -> dict
                 raise RuntimeError((p.stderr or p.stdout).strip()[-400:] or "git fetch 失敗")
         for rel in rels:
             p = gitops._git_bytes(["-C", tmp, "show", f"FETCH_HEAD:{rel}"], timeout=timeout)
+            if p.returncode != 0 and rel in optional:
+                continue
             if p.returncode != 0:
                 raise RuntimeError(f"{tag} 中找不到 {rel}")
             out[rel] = p.stdout
@@ -152,19 +169,24 @@ def remote_tags(refresh: bool = False, repo: str | None = None) -> dict:
 
 
 def target_resources(tag: str, repo: str | None = None) -> dict | None:
-    """目標 tag 的 resources.json 中與相容性有關的欄位（tag 內容不變，快取不過期）。讀不到回傳 None。"""
+    """目標 tag 的 resources.json 中與相容性有關的欄位，以及該版有沒有版本說明（notes）。
+
+    tag 內容不變，快取不過期。讀不到回傳 None。
+    """
     repo = repo or repo_url()
     key = f"{repo} {tag}"
     with _lock:
         cache = load_json(_cache_file(), {})
         hit = (cache.get("resources") or {}).get(key)
-        if hit:
+        if hit and "notes" in hit:
             return hit
     try:
-        data = json.loads(fetch_files(repo, tag, [RESOURCES])[RESOURCES].decode("utf-8"))
+        files = fetch_files(repo, tag, [RESOURCES, notes_rel(tag)], optional=(notes_rel(tag),))
+        data = json.loads(files[RESOURCES].decode("utf-8"))
     except Exception:  # noqa: BLE001
         return None
-    rec = {"version": data.get("version"), "compatible_tool_versions": data.get("compatible_tool_versions")}
+    rec = {"version": data.get("version"), "compatible_tool_versions": data.get("compatible_tool_versions"),
+           "notes": notes_rel(tag) in files}
     with _lock:
         cache = load_json(_cache_file(), {})
         cache.setdefault("resources", {})[key] = rec
@@ -227,10 +249,13 @@ def check(info: dict, refresh: bool = False, show_pre: bool = False) -> dict:
     res["current_pre"] = bool(current and is_pre(current))
     res["button"] = None
     st, tgt = res["status"], res["target"]
+    # 畫面上和目前版本並列的版本：可以更新時是目標版本；不能更新時是比較的對象（測試版比正式版新時為最新正式版）
+    res["other"] = tgt or {"pre_ahead": res["latest_final"], "ahead": res["latest"]}.get(st)
+    rs = target_resources(res["other"], repo) if res["other"] else None
+    res["notes"] = bool(rs and rs.get("notes"))  # 該版有 docs/releases/<主.次>.md
+    res["notes_url"] = file_url(repo, res["other"], notes_rel(res["other"])) if res["notes"] and gh else None
     if tgt:
-        res["notes_url"] = file_url(repo, tgt, f"docs/releases/{base(tgt).rsplit('.', 1)[0]}.md") if gh else None
         res["target_pre"] = is_pre(tgt)
-        rs = target_resources(tgt, repo)
         tv = tool_version(info["path"])
         res["tool_version"] = tv
         if rs is None:
