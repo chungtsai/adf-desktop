@@ -71,12 +71,30 @@ def _long_md(api) -> str | None:
 
 
 def _edit_flow(api, w) -> dict:
-    """點回覆中的 md 路徑 → 預覽 → 同頁錨點 → 編輯 → 儲存（差異確認）→ 外部修改後儲存 → 衝突提示 → 重新載入。"""
+    """建立測試檔跑編輯流程；不論成功或中途失敗，結束時都刪掉測試檔（與自測建立的資料夾），專案還原成原狀。"""
     project = Path(api._store.projects[0]["path"])
     f = project / SELFTEST_DOC
+    made = [d for d in reversed(f.relative_to(project).parents) if str(d) != "." and not (project / d).exists()]
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_bytes(_DOC_TEXT.encode("utf-8"))
     r: dict = {}
+    try:
+        _edit_steps(api, w, project, f, r)
+    except Exception as e:  # noqa: BLE001
+        r["error"] = f"{type(e).__name__}: {e}"
+    finally:
+        f.unlink(missing_ok=True)
+        for d in reversed(made):
+            try:
+                (project / d).rmdir()
+            except OSError:
+                pass
+        r["cleaned"] = not f.exists() and not any((project / d).exists() for d in made)
+    return r
+
+
+def _edit_steps(api, w, project: Path, f: Path, r: dict) -> None:
+    """點回覆中的 md 路徑 → 預覽 → 同頁錨點 → 編輯 → 儲存（差異確認）→ 外部修改後儲存 → 衝突提示 → 重新載入。"""
     w.evaluate_js(f"addBot(current, '請看 `{SELFTEST_DOC}` 的第二節。')")
     r["link"] = _wait(w, f"(()=>{{const c=[...document.querySelectorAll('.chat.on code.lnk')].find(x=>x.textContent==={json.dumps(SELFTEST_DOC)});"
                          "if(c){c.click();return true}})()", 20)
@@ -88,7 +106,7 @@ def _edit_flow(api, w) -> dict:
     r["editor"] = _wait(w, "!!document.querySelector('#docBody textarea.doc-edit')", 10)
     if not r["editor"]:
         r["note"] = w.evaluate_js("document.getElementById('docNote').textContent")
-        return r
+        return
     w.evaluate_js("(()=>{const t=document.querySelector('#docBody textarea.doc-edit'); t.value=t.value.replace('這裡是第二節。','這裡是第二節（已修改）。'); t.dispatchEvent(new Event('input'))})()")
     r["dirty_tab"] = w.evaluate_js("!!document.querySelector('.dtab.on.dirty')")
     w.evaluate_js("document.getElementById('docSave').click()")
@@ -109,7 +127,6 @@ def _edit_flow(api, w) -> dict:
     r["not_overwritten"] = "外部程式改的。" in f.read_text("utf-8-sig")
     w.evaluate_js("[...document.querySelectorAll('#dfActs button')].find(b=>b.textContent.startsWith('重新載入')).click()")
     r["reloaded"] = _wait(w, "(()=>{const t=document.querySelector('#docBody textarea.doc-edit');return t&&t.value.includes('外部程式改的。')&&!t.value.includes('我的新段落')})()", 10)
-    f.unlink()
     # 已核准（APPROVED）Module 的文件：要勾選確認才進入編輯（不儲存）
     approved = next((m for m in (api._reports.get(str(project)) or {}).get("modules", []) if m.get("review") == "APPROVED"), None)
     doc = next(iter(sorted((project / (approved or {}).get("path", "-")).glob("*.md"))), None) if approved else None
@@ -122,7 +139,6 @@ def _edit_flow(api, w) -> dict:
         w.evaluate_js("(()=>{const c=document.querySelector('#docNote input[type=checkbox]');c.checked=true;c.dispatchEvent(new Event('change'));"
                       "[...document.querySelectorAll('#docNote button')].find(b=>b.textContent==='開始編輯').click()})()")
         r["approved_editor"] = _wait(w, "!!document.querySelector('#docBody textarea.doc-edit')", 10)
-    return r
 
 
 def _layout(w) -> dict:
