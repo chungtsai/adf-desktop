@@ -69,6 +69,21 @@
   </div>
 </section>
 
+<section id="doc" hidden aria-label="文件檢視器">
+  <div class="doc-head">
+    <div id="docTabs" class="doc-tabs"></div>
+    <button type="button" id="docWide" title="放大閱讀（蓋住對話區）">放大</button>
+    <button type="button" id="docClose" title="關閉全部文件">✕</button>
+  </div>
+  <div class="doc-bar">
+    <span id="docPath" class="doc-path"></span>
+    <span class="seg" id="docMode"><button type="button" data-mode="preview">預覽</button><button type="button" data-mode="source">原始內容</button></span>
+    <button type="button" id="docAsk">問 AI 這份文件</button>
+    <button type="button" id="docSys">用預設程式開啟</button>
+  </div>
+  <div id="docBody" class="doc-body"></div>
+</section>
+
 <dialog id="cloneDlg">
   <form method="dialog" id="cloneForm">
     <h3>從 Git Clone 專案</h3>

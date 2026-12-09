@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 SAMPLE = Path(os.environ.get("ADF_SAMPLE", ROOT.parent / "ADF-sample-"))
 
-from adf_desktop import auth, gitops, project as proj, prompts, responses  # noqa: E402
+from adf_desktop import auth, files, gitops, project as proj, prompts, responses  # noqa: E402
 from adf_desktop.agents.acp import AcpAgent, parse_questions  # noqa: E402
 from adf_desktop.agents.runner import AgentRunner, check_command  # noqa: E402
 
@@ -193,6 +193,77 @@ class ChatStyleTest(unittest.TestCase):
         self.assertIn("<adf-desktop-style>", prompts_sent[2])
         self.assertIn("逐步引導", prompts_sent[2])
         self.assertTrue(prompts_sent[2].endswith("三"))
+
+
+class LinksAndFilesTest(unittest.TestCase):
+    """對話連結與文件檢視器（設計 12.6）：只開專案內的檔案與 http(s)／mailto 網址。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.project = root / "proj"
+        (self.project / "adf/modules/order/design").mkdir(parents=True)
+        (self.project / "adf/modules/order/design/design.md").write_text("# 設計\n第二行\n", "utf-8")
+        (self.project / "adf/modules/order/manifest.yaml").write_text("module:\n  id: order\n", "utf-8")
+        (self.project / "README.md").write_bytes("\ufeff# 說明\r\n內容\r\n".encode("utf-8"))
+        (self.project / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 20)
+        (self.project / "data.bin").write_bytes(b"\0\1\2")
+        (self.project / "big.md").write_bytes(b"a" * (files.MAX_TEXT + 1))
+        (root / "secret.md").write_text("outside", "utf-8")
+        os.symlink(root / "secret.md", self.project / "link.md")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def r(self, text, base=None):
+        return files.resolve(str(self.project), text, base, "adf")
+
+    def test_resolve(self):
+        self.assertEqual(self.r("https://example.com/a")["kind"], "url")
+        self.assertEqual(self.r("mailto:a@example.com")["kind"], "url")
+        for bad in ("javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "https:no-host"):
+            self.assertEqual(self.r(bad)["kind"], "invalid", bad)
+        x = self.r("adf/modules/order/design/design.md:2")
+        self.assertEqual((x["kind"], x["rel"], x["line"], x["viewer"]), ("file", "adf/modules/order/design/design.md", 2, "md"))
+        self.assertEqual(self.r("modules/order/manifest.yaml#L1-L2")["line"], 1, "Module 根目錄 adf/ 也會找")
+        self.assertEqual(self.r("design/design.md#架構", "adf/modules/order")["anchor"], "架構", "相對於 Module 資料夾")
+        self.assertEqual(self.r("README.md")["viewer"], "md")
+        self.assertEqual(self.r("logo.png")["viewer"], "system")
+        self.assertEqual(self.r("data.bin")["viewer"], "system")
+        self.assertEqual(self.r("adf/modules")["viewer"], "dir")
+        self.assertEqual(self.r("../secret.md")["kind"], "outside")
+        self.assertEqual(self.r("link.md")["kind"], "outside", "symlink 指到專案外")
+        self.assertEqual(self.r(str(Path(self.tmp.name) / "secret.md"))["kind"], "outside")
+        self.assertEqual(self.r("nope/x.md")["kind"], "missing")
+        self.assertEqual(files.parse_target("C:\\a\\b.md:12")["line"], 12)
+
+    def test_read_and_open(self):
+        p = str(self.project)
+        d = files.read_file(p, "adf/modules/order/design/design.md", "adf")
+        self.assertEqual((d["viewer"], d["module"], d["text"]), ("md", "order", "# 設計\n第二行\n"))
+        self.assertEqual(files.read_file(p, "README.md")["text"], "# 說明\n內容\n", "去掉 BOM、統一換行")
+        self.assertTrue(files.read_file(p, "big.md")["too_large"])
+        self.assertNotIn("text", files.read_file(p, "data.bin"))
+        self.assertIn("error", files.read_file(p, "../secret.md"))
+        self.assertIn("error", files.read_file(p, "link.md"))
+        self.assertTrue(files.read_image(p, "logo.png")["src"].startswith("data:image/png;base64,"))
+        self.assertIn("error", files.read_image(p, "README.md"))
+        self.assertFalse(files.open_external("javascript:alert(1)")["ok"])
+        self.assertFalse(files.open_with_system(p, "../secret.md")["ok"])
+
+    def test_markdown_links_have_no_href(self):
+        js = ("require('vm').runInThisContext(require('fs').readFileSync(process.argv[1],'utf8'));"
+              "process.stdout.write(md(process.argv[2]))")
+        src = '看 [規格](a/b.md) ![圖](c.png) `[x](y)` [壞](javascript:alert(1)") **設定（`a.yml`）**\n\n> 引用'
+        out = subprocess.run(["node", "-e", js, str(ROOT / "adf_desktop/ui/md.js"), src],
+                             capture_output=True, text=True, check=True).stdout
+        self.assertNotIn("href=", out.replace("data-href=", ""))
+        self.assertNotIn(" src=", out.replace("data-src=", ""))
+        self.assertIn('<a class="lnk-c" data-href="a/b.md">規格</a>', out)
+        self.assertIn("<code>[x](y)</code>", out)
+        self.assertIn("<b>設定（<code>a.yml</code>）</b>", out)
+        self.assertIn("<blockquote>", out)
+        self.assertIn("&quot;)", out, "輸入中的引號已跳脫，不能跳出屬性")
 
 
 class TimelineLogicTest(unittest.TestCase):

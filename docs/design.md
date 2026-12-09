@@ -605,12 +605,15 @@ PoC 期間的發現：
 | 12.4 最後異動 | ✅ 已實作 | `gitops.module_activity`、`Api.module_activity`（以 HEAD＋`git status` 快取） | 暫存 repo 指定作者與時間的單元測試；sample 3 個 Module 約 0.06 秒 |
 | 12.5 節點查詢 | ✅ 已實作 | `adf_desktop/scripts/timeline.mjs`、`project.timeline`／`module_timeline`、進度分頁查詢列與「查看節點」 | 純邏輯測試（退回再完成、無法解析的版本、未提交）、暫存 repo 測試、畫面自測 |
 | 12.2 對話策略 | ✅ 已實作 | `prompts.STYLE_FIELDS`／`STYLE_PRESETS`／`style_section`、`Api.save_chat_style`／`delete_chat_style`／`style_preview`、ACP 以 `style_key` 判斷補送；工具列「對話方式」與設定對話框 | 單元測試（角色預設、欄位驗證、補充指示清理、偏好在限制之後、存取刪除、ACP 只在策略或角色改變時補送）；畫面自測（模擬 AI 回覆顯示目前策略） |
-| 12.6、12.3、12.1 | 未開始 | | |
+| 12.6 連結開啟與唯讀預覽 | ✅ 已實作（編輯留待第 5 步） | `adf_desktop/files.py`（`resolve`／`read_file`／`read_image`／`open_external`／`open_with_system`）、`md.js` 輸出 `data-href`／`data-src`、`app.js` 的 `linkify` 與文件檢視器 | 單元測試（網址 scheme、行號／`#L`／錨點、Module 根目錄與 Module 資料夾相對路徑、`..`／symlink／專案外、二進位與 2 MB 上限、BOM 與換行、md 不輸出 `href`／`src`）；畫面自測（對話中的檔案與網址連結、原始內容第 12 行標示、預覽、多頁籤） |
+| 12.3、12.6 編輯、12.1 | 未開始 | | |
 
 實作補充：
 - `report.mjs` 的 Stage `state` 實際只有 `done`／`review`／`failed`／`na`／`pending`；卡片色塊補上 `failed`、`na` 與目前節點外框。
 - 未開始（`pending`）的節點不顯示時間，只有完成、送審、失敗、不適用顯示「進入此狀態」的提交。
 - 「目前節點」篩選多一個「全部完成」選項（`progress.current` 為空）。
+- 連結：文件檢視器這一步提供「預覽／原始內容」兩種唯讀模式；帶行號開啟時直接顯示原始內容並標示該行。App 頁面中沒有任何 `href`／`src` 指向外部，另以全域點擊攔截確保視窗不會被導走。`md.js` 同時補上引用區塊（`>`），並讓粗體可以跨過行內程式碼。
+- 待確認事項的檔案位置以該 Module 資料夾為基準解析；sample 專案的 finding 指向的檔案（缺少的測試報告等）本來就不存在，所以不會變成連結。
 - 對話策略：工具列下拉的預設項目是「依角色（範本名稱）」，改角色時跟著變；以內建範本為基礎修改時一律另存成「我的」策略。補送的說明也包含目前角色，所以對話中改角色同樣會在下一則生效。
 
 ### 12.9 待決事項

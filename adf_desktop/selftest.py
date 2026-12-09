@@ -81,6 +81,20 @@ def run(api, out: str) -> None:
         result["steps"]["clicked"] = clicked
         result["steps"]["terms_in_chat"] = w.evaluate_js("document.querySelectorAll('.chat.on .term').length")
         result["steps"]["tables_in_chat"] = w.evaluate_js("document.querySelectorAll('.chat.on table').length")
+        # 連結與文件檢視器（設計 12.6）
+        result["steps"]["chat_links"] = _wait(w, "[...document.querySelectorAll('.chat.on .lnk')].map(x=>x.textContent).join(' | ')", 20)
+        w.evaluate_js("document.querySelector('.chat.on code.lnk').click()")
+        result["steps"]["doc_source_lines"] = _wait(w, "!document.getElementById('doc').hidden && document.querySelectorAll('#docBody .ln').length", 20)
+        w.evaluate_js("document.querySelector('[data-tab=issues]').click()")
+        time.sleep(1)
+        # sample 的待確認事項指向的檔案多半不存在（缺少測試報告等），只記錄數量、不點擊；不存在的不應變成連結
+        result["steps"]["issue_links"] = w.evaluate_js("document.querySelectorAll('#tab-issues .lnk').length")
+        w.evaluate_js("openDoc(current, 'modules/admin-auth/design/design.md', {line: 12})")
+        result["steps"]["doc_line_hl"] = _wait(w, "(()=>{const h=document.querySelector('#docBody .ln.hl');return h?h.dataset.n:''})()", 20)
+        w.evaluate_js("document.querySelector('#docMode [data-mode=preview]').click()")
+        result["steps"]["doc_preview"] = _wait(w, "document.querySelectorAll('#docBody .md-doc h2, #docBody .md-doc h3').length", 20)
+        result["steps"]["doc_tabs"] = w.evaluate_js("document.querySelectorAll('.dtab').length")
+        w.evaluate_js("document.getElementById('docClose').click()")
         w.evaluate_js("document.querySelector('[data-tab=git]').click()")
         result["steps"]["git_commits"] = _wait(w, "document.querySelectorAll('.commit').length", 30)
         w.evaluate_js("document.querySelector('[data-tab=glossary]').click()")

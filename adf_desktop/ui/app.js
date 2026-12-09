@@ -163,7 +163,7 @@ async function selectProject(path) {
   document.querySelectorAll('.chat').forEach(c => c.classList.remove('on'));
   const c = chatOf(path); c.el.classList.add('on'); setState(c.state);
   if (!c.el.childElementCount) welcome(p);
-  loadGlossary(); loadStatus(); loadGit();
+  loadGlossary(); loadStatus(); loadGit(); renderDoc();
 }
 
 function welcome(p) {
@@ -190,7 +190,7 @@ function addEl(path, cls, text, html) {
   c.el.appendChild(d); c.el.scrollTop = 1e9; return d;
 }
 function addBot(path, text) {
-  const d = addEl(path, 'msg bot', '', md(text)); d.dataset.raw = text; markTerms(d);
+  const d = addEl(path, 'msg bot', '', md(text)); d.dataset.raw = text; markTerms(d); linkify(d, path);
   chatOf(path).log.push({who: 'AI', text}); return d;
 }
 function addUser(path, text) { chatOf(path).lastUser = text; addEl(path, 'msg user', text); chatOf(path).log.push({who: S.settings.user_name || '我', text}); }
@@ -227,7 +227,7 @@ window.onAgentEvent = e => {
       if (!c.botMsg) { c.botMsg = addEl(path, 'msg bot', ''); c.botMsg.dataset.raw = ''; }
       c.botMsg.dataset.raw += e.text; renderStreaming(c); break;
     case 'text_end':
-      if (c.botMsg) { c.botMsg.innerHTML = md(c.botMsg.dataset.raw); markTerms(c.botMsg); c.log.push({who: 'AI', text: c.botMsg.dataset.raw}); }
+      if (c.botMsg) { c.botMsg.innerHTML = md(c.botMsg.dataset.raw); markTerms(c.botMsg); linkify(c.botMsg, path); c.log.push({who: 'AI', text: c.botMsg.dataset.raw}); }
       c.botMsg = null; break;
     case 'text': c.botMsg = null; addBot(path, e.text); break;
     case 'tool': if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path}); addEl(path, 'tool', `⚙ ${e.name}：${e.summary}`); break;
@@ -449,6 +449,7 @@ function renderIssues() {
     d.querySelector('.explain').onclick = async () => send(await api().issue_prompt(it));
     d.querySelector('.reply').onclick = () => respond(it);
     markTerms(d.querySelector('.t')); markTerms(d.querySelector('ul')); markTerms(d.querySelector('.meta'));
+    linkify(d.querySelector('ul'), current, it.base);
     $('issueList').appendChild(d);
   }
 }
@@ -497,6 +498,162 @@ async function loadGit() {
     loadGit(); loadStatus(true);
   };
 }
+
+// ---------- 連結（設計 12.6）----------
+// 候選：md 連結（a.lnk-c）、行內程式碼與一般文字中的網址或檔案路徑。由 Python 批次確認存在且在專案內才變成可點擊。
+const URL_RE = /\b(?:https?:\/\/|mailto:)[^\s<>()（）「」『』，。；、]+/g;
+const PATH_RE = /(?:\.{1,2}\/)?(?:[\p{L}\p{N}_@.-]+\/)+[\p{L}\p{N}_@.-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?|[\p{L}\p{N}_@-][\p{L}\p{N}_@.-]*\.(?:md|ya?ml|json|java|sql|jsp)(?::\d+(?:-\d+)?)?/gu;
+const trimTail = t => t.replace(/[.,:;!?'"）)\]]+$/, '');
+function scanText(text) {
+  const hits = [];
+  for (const re of [URL_RE, PATH_RE]) {
+    re.lastIndex = 0; let m;
+    while ((m = re.exec(text))) {
+      const t = trimTail(m[0]); if (!t || /^\d/.test(t) && !t.includes('/')) continue;
+      if (!hits.some(h => m.index < h.i + h.t.length && h.i < m.index + t.length)) hits.push({i: m.index, t});
+    }
+  }
+  return hits.sort((a, b) => a.i - b.i);
+}
+
+async function linkify(root, path, base) {
+  if (!root || !path) return;
+  const cands = [];
+  root.querySelectorAll('a.lnk-c').forEach(a => cands.push({el: a, t: a.dataset.href, kind: 'a'}));
+  root.querySelectorAll('code').forEach(c => {
+    if (c.closest('pre, a, .lnk')) return;
+    const t = trimTail(c.textContent.trim()); const h = scanText(t);
+    if (h.length === 1 && h[0].i === 0 && h[0].t === t) cands.push({el: c, t, kind: 'code'});
+  });
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); const nodes = [];
+  while (walker.nextNode()) { const n = walker.currentNode; if (!n.parentElement.closest('pre, code, a, .lnk, .term')) nodes.push(n); }
+  for (const n of nodes) {
+    const hits = scanText(n.nodeValue); if (!hits.length) continue;
+    const frag = document.createDocumentFragment(); let last = 0;
+    for (const h of hits) {
+      frag.append(n.nodeValue.slice(last, h.i));
+      const sp = document.createElement('span'); sp.textContent = h.t; frag.append(sp);
+      cands.push({el: sp, t: h.t, kind: 'text'}); last = h.i + h.t.length;
+    }
+    frag.append(n.nodeValue.slice(last)); n.replaceWith(frag);
+  }
+  root.querySelectorAll('img.mdimg[data-src]').forEach(async img => {
+    const r = await api().read_image(path, img.dataset.src, base || null);
+    if (r.src) img.src = r.src; else { img.replaceWith(document.createTextNode(`［圖片：${img.alt || img.dataset.src}］`)); }
+  });
+  if (!cands.length) return;
+  const res = await api().resolve_links(path, [...new Set(cands.map(c => c.t))], base || null);
+  for (const c of cands) {
+    const r = res[c.t] || {kind: 'missing'};
+    if (r.kind === 'url' || r.kind === 'file') {
+      c.el.classList.add('lnk'); c.el.dataset.project = path;
+      c.el.dataset.link = JSON.stringify(r);
+      c.el.title = r.kind === 'url' ? `用瀏覽器開啟：${r.url}` : `開啟 ${r.rel}${r.line ? ' 第 ' + r.line + ' 行' : ''}`;
+      if (r.kind === 'url') c.el.classList.add('ext');
+    } else if (c.kind === 'a') {
+      const sp = document.createElement('span'); sp.className = 'dead'; sp.textContent = c.el.textContent;
+      sp.title = {outside: '不在專案資料夾內，不能開啟', invalid: '不支援的連結'}[r.kind] || `找不到檔案：${c.t}`;
+      c.el.replaceWith(sp);
+    }
+  }
+}
+
+async function openLink(el) {
+  const r = JSON.parse(el.dataset.link), path = el.dataset.project;
+  if (r.kind === 'url') { const x = await api().open_external(r.url); if (!x.ok) alert(x.error || '無法開啟連結'); return; }
+  if (r.viewer === 'md' || r.viewer === 'text') return openDoc(path, r.rel, {line: r.line, anchor: r.anchor});
+  const x = await api().open_with_system(path, r.rel); if (!x.ok) alert(x.error || '無法開啟');
+}
+
+// ---------- 文件檢視器（這一步唯讀：預覽／原始內容）----------
+const docState = {};  // path → {tabs: [{rel, data, mode, line, anchor}], active}
+const docsOf = path => docState[path] || (docState[path] = {tabs: [], active: -1});
+const dirOf = rel => rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.';
+
+async function openDoc(path, rel, opt = {}) {
+  const st = docsOf(path); let i = st.tabs.findIndex(t => t.rel === rel);
+  const data = await api().read_file(path, rel);
+  if (data.error) { alert(data.error); return; }
+  if (data.too_large || !('text' in data)) {
+    if (confirm(`${rel} ${data.too_large ? '超過 2 MB' : '不是文字檔'}，要用預設程式開啟嗎？`)) api().open_with_system(path, rel);
+    return;
+  }
+  const tab = {rel, data, line: opt.line || null, anchor: opt.anchor || null,
+               mode: data.viewer === 'md' && !opt.line ? 'preview' : 'source'};
+  if (i >= 0) st.tabs[i] = tab; else { st.tabs.push(tab); i = st.tabs.length - 1; }
+  st.active = i; renderDoc();
+}
+
+function renderDoc() {
+  const st = current && docState[current], box = $('doc');
+  if (!st || !st.tabs.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const tabs = $('docTabs'); tabs.innerHTML = '';
+  st.tabs.forEach((t, i) => {
+    const b = document.createElement('span'); b.className = 'dtab' + (i === st.active ? ' on' : ''); b.title = t.rel;
+    b.innerHTML = '<span class="nm"></span><button type="button" title="關閉">×</button>';
+    b.querySelector('.nm').textContent = t.data.name; b.querySelector('.nm').onclick = () => { st.active = i; renderDoc(); };
+    b.querySelector('button').onclick = () => { st.tabs.splice(i, 1); st.active = Math.min(st.active, st.tabs.length - 1); renderDoc(); };
+    tabs.appendChild(b);
+  });
+  const t = st.tabs[st.active], body = $('docBody');
+  $('docPath').textContent = t.rel + (t.data.module ? `（Module：${t.data.module}）` : '') + (t.data.encoding_issue ? '・⚠ 不是 UTF-8，部分文字可能顯示不正確' : '');
+  $('docMode').hidden = t.data.viewer !== 'md';
+  $('docMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === t.mode));
+  body.innerHTML = ''; body.scrollTop = 0;
+  if (t.mode === 'preview') {
+    let text = t.data.text, fm = '';
+    const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
+    if (m) { fm = m[1]; text = text.slice(m[0].length); }
+    const art = document.createElement('article'); art.className = 'md-doc';
+    if (fm) {
+      const keys = ['id', 'title', 'status', 'version', 'change_policy'].map(k => [k, (fm.match(new RegExp('^' + k + ':\\s*(.+)$', 'm')) || [])[1]]).filter(x => x[1]);
+      const d = document.createElement('details'); d.className = 'fm';
+      d.innerHTML = '<summary></summary><pre></pre>';
+      d.querySelector('summary').textContent = '文件資訊' + (keys.length ? '：' + keys.map(([k, v]) => `${k} ${v}`).join('・') : '');
+      d.querySelector('pre').textContent = fm; art.appendChild(d);
+    }
+    const div = document.createElement('div'); div.innerHTML = md(text); art.appendChild(div);
+    const used = {};
+    art.querySelectorAll('h2,h3,h4,h5').forEach(h => {
+      let id = h.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
+      if (used[id] !== undefined) id += '-' + (++used[id]); else used[id] = 0;
+      h.id = 'doc-' + id;
+    });
+    body.appendChild(art); markTerms(art); linkify(art, current, dirOf(t.rel));
+    if (t.anchor) {
+      const want = 'doc-' + t.anchor.toLowerCase();
+      const h = [...art.querySelectorAll('[id^="doc-"]')].find(x => x.id === want || x.id.startsWith(want));
+      if (h) { h.scrollIntoView({block: 'start'}); h.classList.add('hl'); }
+    }
+  } else {
+    const pre = document.createElement('div'); pre.className = 'src';
+    const frag = document.createDocumentFragment();
+    t.data.text.split('\n').forEach((line, i) => {
+      const r = document.createElement('div'); r.className = 'ln'; r.dataset.n = i + 1; r.textContent = line || ' ';
+      frag.appendChild(r);
+    });
+    pre.appendChild(frag); body.appendChild(pre);
+    if (t.line) {
+      const r = pre.children[t.line - 1];
+      if (r) { r.classList.add('hl'); requestAnimationFrame(() => r.scrollIntoView({block: 'center'})); }
+    }
+  }
+}
+$('docMode').querySelectorAll('button').forEach(b => b.onclick = () => {
+  const st = docState[current], t = st.tabs[st.active]; t.mode = b.dataset.mode; renderDoc();
+});
+$('docClose').onclick = () => { if (docState[current]) docState[current].tabs = []; renderDoc(); };
+$('docWide').onclick = () => { const w = $('doc').classList.toggle('wide'); $('docWide').textContent = w ? '縮小' : '放大'; };
+$('docSys').onclick = () => { const st = docState[current]; api().open_with_system(current, st.tabs[st.active].rel); };
+$('docAsk').onclick = () => {
+  const st = docState[current], t = st.tabs[st.active];
+  send(`請用白話說明 \`${t.rel}\` 這份文件：它是什麼、重點內容，以及和目前進度的關係。`);
+};
+document.addEventListener('click', ev => {
+  const a = ev.target.closest('a[href]'); if (a) ev.preventDefault();  // 保險：App 視窗不跟著任何連結導覽
+  const l = ev.target.closest('.lnk'); if (l && l.dataset.link) { ev.preventDefault(); openLink(l); }
+});
 
 // ---------- 詞彙 ----------
 const glossaries = {};

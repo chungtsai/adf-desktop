@@ -17,7 +17,7 @@ from pathlib import Path
 
 import webview
 
-from . import auth, gitops, project as proj, prompts, responses
+from . import auth, files, gitops, project as proj, prompts, responses
 from .agents import AgentRunner, make_agent
 from .config import ROLES, Store, agents
 
@@ -195,6 +195,28 @@ class Api:
 
     def glossary(self, path: str) -> dict:
         return self._gloss(path)
+
+    # ---- 連結與文件（唯讀）----
+    def resolve_links(self, path: str, texts: list[str], base: str | None = None) -> dict:
+        info = self._info.get(path) or self._project(path)
+        return files.resolve_many(path, texts, base, info.get("module_root"))
+
+    def read_file(self, path: str, rel: str) -> dict:
+        info = self._info.get(path) or self._project(path)
+        return files.read_file(path, rel, info.get("module_root"))
+
+    def read_image(self, path: str, src: str, base: str | None = None) -> dict:
+        info = self._info.get(path) or self._project(path)
+        try:
+            return files.read_image(path, src, base, info.get("module_root"))
+        except OSError as e:
+            return {"error": str(e)}
+
+    def open_external(self, url: str) -> dict:
+        return files.open_external(url)
+
+    def open_with_system(self, path: str, rel: str) -> dict:
+        return files.open_with_system(path, rel)
 
     # ---- Git ----
     def git_status(self, path: str) -> dict:

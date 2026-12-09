@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 from .. import project as proj, prompts
 from .runner import ADF_SCRIPT, AgentRunner, BaseAgent
@@ -35,11 +36,14 @@ class MockAgent(BaseAgent):
             emit({"type": "state", "state": "error"})
             return
         t = s["totals"]
+        first = s["modules"][0] if s["modules"] else None
+        src = (f"\n\n依據：`{Path(info.get('module_root') or '.', first['path'], 'manifest.yaml').as_posix()}`"
+               "，ADF 說明見 https://github.com/chungtsai/adf-framework") if first and first.get("path") else ""
         rows = "\n".join(f"| {m['id']} | {m['percent']}% | {m['verdict_text']} | {m['next'] or '—'} |" for m in s["modules"])
         await self._stream(emit, (
             f"（模擬回覆，對話方式：{prompts.active_style(settings)['name']}）**一句話結論：** {t.get('modules')} 個 Module 整體完成 {t.get('percent')}%，"
             f"有 {t.get('verdicts', {}).get('BLOCKED', 0)} 個被阻擋（Blocked，結案預檢沒過）。\n\n"
-            f"| Module | 完成度 | 結案預檢 | 建議 Skill |\n|---|---|---|---|\n{rows}\n\n"
+            f"| Module | 完成度 | 結案預檢 | 建議 Skill |\n|---|---|---|---|\n{rows}{src}\n\n"
             "📘 **對應的 ADF 說法**\n- **結案預檢（module-check --gate）**：結案前的自動檢查，結論是 READY／HUMAN_REQUIRED／BLOCKED。\n"
             "- **HUMAN_REQUIRED**：工具不能替人判斷，需要人確認。\n\n你想先處理哪一件？"))
         answers = await runner.ask_gui(self.project, {"type": "question", "followup": False, "questions": [{

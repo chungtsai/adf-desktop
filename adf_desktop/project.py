@@ -101,6 +101,7 @@ def issues(data: dict) -> list[dict]:
     out: list[dict] = []
     for m in data.get("modules", []):
         mid = m.get("id")
+        base = m.get("path")  # Module 資料夾（相對於 Module 根目錄），finding 的 file 相對於它
         for b in m.get("blockers") or []:
             text = b if isinstance(b, str) else json.dumps(b, ensure_ascii=False)
             out.append({"key": f"{mid}:blocker:{text[:60]}", "module": mid, "kind": "blocker", "level": "BLOCKED",
@@ -121,7 +122,8 @@ def issues(data: dict) -> list[dict]:
                     where += f":{f['line']}"
                 out.append({"key": f"{mid}:{f.get('code')}:{where}:{f.get('id') or ''}", "module": mid,
                             "kind": "finding", "level": f["level"], "code": f.get("code"),
-                            "title": f.get("message", ""), "detail": [where] if where else [], "file": where})
+                            "title": f.get("message", ""), "detail": [where] if where else [], "file": where,
+                            "base": base})
     order = {"BLOCKED": 0, "ERROR": 1, "HUMAN": 2, "WARN": 3}
     out.sort(key=lambda x: order.get(x["level"], 9))
     return out

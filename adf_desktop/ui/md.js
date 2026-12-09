@@ -1,12 +1,15 @@
-// 精簡 Markdown 轉 HTML（先跳脫再轉換，不產生可點擊連結，避免 App 視窗被導走）與 ADF 詞彙標示。
+// 精簡 Markdown 轉 HTML（先跳脫再轉換）與 ADF 詞彙標示。
+// 連結只輸出 data-href、圖片只輸出 data-src（不放 href／src），由 app.js 的 linkify 解析後交給 App 處理，App 視窗不會被導走。
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 function mdInline(s) {
-  const parts = String(s).split(/(`[^`]+`)/);
-  return parts.map(p => p.startsWith('`') && p.endsWith('`') && p.length > 1
-    ? `<code>${esc(p.slice(1, -1))}</code>`
-    : esc(p).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
-        .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 <span class="mute">($2)</span>')).join('');
+  // 行內程式碼先換成佔位符，粗體／斜體／連結才能跨過程式碼（例如 **設定（`a.properties`）**）
+  const codes = [];
+  const t = String(s).replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${esc(c)}</code>`); return `\u0000${codes.length - 1}\u0000`; });
+  return esc(t).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img class="mdimg" data-src="$2" alt="$1">')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a class="lnk-c" data-href="$2">$1</a>')
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => codes[+i]);
 }
 
 function md(src) {
@@ -26,6 +29,11 @@ function md(src) {
       while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
       out.push(`<table><tr>${head.map(c => `<th>${mdInline(c)}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${mdInline(c)}</td>`).join('')}</tr>`).join('')}</table>`);
       continue;
+    }
+    if (/^\s*>/.test(l)) {
+      flush(); const buf = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ''));
+      out.push(`<blockquote>${md(buf.join('\n'))}</blockquote>`); continue;
     }
     const h = l.match(/^(#{1,4})\s+(.*)/);
     if (h) { flush(); out.push(`<h${h[1].length + 1}>${mdInline(h[2])}</h${h[1].length + 1}>`); i++; continue; }
