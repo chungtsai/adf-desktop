@@ -17,6 +17,8 @@
   <div class="profile">
     <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
     <label>我的角色<select id="role"></select></label>
+    <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交、安裝套件、送資料到網路、讀帳密等）一律會問；git push、刪除整個資料夾等一律拒絕。">AI 操作授權<select id="approval"></select></label>
+    <div class="mute small" id="approvalHint"></div>
     <div class="env" id="env"></div>
   </div>
 </aside>

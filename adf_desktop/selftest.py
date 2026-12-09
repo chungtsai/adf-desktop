@@ -246,6 +246,7 @@ def run(api, out: str) -> None:
                 result["steps"]["update"] = _update_flow(api, w)
             else:
                 result["steps"]["update"] = "skip：ADF_FRAMEWORK_REPO 必須是 file:// 的假 repo"
+        result["steps"]["approval"] = _approval(api, w)
         result["steps"]["layout"] = _layout(w)
         result["ui"] = json.loads(w.evaluate_js(
             "JSON.stringify({robot: document.getElementById('robot').getAttribute('class'),"
@@ -388,6 +389,29 @@ def _update_flow(api, w) -> dict:
         r["restored"] = lock.read_bytes() == before
         js(f"document.getElementById('role').value={json.dumps(role)}; document.getElementById('role').onchange()")
         js("document.querySelector('[data-tab=status]').click()")
+    return r
+
+
+def _approval(api, w) -> dict:
+    """AI 操作授權：選單三種模式、依角色的說明、詢問卡片顯示危險原因；結束時還原設定。"""
+    js = w.evaluate_js
+    before = {k: api._store.settings.get(k) for k in ("approval_mode", "role")}
+    r: dict = {}
+    try:
+        r["options"] = js("[...document.querySelectorAll('#approval option')].map(o => o.text).join('｜')")
+        js("document.getElementById('approval').value='auto'; document.getElementById('approval').dispatchEvent(new Event('change'))")
+        time.sleep(0.5)
+        r["saved"] = api._store.settings.get("approval_mode")
+        r["hint_auto"] = js("document.getElementById('approvalHint').textContent")
+        js("permissionCard(current, {id: 'selftest', tool: 'Bash', summary: 'git commit -m x', reason: '危險操作：改變 Git 版本紀錄或工作區'})")
+        r["card_reason"] = js("[...document.querySelectorAll('.chat.on .perm-why')].pop()?.textContent || ''")
+        js("document.querySelector('.chat.on .card:last-child')?.remove()")
+        js("document.getElementById('approval').value='role'; document.getElementById('approval').dispatchEvent(new Event('change'))")
+        time.sleep(0.5)
+        r["hint_role"] = js("document.getElementById('approvalHint').textContent")
+    finally:
+        api._store.update_settings(before)
+        js("fillApproval()")
     return r
 
 

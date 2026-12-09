@@ -12,6 +12,7 @@ async function init() {
   S = await api().init_state();
   $('env').innerText = `Node.js：${S.env.node ? '已安裝' : '未安裝（進度功能需要）'}\nGit：${S.env.git ? '已安裝' : '未安裝'}\nClaude 計費：${S.env.billing}`;
   for (const [k, v] of Object.entries(S.roles)) $('role').add(new Option(v, k));
+  fillApproval();
   $('role').value = S.settings.role; $('userName').value = S.settings.user_name || '';
   markNeedName();
   for (const a of S.agents) {
@@ -257,10 +258,29 @@ window.onAgentEvent = e => {
   }
 };
 
+// ---- AI 操作授權（role／ask／auto，規則在 agents/runner.py）----
+const APPROVAL_TEXT = {
+  ask: '只有讀取類的指令自動通過，其他每次都會先問你。',
+  auto: '一般指令與修改檔案（需開啟「允許修改檔案」）自動通過；危險操作仍會先問你，禁止的操作一律拒絕。',
+};
+const effectiveApproval = () => {
+  const m = S.settings.approval_mode || 'role';
+  return m === 'role' ? (S.approval.role_map[S.settings.role] || 'ask') : (m === 'auto' ? 'auto' : 'ask');
+};
+function fillApproval() {
+  const sel = $('approval'), roleMode = S.approval.role_map[S.settings.role] || 'ask';
+  sel.innerHTML = '';
+  for (const [k, v] of Object.entries(S.approval.modes))
+    sel.add(new Option(k === 'role' ? `${v}（${S.roles[S.settings.role] || '未設定'}：${S.approval.modes[roleMode]}）` : v, k));
+  sel.value = S.settings.approval_mode || 'role';
+  $('approvalHint').textContent = APPROVAL_TEXT[effectiveApproval()];
+}
+
 function permissionCard(path, e) {
   chatOf(path).botMsg = null;
-  const c = addEl(path, 'card', '', `<h4>AI 想要${TOOL_TEXT[e.tool] || '執行 ' + esc(e.tool)}，是否允許？</h4><code></code>`);
+  const c = addEl(path, 'card', '', `<h4>AI 想要${TOOL_TEXT[e.tool] || '執行 ' + esc(e.tool)}，是否允許？</h4><p class="perm-why" hidden></p><code></code>`);
   c.querySelector('code').textContent = e.summary;
+  if (e.reason) { const w = c.querySelector('.perm-why'); w.hidden = false; w.textContent = '⚠ ' + e.reason; }
   for (const [v, label] of [['allow', '允許這一次'], ['deny', '拒絕']]) {
     const b = document.createElement('button'); b.textContent = label; if (v === 'allow') b.className = 'primary';
     b.onclick = () => { c.classList.add('done'); c.querySelectorAll('button').forEach(x => x.disabled = true); addEl(path, 'tool', `你選擇：${label}`); api().answer(e.id, v); };
@@ -1357,7 +1377,7 @@ $('form').onsubmit = ev => { ev.preventDefault(); const v = $('input').value; if
 $('input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); $('form').requestSubmit(); } };
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
 $('role').onchange = async () => {
-  await saveSettings({role: $('role').value}); fillStyles();
+  await saveSettings({role: $('role').value}); fillStyles(); fillApproval();
   for (const k in versionCache) if (versionCache[k]) versionCache[k].can_run = S.settings.role === 'dev';  // 畫面提示；後端仍會檢查角色
   if (current) loadVersion(current);
   if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);
@@ -1374,7 +1394,12 @@ $('model').onchange = async () => {
 };
 $('allowWrite').onchange = async () => {
   await saveSettings({allow_write: $('allowWrite').checked});
-  if (current) notice(current, $('allowWrite').checked ? '已允許 AI 修改檔案：每次修改仍會先詢問你。' : '已切回唯讀：AI 只能讀取，不會修改專案檔案。');
+  const ask = effectiveApproval() === 'ask' ? '每次修改仍會先詢問你' : '依「AI 操作授權」設定，修改檔案會直接進行（危險操作仍會先問你）';
+  if (current) notice(current, $('allowWrite').checked ? `已允許 AI 修改檔案：${ask}。` : '已切回唯讀：AI 只能讀取，不會修改專案檔案。');
+};
+$('approval').onchange = async () => {
+  await saveSettings({approval_mode: $('approval').value}); fillApproval();
+  if (current) notice(current, `AI 操作授權：${$('approval').selectedOptions[0].text}。${APPROVAL_TEXT[effectiveApproval()]}（下一個操作開始生效）`);
 };
 $('btnNew').onclick = async () => {
   if (!current || chats[current]?.busy) return;

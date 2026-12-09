@@ -155,6 +155,7 @@ DEFAULT_SETTINGS = {
     "agent": "claude",
     "models": {},
     "allow_write": False,
+    "approval_mode": "role",  # AI 操作授權：role（依角色）／ask（每次詢問）／auto（非危險操作自動通過），見 agents/runner.py
     "chat_style": "",       # 個人對話策略 id；空白＝依角色預設（prompts.ROLE_STYLE）
     "chat_styles": [],      # 自訂策略
     "workspace": str(Path.home() / "ADF-projects"),

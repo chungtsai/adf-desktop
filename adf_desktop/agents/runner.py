@@ -74,14 +74,82 @@ def is_safe_command(cmd: str) -> bool:
     return True
 
 
-def check_command(cmd: str) -> tuple[str, str]:
-    """回傳 (allow|deny|ask, 原因)。"""
+# ---- 授權模式：AI 的操作要不要每次問使用者 ----
+# role＝依角色（ROLE_APPROVAL）；ask＝每次詢問（只有唯讀的常見指令自動通過）；
+# auto＝非危險操作自動通過（危險操作仍會詢問，DENY 的事項一律拒絕，修改檔案仍需開啟「允許修改檔案」）。
+APPROVAL_MODES = {"role": "依角色", "ask": "每次詢問", "auto": "非危險操作自動通過"}
+ROLE_APPROVAL = {"dev": "auto"}  # 沒列出的角色＝ask
+AUTO_OTHER_TOOLS = {"WebFetch", "Task", "Agent", "BashOutput", "KillShell", "KillBash", "ExitPlanMode"}
+
+# 危險操作：刪除或覆蓋後難以復原、改變版本控制狀態、安裝或執行外部程式、系統層級或碰到帳密。auto 模式也要詢問。
+DANGER = (
+    (re.compile(r"(^|[\s;&|(])(sudo|su|doas)\s"), "以管理員權限執行"),
+    (re.compile(r"(^|[\s;&|(])(rm|rmdir|unlink|shred|truncate|dd|mkfs\S*|diskutil|fdisk)\b"), "刪除或覆寫資料"),
+    (re.compile(r"\bgit\s+(-\S+\s+)*(reset|checkout|restore|clean|rebase|merge|commit|cherry-pick|revert|stash|switch|"
+                r"pull|am|apply|tag|branch\s+-[dDmM]|filter-branch|filter-repo|update-ref|reflog|gc|worktree|submodule|rm|mv)\b"),
+     "改變 Git 版本紀錄或工作區"),
+    (re.compile(r"(^|[\s;&|(])(chmod|chown|chgrp|chflags|xattr)\s"), "修改檔案權限"),
+    (re.compile(r"(^|[\s;&|(])(kill|killall|pkill|shutdown|reboot|halt|launchctl|crontab|systemctl|defaults\s+(write|delete))\b"),
+     "影響系統或其他程式"),
+    (re.compile(r"(^|[\s;&|(])(npm|pnpm|yarn|bun)\s+(i|install|add|remove|uninstall|rm|publish|unpublish|link|update|exec|dlx|x)\b"),
+     "安裝、移除或發佈套件"),
+    (re.compile(r"(^|[\s;&|(])(npx|bunx|pip3?|pipx|uv|brew|gem|cargo|go\s+install|apt(-get)?|yum|dnf|port)\b"),
+     "安裝或下載並執行外部程式"),
+    (re.compile(r"\b(curl|wget)\b.*(\s-(d|F|T|X)\b|--data|--upload|--form|-X\s*(POST|PUT|DELETE|PATCH))"), "把資料送到網路上"),
+    (re.compile(r"\|\s*(sh|bash|zsh|fish|python3?|node|perl|ruby)\b|(sh|bash|zsh)\s+<\("), "執行從其他地方取得的程式"),
+    (re.compile(r"(^|[\s;&|(])(eval|exec|source|osascript|open|xdg-open|ssh|scp|rsync|sftp|ftp|nc|telnet)\b"),
+     "執行其他程式或連線到其他電腦"),
+    (re.compile(r"(\.ssh/|\.aws/|\.netrc|\.npmrc|\.pypirc|id_rsa|id_ed25519|\bsecurity\s+find-|\.env\b|keychain)", re.I),
+     "可能讀取或修改帳號密碼"),
+)
+_REDIRECT = re.compile(r"(?<![<>&\d])\d*>>?(?!&)\s*([^\s;&|]+)")
+_WRITE_CMD = re.compile(r"(^|[\s;&|(])(tee|touch|mkdir|cp|mv|ln|install|patch|sed\s+(-\S*\s+)*-i|perl\s+-\S*i)\b")
+_OUTSIDE = re.compile(r"(^|[\s=>'\"])(~|/(?!dev/null\b)|\.\./)")
+
+
+def approval_mode(settings: dict | None) -> str:
+    """實際生效的模式：ask 或 auto。"""
+    s = settings or {}
+    mode = s.get("approval_mode") or "role"
+    if mode == "role":
+        return ROLE_APPROVAL.get(s.get("role"), "ask")
+    return mode if mode in ("ask", "auto") else "ask"
+
+
+def danger_reason(cmd: str) -> str | None:
+    for pat, reason in DANGER:
+        if pat.search(cmd):
+            return reason
+    return None
+
+
+def writes_files(cmd: str) -> bool:
+    """指令看起來會寫檔（重導到檔案、tee、cp、mv、sed -i 等）。2>&1、>/dev/null 不算。"""
+    if any(t != "/dev/null" for t in _REDIRECT.findall(cmd)):
+        return True
+    return bool(_WRITE_CMD.search(cmd))
+
+
+def check_command(cmd: str, settings: dict | None = None) -> tuple[str, str]:
+    """回傳 (allow|deny|ask, 原因)。ask 的原因是給使用者看的提醒（auto 模式下為什麼還要問）。"""
     for pat, reason in DENY:
         if pat.search(cmd):
             return "deny", reason
+    reason = danger_reason(cmd)  # 每種模式都先看：例如用 cat 讀 ~/.ssh 也要問
+    if reason:
+        return "ask", f"危險操作：{reason}"
     if is_safe_command(cmd):
         return "allow", ""
-    return "ask", ""
+    if approval_mode(settings) != "auto":
+        return "ask", ""
+    if writes_files(cmd):
+        if not (settings or {}).get("allow_write"):
+            return "ask", "這個指令可能會修改檔案，目前是唯讀模式"
+        if _OUTSIDE.search(cmd) and _REDIRECT.search(cmd) or (_WRITE_CMD.search(cmd) and _OUTSIDE.search(cmd)):
+            return "ask", "這個指令可能會寫到專案資料夾以外"
+        if any(p in cmd.replace("\\", "/") for p in WRITE_PATH_DENY):
+            return "ask", "這個指令可能會改到由 ADF 工具管理的路徑"
+    return "allow", ""
 
 
 class AgentRunner:
@@ -167,19 +235,26 @@ class AgentRunner:
                 return False, None, "目前是唯讀模式：請說明要改什麼，並請使用者在畫面上開啟「允許修改檔案」或交給工程師"
             if any(p in path.replace("\\", "/") for p in WRITE_PATH_DENY):
                 return False, None, "這個路徑由 ADF 工具管理，不允許直接修改"
+            if approval_mode(settings) == "auto":
+                return True, None, ""
             return await self._ask_permission(project, tool, path)
         if tool == "Bash":
             cmd = data.get("command", "")
-            verdict, reason = check_command(cmd)
+            verdict, reason = check_command(cmd, settings)
             if verdict == "deny":
                 return False, None, reason
             if verdict == "allow":
                 return True, None, ""
-            return await self._ask_permission(project, tool, cmd)
+            return await self._ask_permission(project, tool, cmd, reason)
+        if tool in AUTO_OTHER_TOOLS and approval_mode(settings) == "auto":
+            return True, None, ""
         return await self._ask_permission(project, tool, summarize(tool, data))
 
-    async def _ask_permission(self, project: str, tool: str, summary: str) -> tuple[bool, None, str]:
-        choice = await self.ask_gui(project, {"type": "permission", "tool": tool, "summary": summary})
+    async def _ask_permission(self, project: str, tool: str, summary: str, reason: str = "") -> tuple[bool, None, str]:
+        ev = {"type": "permission", "tool": tool, "summary": summary}
+        if reason:
+            ev["reason"] = reason
+        choice = await self.ask_gui(project, ev)
         return (choice == "allow"), None, "使用者在 ADF Desktop 拒絕了此操作"
 
 

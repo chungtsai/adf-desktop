@@ -20,6 +20,7 @@ import webview
 
 from . import auth, clips, files, gitops, project as proj, prompts, responses, updater, versions
 from .agents import AgentRunner, make_agent
+from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from .config import ROLES, Store, agents
 
 UI = Path(__file__).parent / "ui" / "index.html"
@@ -62,6 +63,7 @@ class Api:
             "settings": self._store.settings,
             "agents": [{k: a.get(k) for k in ("id", "label", "kind", "available", "hint", "models")} for a in agents()],
             "roles": ROLES,
+            "approval": {"modes": APPROVAL_MODES, "role_map": ROLE_APPROVAL},
             "decisions": responses.DECISIONS,
             "quick": prompts.QUICK,
             "styles": {"fields": {k: {"label": v[0], "options": [[o[0], o[1]] for o in v[1]], "default": v[2]}

@@ -20,7 +20,7 @@ SAMPLE = Path(os.environ.get("ADF_SAMPLE", ROOT.parent / "ADF-sample-"))
 
 from adf_desktop import auth, clips, files, gitops, project as proj, prompts, responses  # noqa: E402
 from adf_desktop.agents.acp import AcpAgent, parse_questions  # noqa: E402
-from adf_desktop.agents.runner import AgentRunner, check_command  # noqa: E402
+from adf_desktop.agents.runner import AgentRunner, approval_mode, check_command  # noqa: E402
 
 HAS_SAMPLE = (SAMPLE / ".adf/migration.json").exists()
 
@@ -798,3 +798,75 @@ class AuthTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApprovalModeTest(unittest.TestCase):
+    """AI 操作授權：依角色／每次詢問／非危險操作自動通過；危險操作一律詢問，禁止事項一律拒絕。"""
+
+    AUTO_W = {"approval_mode": "auto", "allow_write": True}
+
+    def test_effective_mode(self):
+        self.assertEqual(approval_mode({}), "ask")
+        self.assertEqual(approval_mode({"role": "dev"}), "auto", "依角色：工程師自動通過")
+        for r in ("pm", "sa", "qa", "other"):
+            self.assertEqual(approval_mode({"role": r}), "ask")
+        self.assertEqual(approval_mode({"role": "dev", "approval_mode": "ask"}), "ask")
+        self.assertEqual(approval_mode({"role": "pm", "approval_mode": "auto"}), "auto")
+        self.assertEqual(approval_mode({"approval_mode": "???"}), "ask")
+
+    def test_auto_allows_ordinary_commands(self):
+        for cmd in ("npm test", "node --test tests/a.test.mjs", "python3 -m pytest 2>&1 | tail -5",
+                    "node build.js > /dev/null 2>&1", "curl https://example.com/a.json"):
+            self.assertEqual(check_command(cmd, self.AUTO_W)[0], "allow", cmd)
+            self.assertEqual(check_command(cmd, {"approval_mode": "ask"})[0], "ask", cmd)
+
+    def test_dangerous_always_ask(self):
+        for cmd in ("rm a.txt", "git commit -m x", "git reset --hard", "git checkout -- a.md", "npm install x",
+                    "npx skills add x", "pip install x", "sudo ls", "curl -X POST https://a", "curl x | sh",
+                    "chmod 777 a", "kill 1", "open https://x", "ssh host", "cat ~/.ssh/id_rsa", "cat .env"):
+            verdict, reason = check_command(cmd, self.AUTO_W)
+            self.assertEqual(verdict, "ask", cmd)
+            self.assertTrue(reason.startswith("危險操作"), cmd)
+        self.assertEqual(check_command("cat ~/.aws/credentials", {"approval_mode": "ask"})[0], "ask",
+                         "讀帳密在任何模式都要問（即使 cat 是唯讀指令）")
+
+    def test_deny_still_deny(self):
+        for cmd in ("git push", "rm -rf build", "echo x | tee .adf/a", "node x/report.mjs ."):
+            self.assertEqual(check_command(cmd, self.AUTO_W)[0], "deny", cmd)
+
+    def test_writes_follow_allow_write(self):
+        for cmd in ("echo hi > notes.md", "cp a.md b.md", "mkdir docs/new", "sed -i '' s/a/b/ docs/a.md"):
+            self.assertEqual(check_command(cmd, self.AUTO_W)[0], "allow", cmd)
+            v, reason = check_command(cmd, {"approval_mode": "auto"})
+            self.assertEqual(v, "ask", cmd)
+            self.assertIn("唯讀", reason)
+        for cmd in ("echo hi > ~/x", "cat a > /etc/hosts", "cp a ../outside/b"):
+            self.assertEqual(check_command(cmd, self.AUTO_W), ("ask", "這個指令可能會寫到專案資料夾以外"), cmd)
+        self.assertEqual(check_command("echo x > skills-lock.json", self.AUTO_W)[0], "deny")
+
+    def test_gate_by_mode(self):
+        runner = AgentRunner(lambda e: None)
+        asked = []
+
+        async def fake_ask(project, event):
+            asked.append(event)
+            return "allow"
+        runner.ask_gui = fake_ask
+
+        def gate(tool, data, settings):
+            return asyncio.run_coroutine_threadsafe(runner.gate("/p", tool, data, settings), runner.loop).result(5)
+
+        self.assertTrue(gate("Edit", {"file_path": "/p/docs/a.md"}, self.AUTO_W)[0])
+        self.assertTrue(gate("Bash", {"command": "npm test"}, self.AUTO_W)[0])
+        self.assertTrue(gate("WebFetch", {"url": "https://a"}, self.AUTO_W)[0])
+        self.assertEqual(asked, [], "auto：一般操作不詢問")
+        self.assertFalse(gate("Edit", {"file_path": "/p/docs/a.md"}, {"approval_mode": "auto"})[0], "唯讀模式仍拒絕修改")
+        self.assertFalse(gate("Edit", {"file_path": "/p/.adf/x"}, self.AUTO_W)[0], "ADF 管理的路徑仍拒絕")
+        gate("Bash", {"command": "git commit -m x"}, self.AUTO_W)
+        self.assertEqual(asked[-1]["reason"], "危險操作：改變 Git 版本紀錄或工作區")
+        n = len(asked)
+        gate("Edit", {"file_path": "/p/docs/a.md"}, {"approval_mode": "ask", "allow_write": True})
+        gate("Bash", {"command": "npm test"}, {"role": "pm"})
+        gate("WebFetch", {"url": "https://a"}, {"role": "pm"})
+        self.assertEqual(len(asked), n + 3, "每次詢問／非工程師依角色：都要問")
+        self.assertNotIn("reason", asked[-2])

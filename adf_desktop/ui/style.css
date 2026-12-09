@@ -354,3 +354,8 @@ blockquote p { margin:.2em 0; }
 .ver .vpair { min-width:0; overflow-wrap:anywhere; }
 .ver .vnote { font-size:12px; margin-top:3px; color:#9a5b00; }
 .up-proj { font-size:12px; }
+
+/* AI 操作授權 */
+#approval { width: 100%; }
+#approvalHint { color: #b8c2d3; font-size: 12px; line-height: 1.4; margin: 2px 0 6px; }
+.perm-why { color: #9a3412; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; padding: 4px 8px; margin: 4px 0; font-size: 13px; }

@@ -13,7 +13,7 @@ import os
 from typing import Any, Callable
 
 from .. import prompts
-from .runner import AgentRunner, AuthRequired, BaseAgent, WRITE_PATH_DENY, check_command
+from .runner import AgentRunner, AuthRequired, BaseAgent, WRITE_PATH_DENY, approval_mode, check_command
 
 EDIT_KINDS = {"edit", "delete", "move"}
 AUTH_HINTS = ("authentication required", "auth_required", "unauthenticated", "unauthorized", "not logged in",
@@ -183,20 +183,28 @@ class AcpAgent(BaseAgent):
             if any(p in (locations or title).replace("\\", "/") for p in WRITE_PATH_DENY):
                 self._emit({"type": "notice", "text": f"已拒絕：這個路徑由 ADF 工具管理（{locations or title}）"})
                 return False
-            choice = await self.runner.ask_gui(self.project, {"type": "permission", "tool": kind,
-                                                              "summary": locations or title})
+            auto = approval_mode(self.settings) == "auto"
+            if auto and kind != "delete":
+                return True
+            ev = {"type": "permission", "tool": kind, "summary": locations or title}
+            if auto:
+                ev["reason"] = "危險操作：刪除檔案"
+            choice = await self.runner.ask_gui(self.project, ev)
             return choice == "allow"
         if kind == "execute":
             cmd = raw.get("command") or title
             if isinstance(cmd, list):
                 cmd = " ".join(map(str, cmd))
-            verdict, reason = check_command(str(cmd))
+            verdict, reason = check_command(str(cmd), self.settings)
             if verdict == "deny":
                 self._emit({"type": "notice", "text": f"已拒絕：{reason}（{cmd}）"})
                 return False
             if verdict == "allow":
                 return True
-            choice = await self.runner.ask_gui(self.project, {"type": "permission", "tool": "執行指令", "summary": str(cmd)})
+            ev = {"type": "permission", "tool": "執行指令", "summary": str(cmd)}
+            if reason:
+                ev["reason"] = reason
+            choice = await self.runner.ask_gui(self.project, ev)
             return choice == "allow"
         choice = await self.runner.ask_gui(self.project, {"type": "permission", "tool": kind,
                                                           "summary": title + (f"：{locations}" if locations else "")})
