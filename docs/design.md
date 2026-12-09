@@ -500,10 +500,10 @@ PoC 期間的發現：
 
 - 帳號用 `%aN`／`%aE`（會套用 `.mailmap`），時間用作者時間並轉成本機時區。
 - 效能：在背景執行緒平行查（每個 Module 一次 `git log -1`），以「HEAD hash＋status 摘要」為快取鍵；進度先顯示，git 資訊回來再補上，不拖慢進度面板。
-- 淺層 clone（`.git/shallow` 存在）時提示「淺層 clone，時間可能不完整」；不是 git repo 時不顯示這一列。
+- 淺層 clone（`git rev-parse --is-shallow-repository`）時提示；最後提交若是淺層 clone 的起點（邊界提交，看起來「新增了所有檔案」），不顯示作者，改顯示「無法確定」。不在 git 工作區時不顯示這一列；專案可以是 repo 的子資料夾或 worktree。
 - 卡片可依「最後異動」排序，方便看最近誰動了哪個 Module。
 
-**新增 API**：`module_activity(path)` → `{project: {...}, modules: {<id>: {hash, author, email, time, subject, local_changes}}, shallow}`；程式放 `gitops.py`。
+**新增 API**：`module_activity(path)` → `{git, project: <commit>, modules: {<id>: {last: <commit>, local_changes}}, shallow}`，`<commit>` ＝ `{hash, short, author, email, time, subject, boundary}`（`boundary`＝淺層 clone 的起點）；程式放 `gitops.py`。
 
 ### 12.5 Module 卡片：查詢目前節點與完成節點
 
@@ -534,7 +534,7 @@ PoC 期間的發現：
 - 歷史只在展開卡片時才查（manifest 提交通常不多），結果與 12.4 共用同一個快取鍵。
 - 目前節點列出 `next.skill` 與 `next.reason`，並有「問 AI 這個節點要做什麼」按鈕（帶入 Module 與節點名稱）。
 
-**新增 API**：`module_timeline(path, module_id)` → `[{key, label, state, raw, done_at, author, hash, subject, local_only}]`；解析腳本放 `adf_desktop/scripts/timeline.mjs`，由 Python 以 `node` 執行並傳入專案的 `module-check.mjs` 路徑。
+**新增 API**：`module_timeline(path, module_id)` → `{git, stages: [{key, label, state, raw, skill, since: <commit>|null, local_only}], commits, shallow}`（`<commit>` 同 12.4）；解析腳本放 `adf_desktop/scripts/timeline.mjs`，由 Python 以 `node` 執行並傳入專案的 `module-check.mjs` 路徑。
 
 ### 12.6 對話中的連結可開啟，md 檔可切換預覽與編輯
 
@@ -552,7 +552,7 @@ PoC 期間的發現：
 
 - 路徑解析：先以專案根目錄、再以 Module 根目錄（`info.module_root`）解析；支援 `檔案:行號`、`檔案#L42` 與 md 內的 `#標題` 錨點。拒絕 `..` 跳出專案與 symlink 逃逸（與 `project.mjs` 的原則一致）。
 - 偵測只做在畫面上已渲染的文字，存在與否由 Python 一次批次確認（`resolve_links`），不在每次串流更新時查檔。
-- `md.js` 改為輸出 `<a data-href>`（不放 `href`），所有點擊由 App 攔截處理；`javascript:`、`file:` 等其他 scheme 一律不處理。pywebview 視窗本身也攔截導覽，確保 App 頁面不會被換掉。
+- `md.js` 改為輸出 `<a data-href>`（不放 `href`），所有點擊由 App 攔截處理；`javascript:`、`file:` 等其他 scheme 一律不處理。頁面以全域點擊攔截（`a[href]` 一律 `preventDefault`）確保 App 頁面不會被換掉；pywebview 視窗層級沒有另外攔截導覽。
 - 同一套連結處理也套用到「待確認」的 finding 位置（`file:line`）、文件檢視器內的連結，以及補充詞（12.3）。
 
 **文件檢視器**：
@@ -612,9 +612,27 @@ PoC 期間的發現：
 - `report.mjs` 的 Stage `state` 實際只有 `done`／`review`／`failed`／`na`／`pending`；卡片色塊補上 `failed`、`na` 與目前節點外框。
 - 未開始（`pending`）的節點不顯示時間，只有完成、送審、失敗、不適用顯示「進入此狀態」的提交。
 - 「目前節點」篩選多一個「全部完成」選項（`progress.current` 為空）。
-- 連結：文件檢視器這一步提供「預覽／原始內容」兩種唯讀模式；帶行號開啟時直接顯示原始內容並標示該行。App 頁面中沒有任何 `href`／`src` 指向外部，另以全域點擊攔截確保視窗不會被導走。`md.js` 同時補上引用區塊（`>`），並讓粗體可以跨過行內程式碼。
+- 連結：文件檢視器這一步提供「預覽／原始內容」兩種唯讀模式；帶行號開啟時直接顯示原始內容並標示該行。App 頁面中沒有可點擊的 `href`，另以全域點擊攔截確保視窗不會被導走。（檢查發現：md 圖片目前仍會讀取遠端 https 網址，且 `index.html` 沒有 CSP，留待第 5 步修正。）`md.js` 同時補上引用區塊（`>`），並讓粗體可以跨過行內程式碼。
 - 待確認事項的檔案位置以該 Module 資料夾為基準解析；sample 專案的 finding 指向的檔案（缺少的測試報告等）本來就不存在，所以不會變成連結。
 - 對話策略：工具列下拉的預設項目是「依角色（範本名稱）」，改角色時跟著變；以內建範本為基礎修改時一律另存成「我的」策略。補送的說明也包含目前角色，所以對話中改角色同樣會在下一則生效。
+
+### 12.8.1 檢查與驗收後的修正（`3dbb9ec`）
+
+程式碼檢查與功能驗收（兩個唯讀 session）發現的問題，除了屬於文件檢視器的部分（交給第 5 步），已修正：
+
+| 問題 | 修正 |
+|---|---|
+| 同時從兩處儲存 `settings.json`，設定會靜默存不進去 | 暫存檔名不重複、寫入加鎖（`config.save_json`、`Store.update_settings`） |
+| `module_root` 不是「.」時，待確認事項的檔案連結全部失效 | `issues()` 的 `base` 改成相對於專案（`<module_root>/<Module path>`） |
+| 「最後異動」排序以字串比較帶時區的時間 | 改用 `Date.parse` 比時間點 |
+| 淺層 clone 時卡片顯示起點提交的作者 | 邊界提交標示 `boundary`，畫面改顯示「無法確定」 |
+| 專案在 repo 子資料夾或 worktree 時 git 功能全關 | 以 `git rev-parse` 判斷（`gitops.repo_info`），`git status` 的路徑扣掉 prefix，`cat-file` 用 `<hash>:./<path>` |
+| 工作區更名（第二欄 `R`）時未提交數少算 | 兩欄都檢查 `R`／`C` |
+| 建議下一步直接顯示 Skill ID 與英文狀態值；節點清單沒寫由誰處理 | `project.friendly`：下一步用節點名稱或「結案」，狀態值與 Stage 換成中文，加上「由誰處理」（依結案預檢結論與目前節點狀態）；Skill ID 改放在第二行當參考 |
+| 補充指示可以偽造控制標籤或 `##` 段落 | `prompts.clean_extra`：角括號換全形、換行改「；」、去掉行首 `#`／`-`；中途補送的說明改寫為「對話開頭的限制仍然有效且優先」 |
+| 自訂對話方式可以重名 | 與其他自訂或範本同名時拒絕 |
+| Windows 上子程序會閃主控台視窗 | `subprocess` 加 `CREATE_NO_WINDOW`（git、node、登入狀態檢查） |
+| 節點完成數與百分比不一致 | 完成數改用 `report.mjs` 的 `done`／`total`（不適用的節點不算） |
 
 ### 12.9 待決事項
 
