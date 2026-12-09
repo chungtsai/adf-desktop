@@ -27,8 +27,10 @@ class AuthRequired(RuntimeError):
     """AI 尚未登入或登入已過期。GUI 收到 result.auth 時顯示登入引導。"""
 
 ADF_SCRIPT = "adf-project-install/scripts/"
+GIT = r"\bgit\s+(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+\S+\s+|--?\S+\s+)*"  # git 與全域選項（含 -C <路徑>）
 DENY = (
-    (re.compile(r"\bgit\s+push\b"), "不允許 git push，發佈請由使用者自己決定"),
+    (re.compile(GIT + r"push\b.*(\s-f\b|\s--force|\s--mirror|\s--delete|\s-d\b|\s\+\S|\s:\S)"),
+     "不允許強制推送或刪除遠端分支，請工程師處理"),
     (re.compile(r"\brm\s+-\w*[rf]"), "不允許刪除檔案"),
     (re.compile(r"\b(rm|mv|cp|tee|truncate|sed\s+-i)\b.*\.adf/"), "不允許直接改動 .adf/（由 ADF 工具管理）"),
     (re.compile(r"skills-lock\.json"), "不允許修改 skills-lock.json"),
@@ -83,9 +85,10 @@ AUTO_OTHER_TOOLS = {"WebFetch", "Task", "Agent", "BashOutput", "KillShell", "Kil
 
 # 危險操作：刪除或覆蓋後難以復原、改變版本控制狀態、安裝或執行外部程式、系統層級或碰到帳密。auto 模式也要詢問。
 DANGER = (
+    (re.compile(GIT + r"push\b"), "推送到遠端（團隊其他人會看到）"),
     (re.compile(r"(^|[\s;&|(])(sudo|su|doas)\s"), "以管理員權限執行"),
     (re.compile(r"(^|[\s;&|(])(rm|rmdir|unlink|shred|truncate|dd|mkfs\S*|diskutil|fdisk)\b"), "刪除或覆寫資料"),
-    (re.compile(r"\bgit\s+(-\S+\s+)*(reset|checkout|restore|clean|rebase|merge|commit|cherry-pick|revert|stash|switch|"
+    (re.compile(GIT + r"(reset|checkout|restore|clean|rebase|merge|commit|cherry-pick|revert|stash|switch|"
                 r"pull|am|apply|tag|branch\s+-[dDmM]|filter-branch|filter-repo|update-ref|reflog|gc|worktree|submodule|rm|mv)\b"),
      "改變 Git 版本紀錄或工作區"),
     (re.compile(r"(^|[\s;&|(])(chmod|chown|chgrp|chflags|xattr)\s"), "修改檔案權限"),

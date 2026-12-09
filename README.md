@@ -16,6 +16,8 @@
 | 補充詞 | 從 AI 回覆擷取片段：選取文字後按「＋ 存成補充詞」、滑過訊息「整則存下」、「📘 對應的 ADF 說法」與推薦選項旁的「存」；自動帶入來源 AI、時間、前一則提問與偵測到的 Module，可加標題與釘選。「補充詞」分頁依 Module 分組、搜尋、釘選置頂，可插入對話（引用格式）或「用這段繼續問」；回應待確認事項時一鍵插入並註明「摘自 AI 回覆」；新對話可帶入已釘選的補充詞當背景。只存在自己電腦，沒釘選的保留最近 200 筆 | 否 |
 | Git | 遠端、分支、與遠端差多少、本機修改、最近提交；檢查更新、拉取（只做快轉）。不提供 push | 否 |
 | 詞彙 | 讀專案安裝的 `adf-tech` 網站副本中的術語表（與官方操作台同一份資料）；對話中的 ADF 術語自動加虛線，滑過看解釋 | 否 |
+| 本次異動 | Git 分頁列出尚未提交的檔案（新增、修改、刪除），點檔名看內容、點「差異」看與最後一次提交的比較，可請 AI 白話說明差異。AI 回覆中只寫檔名（例如 `design.md`）或 `file://` 路徑時，也會在專案中找到檔案；刪除的檔案可以看刪掉的內容 | 只有「請 AI 說明」會用 |
+| 提交與推送提醒 | 有未提交的檔案或未推送的提交時，在輸入框上方提醒，按「請 AI 協助提交／推送」由 AI 先說明內容、等你確認後再執行（不可強制推送） | 是 |
 | 對話方式 | 個人偏好：詳細程度、表格或條列、先講結論、用詞白話程度、一次問一題或一次列全部、是否附 ADF 說法、結尾是否建議下一步，加上自由補充。內建「精簡結論」「表格整理」「逐步引導」「工程細節」四個範本（依角色預設），可另存自己的版本；工具列隨時切換，下一則訊息生效。只存在自己電腦，ADF 的限制一律優先 | 否 |
 | 對話 | 依使用者角色（PM／SA／測試／工程師）調整說法；把日常說法對應成 ADF 說法（Work Type、Intent、Module、Skill）；說明下一步由誰做 | 是 |
 
@@ -31,7 +33,9 @@ AI 預設**唯讀**：只能讀檔與執行 ADF 唯讀工具；寫檔要先開�
 
 **危險操作在任何模式都會先問**，詢問卡片會標出原因：刪除檔案、改變 Git 紀錄（commit、reset、checkout、merge 等）、安裝或執行外部套件（`npm install`、`npx`、`pip` 等）、送資料到網路、`sudo`、修改權限、結束程式、連線到其他電腦、讀取帳號密碼（`~/.ssh`、`.env` 等）。規則在 `adf_desktop/agents/runner.py` 的 `DANGER`。
 
-以下事項在任何模式都一律拒絕：`git push`、`rm -r`／`rm -f`、改 `.adf/` 與 `skills-lock.json`、開啟報表網頁（AI 只能用 `--json`）；AI 也不能把任何 Review／Stage 改成 `APPROVED`。
+提交（`git commit`）與推送（`git push`）屬於危險操作，只在你要求時由 AI 進行，每次都會在畫面上詢問。
+
+以下事項在任何模式都一律拒絕：強制推送（`--force`）與刪除遠端分支、`rm -r`／`rm -f`、改 `.adf/` 與 `skills-lock.json`、開啟報表網頁（AI 只能用 `--json`）；AI 也不能把任何 Review／Stage 改成 `APPROVED`。
 
 ## 可切換的 AI
 
@@ -100,7 +104,7 @@ packaging/build_mac.sh --install  # 另外安裝到 ~/Applications（已存在�
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-需要 `../ADF-sample-`（或以 `ADF_SAMPLE` 指定已安裝 ADF 的專案）；clone、回應紀錄等寫入動作都在暫存的 clone 副本上做，不會改動 sample。ACP 流程以 `tests/fake_acp_agent.py` 離線驗證（權限拒絕 `git push`、自動允許唯讀指令、唯讀時拒絕編輯並切 plan 模式、提問轉按鈕）。
+需要 `../ADF-sample-`（或以 `ADF_SAMPLE` 指定已安裝 ADF 的專案）；clone、回應紀錄等寫入動作都在暫存的 clone 副本上做，不會改動 sample。ACP 流程以 `tests/fake_acp_agent.py` 離線驗證（權限拒絕強制推送、自動允許唯讀指令、唯讀時拒絕編輯並切 plan 模式、提問轉按鈕）。
 
 畫面自動化測試（模擬 AI 跑完一輪，結果寫入 JSON）：
 
@@ -109,6 +113,8 @@ ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄
 ```
 
 加上 `ADF_DESKTOP_SELFTEST_EDIT=1` 會另外測試 md 編輯（點回覆中的路徑 → 預覽 → 同頁錨點 → 編輯 → 儲存 → 衝突提示、已核准文件的確認）與 1360／1040 寬的版面。這一步會在專案中建立再刪除 `docs/adf-desktop-selftest.md`，**只對暫存 clone 使用**。結果中的 `dialogs` 是自測時攔下的 `alert`／`confirm`，`console_errors` 是畫面的 JS 錯誤。
+
+加上 `ADF_DESKTOP_SELFTEST_CHANGES=1` 會測試本次異動（提醒列、Git 分頁變更清單、差異、請 AI 說明、只寫檔名的連結、刪除的檔案）：會暫時修改、刪除、新增專案中的檔案再還原，**只對暫存 clone 使用**。
 
 加上 `ADF_DESKTOP_SELFTEST_UPDATE=1` 會測試 ADF 版本列與一鍵更新，**只在 `ADF_FRAMEWORK_REPO` 指向假的 repo 時執行**（不連網、不跑官方腳本）。假 repo 的更新腳本只改專案的 `skills-lock.json`，自測結束時還原。專案必須通過 `project.mjs VERIFY` 且 `skills-lock.json` 沒有未提交修改（sample 的 clone 需要先處理，見 `docs/design.md` 12.8.3）：
 

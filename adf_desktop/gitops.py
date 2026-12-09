@@ -221,3 +221,85 @@ def file_history(path: str, rel: str, limit: int = 200,
         texts.append(data[nl + 1:nl + 1 + size].decode("utf-8", "replace"))
         pos = nl + 1 + size + 1
     return commits, texts
+
+
+# ---- 本次異動：變更清單與單一檔案的差異 ----
+CHANGE_LABEL = {"?": "新增（未追蹤）", "A": "新增", "M": "修改", "D": "刪除", "R": "更名", "C": "複製",
+                "U": "衝突", "T": "類型變更"}
+MAX_DIFF = 400_000
+
+
+def changed_files(path: str) -> list[dict] | None:
+    """工作區與暫存區的變更（相對於專案資料夾）：[{rel, code, label, orig, staged}]；不是 git 專案回傳 None。"""
+    repo = repo_info(path)
+    if repo is None:
+        return None
+    p = _git(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], cwd=path)
+    if p.returncode != 0:
+        return []
+    out, items, i, pre = [], p.stdout.split("\0"), 0, repo["prefix"]
+    while i < len(items):
+        it = items[i]
+        i += 1
+        if len(it) < 4:
+            continue
+        xy, f = it[:2], it[3:]
+        orig = None
+        if "R" in xy or "C" in xy:
+            orig = items[i] if i < len(items) else None
+            i += 1
+        code = "U" if "U" in xy or xy in ("AA", "DD") else ("?" if xy == "??" else next(c for c in (xy[0] + xy[1]) if c != " "))
+        rel = f[len(pre):] if f.startswith(pre) else f
+        out.append({"rel": rel, "code": code, "label": CHANGE_LABEL.get(code, code), "staged": xy[0] not in " ?",
+                    "orig": (orig[len(pre):] if orig and orig.startswith(pre) else orig)})
+    return out
+
+
+def _has_head(path: str) -> bool:
+    return _git(["rev-parse", "--verify", "-q", "HEAD"], cwd=path).returncode == 0
+
+
+def diff_file(path: str, rel: str) -> dict:
+    """某個檔案目前內容與最後一次提交（HEAD）的差異；未追蹤的檔案視為全部新增。
+
+    rel 必須是專案內的相對路徑（呼叫端先以 files._checked 或變更清單確認）。
+    """
+    if repo_info(path) is None:
+        return {"error": "這個資料夾不是 Git repository"}
+    st = _git(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", rel], cwd=path)
+    xy = st.stdout[:2] if st.stdout else ""
+    if not xy:
+        return {"rel": rel, "changed": False, "diff": "", "label": "沒有變更"}
+    if xy == "??":
+        p = subprocess.run(["git", "diff", "--no-index", "--no-color", "--", os.devnull, rel], cwd=path,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                           env={**os.environ, **_ENV}, **NO_WINDOW)
+    else:
+        base = ["diff", "--no-color", "-M"] + (["HEAD"] if _has_head(path) else ["--cached"])
+        p = _git(base + ["--", rel], cwd=path, timeout=60)
+    diff = p.stdout
+    code = "?" if xy == "??" else next((c for c in xy if c != " "), "M")
+    out = {"rel": rel, "changed": True, "code": code, "label": CHANGE_LABEL.get(code, code),
+           "binary": "Binary files" in diff[:2000] and "@@" not in diff, "truncated": len(diff) > MAX_DIFF}
+    out["diff"] = diff[:MAX_DIFF]
+    adds = sum(1 for ln in out["diff"].splitlines() if ln.startswith("+") and not ln.startswith("+++"))
+    dels = sum(1 for ln in out["diff"].splitlines() if ln.startswith("-") and not ln.startswith("---"))
+    out.update(added=adds, removed=dels)
+    return out
+
+
+def project_files(path: str, limit: int = 50_000) -> list[str]:
+    """專案內的檔案清單（相對於專案資料夾）：git 專案＝已追蹤＋未追蹤且未被忽略；否則走訪資料夾（略過常見的大型資料夾）。"""
+    if repo_info(path) is not None:
+        p = _git(["-c", "core.quotepath=off", "ls-files", "-co", "--exclude-standard", "-z"], cwd=path, timeout=60)
+        if p.returncode == 0:
+            return [f for f in p.stdout.split("\0") if f][:limit]
+    skip = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target", ".idea", ".gradle"}
+    out: list[str] = []
+    for root, dirs, names in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in skip]
+        for n in names:
+            out.append(os.path.relpath(os.path.join(root, n), path).replace(os.sep, "/"))
+            if len(out) >= limit:
+                return out
+    return out

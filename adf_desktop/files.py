@@ -143,7 +143,8 @@ def _project_roots(project: str) -> tuple[Path, list[str]]:
     return real, list(dict.fromkeys([os.path.normpath(os.path.abspath(project)), str(real)]))
 
 
-def resolve(project: str, text: str, base: str | None = None, module_root: str | None = None) -> dict:
+def resolve(project: str, text: str, base: str | None = None, module_root: str | None = None,
+            index: dict | None = None) -> dict:
     """解析一個連結。依序找：base（文件所在資料夾或 Module 資料夾）、專案根目錄、Module 根目錄。"""
     raw = str(text or "").strip()
     out = {"text": raw, "kind": "missing"}
@@ -154,7 +155,12 @@ def resolve(project: str, text: str, base: str | None = None, module_root: str |
         scheme = sm.group(1).lower()
         if scheme in URL_SCHEMES and (scheme == "mailto" or urlparse(raw).netloc):
             return {**out, "kind": "url", "url": raw}
-        return {**out, "kind": "invalid"}
+        if scheme != "file":
+            return {**out, "kind": "invalid"}
+        u = urlparse(raw)  # AI 常寫 file:///絕對路徑：當成一般路徑，仍限制在專案內
+        if u.netloc not in ("", "localhost"):
+            return {**out, "kind": "outside"}
+        raw = unquote(u.path) + (f"#{u.fragment}" if u.fragment else "")
     t = parse_target(raw)
     if not t["path"]:
         return {**out, "kind": "anchor", "anchor": t["anchor"]} if t["anchor"] else out
@@ -186,11 +192,53 @@ def resolve(project: str, text: str, base: str | None = None, module_root: str |
         if viewer == "blocked":
             r["reason"] = system_open_reason(real) or REASON_TYPE
         return r
-    return {**out, "kind": "outside" if outside else "missing"}
+    if outside or p.is_absolute():
+        return {**out, "kind": "outside" if outside else "missing"}
+    # 找不到時：AI 常只寫檔名或部分路徑（例如 design.md、src/UserService.java），在專案檔案清單中比對結尾
+    hit = _guess(project, t["path"], index)
+    if hit:
+        r = resolve(project, hit["rel"], None, None)
+        if r.get("kind") == "file":
+            r.update(text=raw, line=t["line"], anchor=t["anchor"], guessed=True, alts=hit["alts"])
+            return r
+    gone = _deleted(t["path"], index)
+    if gone:  # 本次異動中刪除的檔案：可以看差異（刪掉了什麼）
+        return {**out, "kind": "deleted", "rel": gone}
+    return out
+
+
+def _deleted(target: str, index: dict | None) -> str | None:
+    if not index or "deleted" not in index:
+        return None
+    want = re.sub(r"^(\.\.?/)+", "", target.replace("\\", "/")).lower()
+    return next((f for f in index["deleted"] if f.lower() == want or f.lower().endswith("/" + want)), None)
+
+
+_GUESS_MIN = 3
+
+
+def _guess(project: str, target: str, index: dict | None) -> dict | None:
+    """在專案檔案中找路徑結尾相符的檔案。有多個時優先未提交的變更，再來路徑最短的；其他列在 alts（最多 10 個）。"""
+    want = re.sub(r"^(\.\.?/)+", "", target.replace("\\", "/"))
+    if len(want) < _GUESS_MIN or want.endswith("/") or index is None:
+        return None
+    if "files" not in index:
+        from . import gitops
+        index["files"] = gitops.project_files(project)
+        changes = gitops.changed_files(project) or []
+        index["changed"] = {c["rel"] for c in changes}
+        index["deleted"] = [c["rel"] for c in changes if c["code"] == "D"]
+    low = want.lower()
+    cands = [f for f in index["files"] if f.lower() == low or f.lower().endswith("/" + low)]
+    if not cands:
+        return None
+    cands.sort(key=lambda f: (f not in index["changed"], f.count("/"), len(f), f))
+    return {"rel": cands[0], "alts": cands[1:11], "count": len(cands)}
 
 
 def resolve_many(project: str, texts: list[str], base: str | None = None, module_root: str | None = None) -> dict:
-    return {t: resolve(project, t, base, module_root) for t in list(dict.fromkeys(texts or []))[:500]}
+    index: dict = {}  # 檔案清單只在需要猜測時讀一次
+    return {t: resolve(project, t, base, module_root, index) for t in list(dict.fromkeys(texts or []))[:500]}
 
 
 def _checked(project: str, rel: str) -> Path:

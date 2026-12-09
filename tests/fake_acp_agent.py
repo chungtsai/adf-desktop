@@ -56,7 +56,7 @@ while True:
         update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "你好，"}})
         update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "這是測試。"}})
         results = {
-            "push": ask_permission(sid, {"kind": "execute", "title": "git push", "rawInput": {"command": "git push origin main"}}),
+            "push": ask_permission(sid, {"kind": "execute", "title": "git push --force", "rawInput": {"command": "git push --force origin main"}}),
             "ls": ask_permission(sid, {"kind": "execute", "title": "ls", "rawInput": {"command": "ls modules | head"}}),
             "edit": ask_permission(sid, {"kind": "edit", "title": "Edit notes.md", "locations": [{"path": "modules/a/notes.md"}]}),
         }

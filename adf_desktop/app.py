@@ -309,6 +309,9 @@ class Api:
         data = files.read_file(path, rel, info.get("module_root"))
         mods = (self._reports.get(path) or {}).get("modules") or []
         data["review_status"] = next((m.get("review") for m in mods if m.get("id") == data.get("module")), None)
+        if not data.get("error") and info.get("git"):
+            ch = next((c for c in gitops.changed_files(path) or [] if c["rel"] == data.get("rel")), None)
+            data["git_change"] = ch["label"] if ch else None
         return data
 
     def diff_file(self, path: str, rel: str, text: str) -> dict:
@@ -349,6 +352,25 @@ class Api:
     # ---- Git ----
     def git_status(self, path: str) -> dict:
         return gitops.status(path)
+
+    def git_changes(self, path: str) -> dict:
+        """本次異動：未提交的檔案（含未追蹤與刪除）以及還沒推送的提交數。"""
+        st = gitops.status(path)
+        if not st.get("git") or st.get("error"):
+            return st
+        st["files"] = gitops.changed_files(path) or []
+        return st
+
+    def git_diff(self, path: str, rel: str) -> dict:
+        """單一檔案與最後一次提交的差異。只接受專案內的檔案或變更清單中的檔案（刪除的檔案已不在磁碟上）。"""
+        rel = str(rel or "")
+        known = {c["rel"] for c in gitops.changed_files(path) or []}
+        if rel not in known:
+            try:
+                files._checked(path, rel)
+            except FileNotFoundError as e:
+                return {"error": str(e)}
+        return gitops.diff_file(path, rel)
 
     def git_fetch(self, path: str) -> dict:
         return gitops.fetch(path)

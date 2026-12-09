@@ -28,7 +28,9 @@ HAS_SAMPLE = (SAMPLE / ".adf/migration.json").exists()
 class CommandGateTest(unittest.TestCase):
     def test_check_command(self):
         cases = {
-            "git push origin main": "deny",
+            "git push origin main": "ask",  # 推送要經使用者確認（危險操作）
+            "git push --force origin main": "deny",
+            "git push origin :main": "deny",
             "rm -rf modules": "deny",
             "node .claude/skills/adf-project-install/scripts/report.mjs .": "deny",  # 報表網頁只能由使用者開
             "node .claude/skills/adf-project-install/scripts/report.mjs . --json --no-git": "allow",
@@ -417,8 +419,10 @@ class LinksAndFilesTest(unittest.TestCase):
     def test_resolve(self):
         self.assertEqual(self.r("https://example.com/a")["kind"], "url")
         self.assertEqual(self.r("mailto:a@example.com")["kind"], "url")
-        for bad in ("javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "https:no-host"):
+        for bad in ("javascript:alert(1)", "data:text/html,x", "https:no-host", "vscode://file/x"):
             self.assertEqual(self.r(bad)["kind"], "invalid", bad)
+        self.assertEqual(self.r("file:///etc/passwd")["kind"], "outside", "file:// 當成路徑解析，仍限制在專案內")
+        self.assertEqual(self.r("file://evil-host/share/a.md")["kind"], "outside")
         x = self.r("adf/modules/order/design/design.md:2")
         self.assertEqual((x["kind"], x["rel"], x["line"], x["viewer"]), ("file", "adf/modules/order/design/design.md", 2, "md"))
         self.assertEqual(self.r("modules/order/manifest.yaml#L1-L2")["line"], 1, "Module 根目錄 adf/ 也會找")
@@ -821,7 +825,7 @@ class ApprovalModeTest(unittest.TestCase):
             self.assertEqual(check_command(cmd, {"approval_mode": "ask"})[0], "ask", cmd)
 
     def test_dangerous_always_ask(self):
-        for cmd in ("rm a.txt", "git commit -m x", "git reset --hard", "git checkout -- a.md", "npm install x",
+        for cmd in ("git push origin main", "git push -u origin feat", "rm a.txt", "git commit -m x", "git reset --hard", "git checkout -- a.md", "npm install x",
                     "npx skills add x", "pip install x", "sudo ls", "curl -X POST https://a", "curl x | sh",
                     "chmod 777 a", "kill 1", "open https://x", "ssh host", "cat ~/.ssh/id_rsa", "cat .env"):
             verdict, reason = check_command(cmd, self.AUTO_W)
@@ -831,7 +835,7 @@ class ApprovalModeTest(unittest.TestCase):
                          "讀帳密在任何模式都要問（即使 cat 是唯讀指令）")
 
     def test_deny_still_deny(self):
-        for cmd in ("git push", "rm -rf build", "echo x | tee .adf/a", "node x/report.mjs ."):
+        for cmd in ("git push -f", "git push --force-with-lease", "rm -rf build", "echo x | tee .adf/a", "node x/report.mjs ."):
             self.assertEqual(check_command(cmd, self.AUTO_W)[0], "deny", cmd)
 
     def test_writes_follow_allow_write(self):
@@ -870,3 +874,63 @@ class ApprovalModeTest(unittest.TestCase):
         gate("WebFetch", {"url": "https://a"}, {"role": "pm"})
         self.assertEqual(len(asked), n + 3, "每次詢問／非工程師依角色：都要問")
         self.assertNotIn("reason", asked[-2])
+
+
+class ChangesAndGuessTest(unittest.TestCase):
+    """本次異動：只寫檔名也能找到檔案、刪除的檔案可看差異、變更清單與單一檔案差異。"""
+
+    def test_changes_guess_and_diff(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = lambda *a: subprocess.run(["git", *a], cwd=d, check=True, capture_output=True,  # noqa: E731
+                                            env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                                                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+            run("init", "-q")
+            p = Path(d)
+            for f, t in {"modules/a/design/design.md": "# a\n", "docs/design.md": "# d\n",
+                         "src/main/UserService.java": "class U {}\n", "docs/old.md": "old\n"}.items():
+                (p / f).parent.mkdir(parents=True, exist_ok=True)
+                (p / f).write_text(t, "utf-8")
+            run("add", "-A")
+            run("commit", "-qm", "init")
+            (p / "docs/design.md").write_text("# d\n新增一行\n", "utf-8")
+            (p / "docs/report-WI-1.md").write_text("報告\n", "utf-8")
+            run("rm", "-q", "docs/old.md")
+
+            r = files.resolve_many(d, ["design.md", "UserService.java", "report-WI-1.md", "old.md",
+                                       f"file://{d}/docs/design.md", "missing.md", "a/design/design.md"])
+            self.assertEqual((r["design.md"]["rel"], r["design.md"]["guessed"]), ("docs/design.md", True),
+                             "同名檔案優先未提交的變更")
+            self.assertEqual(r["design.md"]["alts"], ["modules/a/design/design.md"])
+            self.assertEqual(r["UserService.java"]["rel"], "src/main/UserService.java")
+            self.assertEqual(r["report-WI-1.md"]["rel"], "docs/report-WI-1.md", "AI 這次新增的檔案")
+            self.assertEqual((r["old.md"]["kind"], r["old.md"]["rel"]), ("deleted", "docs/old.md"))
+            self.assertEqual(r[f"file://{d}/docs/design.md"]["rel"], "docs/design.md")
+            self.assertEqual(r["missing.md"]["kind"], "missing")
+            self.assertEqual(r["a/design/design.md"]["rel"], "modules/a/design/design.md")
+
+            ch = {c["rel"]: c["label"] for c in gitops.changed_files(d)}
+            self.assertEqual(ch, {"docs/design.md": "修改", "docs/report-WI-1.md": "新增（未追蹤）", "docs/old.md": "刪除"})
+            m = gitops.diff_file(d, "docs/design.md")
+            self.assertEqual((m["added"], m["removed"]), (1, 0))
+            self.assertIn("+新增一行", m["diff"])
+            self.assertEqual(gitops.diff_file(d, "docs/report-WI-1.md")["added"], 1)
+            self.assertIn("-old", gitops.diff_file(d, "docs/old.md")["diff"])
+            self.assertFalse(gitops.diff_file(d, "modules/a/design/design.md")["changed"])
+
+            from adf_desktop.app import Api
+            from adf_desktop.config import Store
+            with tempfile.TemporaryDirectory() as home:
+                old = os.environ.get("ADF_DESKTOP_HOME")
+                os.environ["ADF_DESKTOP_HOME"] = home
+                try:
+                    api = Api(Store())
+                    self.assertIn("-old", api.git_diff(d, "docs/old.md")["diff"], "刪除的檔案也能看差異")
+                    self.assertIn("error", api.git_diff(d, "../outside.md"))
+                    g = api.git_changes(d)
+                    self.assertEqual(len(g["files"]), 3)
+                    self.assertEqual(api.read_file(d, "docs/design.md")["git_change"], "修改")
+                finally:
+                    if old is None:
+                        os.environ.pop("ADF_DESKTOP_HOME", None)
+                    else:
+                        os.environ["ADF_DESKTOP_HOME"] = old

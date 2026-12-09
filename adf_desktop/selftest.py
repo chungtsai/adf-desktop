@@ -231,6 +231,8 @@ def run(api, out: str) -> None:
         w.evaluate_js("window.__confirm = true; document.getElementById('docClose').click(); window.__confirm = false")
         w.evaluate_js("document.querySelector('[data-tab=git]').click()")
         result["steps"]["git_commits"] = _wait(w, "document.querySelectorAll('.commit').length", 30)
+        if os.environ.get("ADF_DESKTOP_SELFTEST_CHANGES") == "1":  # 會改動專案檔案再還原：只對暫存 clone 使用
+            result["steps"]["changes"] = _changes_flow(api, w)
         w.evaluate_js("document.querySelector('[data-tab=glossary]').click()")
         result["steps"]["glossary_terms"] = _wait(w, "document.querySelectorAll('.gterm').length", 30)
         # 補充詞（最後會開新對話，所以放在對話相關檢查之後）。回應事項需要名字（沒有名字時 respond() 會跳出 alert 卡住自測）
@@ -389,6 +391,60 @@ def _update_flow(api, w) -> dict:
         r["restored"] = lock.read_bytes() == before
         js(f"document.getElementById('role').value={json.dumps(role)}; document.getElementById('role').onchange()")
         js("document.querySelector('[data-tab=status]').click()")
+    return r
+
+
+def _changes_flow(api, w) -> dict:
+    """本次異動：提醒列、Git 分頁的變更清單、差異檢視、只寫檔名的連結、刪除的檔案、請 AI 說明差異。
+
+    在專案中改一個已提交的檔案、新增一個、刪除一個，結束時一律還原（只對暫存 clone 使用）。
+    """
+    js = w.evaluate_js
+    proj = Path(js("current"))
+    tracked = subprocess.run(["git", "ls-files", "*.md"], cwd=proj, capture_output=True, text=True).stdout.split()
+    if len(tracked) < 2:
+        return {"skip": "專案中已提交的 md 檔不足兩個"}
+    mod, gone = proj / tracked[0], proj / tracked[1]
+    new = proj / "adf-desktop-selftest-new.md"
+    orig_mod, orig_gone = mod.read_bytes(), gone.read_bytes()
+    r: dict = {"files": [tracked[0], tracked[1], new.name]}
+    try:
+        mod.write_bytes(orig_mod + "\n自測新增的一行\n".encode())
+        gone.unlink()
+        new.write_text("# 自測新增的檔案\n", "utf-8")
+        js("refreshGitNag(current)")
+        r["nag"] = _wait(w, "!document.getElementById('gitNag').hidden && document.getElementById('gitNag').innerText", 20)
+        js("[...document.querySelectorAll('#gitNag button')].find(b => b.textContent === '查看變更').click()")
+        r["rows"] = _wait(w, "document.querySelectorAll('#tab-git .chg').length", 20)
+        r["labels"] = js("[...document.querySelectorAll('#tab-git .chg .tag')].map(x => x.textContent).sort().join('、')")
+        js(f"[...document.querySelectorAll('#tab-git .chg')].find(x => x.querySelector('.nm').textContent.startsWith({json.dumps(tracked[0])})).querySelector('.df').click()")
+        r["diff_added"] = _wait(w, "document.querySelectorAll('#docBody .diffv .add').length", 20)
+        r["diff_bar"] = js("document.querySelector('#docBody .diff-bar span')?.textContent")
+        # 請 AI 說明差異：攔下送出的文字（不真的送給 AI）
+        js("window.__sent = null; window.__send = send; send = t => { window.__sent = t; }")
+        js("[...document.querySelectorAll('#docBody .diff-bar button')].find(b => b.textContent.includes('AI')).click()")
+        sent = _wait(w, "window.__sent", 10) or ""
+        r["ask_has_diff"] = "自測新增的一行" in sent and "只說明，不要修改檔案" in sent
+        js("[...document.querySelectorAll('#gitNag button, #gNagBox button')].find(b => b.textContent === '請 AI 協助提交').click()")
+        r["commit_prompt"] = (js("window.__sent") or "")[:20]
+        js("send = window.__send")
+        # 只寫檔名的連結：新增的檔案、刪除的檔案
+        js(f"addBot(current, '已建立 `{new.name}`，並刪除了 {Path(tracked[1]).name}。')")
+        r["bare_links"] = _wait(w, "[...document.querySelectorAll('.chat.on .msg.bot:last-child .lnk')].map(x => JSON.parse(x.dataset.link).kind).join(',')", 20)
+        js("document.querySelector('.chat.on .msg.bot:last-child .lnk.gone')?.click()")
+        r["deleted_doc"] = _wait(w, "document.querySelector('#docPath')?.textContent.includes('已刪除') && document.querySelectorAll('#docBody .diffv .del').length", 20)
+        if not r["deleted_doc"]:
+            r["deleted_dbg"] = js("JSON.stringify({gone: document.querySelectorAll('.chat.on .lnk.gone').length, hidden: document.getElementById('doc').hidden,"
+                                  " path: document.getElementById('docPath').textContent, body: document.getElementById('docBody').innerText.slice(0, 200),"
+                                  " dialogs: window.__dialogs || null})")
+    finally:
+        mod.write_bytes(orig_mod)
+        gone.write_bytes(orig_gone)
+        new.unlink(missing_ok=True)
+        js("window.__confirm = true; document.getElementById('docClose').click(); window.__confirm = false")
+        js("refreshGitNag(current)")
+    r["restored"] = subprocess.run(["git", "status", "--porcelain"], cwd=proj, capture_output=True, text=True).stdout.strip() == ""
+    r["nag_after"] = _wait(w, "document.getElementById('gitNag').hidden", 10)
     return r
 
 

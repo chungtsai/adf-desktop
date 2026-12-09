@@ -52,6 +52,7 @@
     </div>
   </div>
   <div id="chats"></div>
+  <div id="gitNag" class="git-nag" hidden></div>
   <div class="quick" id="quick"></div>
   <form id="form"><textarea id="input" placeholder="用你自己的話問就可以，例如「登入功能現在做到哪裡？」（Enter 送出、Shift+Enter 換行）"></textarea><button class="primary" id="sendBtn">送出</button></form>
 </main>
@@ -88,7 +89,7 @@
   </div>
   <div class="doc-bar">
     <span id="docPath" class="doc-path"></span>
-    <span class="seg" id="docMode"><button type="button" data-mode="preview">預覽</button><button type="button" data-mode="edit">編輯</button><button type="button" data-mode="split">並排</button><button type="button" data-mode="source">原始內容</button></span>
+    <span class="seg" id="docMode"><button type="button" data-mode="preview">預覽</button><button type="button" data-mode="edit">編輯</button><button type="button" data-mode="split">並排</button><button type="button" data-mode="source">原始內容</button><button type="button" data-mode="diff" title="與最後一次提交比較">差異</button></span>
     <button type="button" id="docSave" class="primary" title="儲存（Cmd／Ctrl＋S），儲存前會顯示差異" hidden>儲存</button>
     <button type="button" id="docUndo" title="復原成上一次儲存前的內容" hidden>復原上一版</button>
     <button type="button" id="docReview" title="把這次修改的差異帶進對話，請 AI 檢查" hidden>請 AI 檢查這次修改</button>

@@ -167,7 +167,7 @@ async function selectProject(path) {
   document.querySelectorAll('.chat').forEach(c => c.classList.remove('on'));
   const c = chatOf(path); c.el.classList.add('on'); setState(c.state);
   if (!c.el.childElementCount) welcome(p);
-  loadGlossary(); loadStatus(); loadGit(); loadClips(); renderDoc();
+  loadGlossary(); loadStatus(); loadGit(); loadClips(); renderDoc(); refreshGitNag(path);
 }
 
 function welcome(p) {
@@ -253,7 +253,7 @@ window.onAgentEvent = e => {
       if (!e.ok) notice(path, `⚠ ${e.error || '執行失敗'}`);
       if (e.auth) showLogin(S.settings.agent, {text: c.lastUser, project: path}, true);
       else if (e.cost_usd) addEl(path, 'tool', `完成（約 US$${e.cost_usd.toFixed(4)}；使用訂閱登入時算在訂閱額度內）`);
-      if (path === current) loadStatus(true);
+      if (path === current) { loadStatus(true); refreshGitNag(path); if (lastPanelTab === 'git') loadGit(); }
       break;
   }
 };
@@ -691,15 +691,16 @@ function copyPlain(text, btn) {
 // ---------- Git ----------
 async function loadGit() {
   const path = current, box = $('tab-git'); box.innerHTML = '<p class="mute">讀取中…</p>';
-  const g = await api().git_status(path); if (path !== current) return;
+  const g = await api().git_changes(path); if (path !== current) return;
   if (!g.git) { box.innerHTML = '<p class="mute">這個資料夾不是 Git repository。可以用左上角「Clone 專案」從遠端下載。</p>'; return; }
   if (g.error) { box.innerHTML = '<p></p>'; box.querySelector('p').textContent = '⚠ ' + g.error; return; }
   const sync = g.upstream ? (g.behind ? `遠端有 ${g.behind} 個新提交` : '') + (g.ahead ? `${g.behind ? '；' : ''}本機有 ${g.ahead} 個提交還沒推送` : '') || '與遠端一致（以上次檢查為準）' : '沒有追蹤遠端分支';
   box.innerHTML = `<div class="git-kv"><div><span>遠端</span><span class="r"></span></div><div><span>分支</span><span class="b"></span></div>
       <div><span>同步</span><span>${esc(sync)}</span></div><div><span>本機修改</span><span>${g.change_count} 個檔案</span></div></div>
     <div class="btnrow"><button id="gFetch">檢查遠端更新</button><button id="gPull" class="${g.behind ? 'primary' : ''}">拉取最新內容</button></div>
-    <p class="mute">「拉取」只做安全的快轉更新；本機有衝突時會停下來，請工程師協助。App 不提供推送（push）。</p>
-    ${g.change_count ? `<details><summary>本機修改的檔案（${g.change_count}）</summary><div class="files"></div></details>` : ''}
+    <p class="mute">「拉取」只做安全的快轉更新；本機有衝突時會停下來，請工程師協助。提交與推送請 AI 協助，每次都會先問你。</p>
+    <div id="gNagBox"></div>
+    ${g.change_count ? `<h4 style="margin:12px 0 4px">本次異動（尚未提交 ${g.change_count} 個檔案）</h4><div class="chg-acts"><button type="button" id="gAskAll">請 AI 說明這些變更</button></div><div class="chg-list"></div>` : ''}
     <div id="gUpd"></div>
     <h4 style="margin:12px 0 4px">最近的提交（誰改了什麼）</h4><div id="commits"></div>`;
   const ud = updateDone[path];
@@ -710,7 +711,8 @@ async function loadGit() {
     const b = $('gUpd').querySelector('button'); b.onclick = () => copyPlain(ud.msg, b);
   }
   box.querySelector('.r').textContent = g.remote || '（無）'; box.querySelector('.b').textContent = g.branch;
-  if (g.change_count) box.querySelector('.files').textContent = g.changes.map(c => `${c.code.padEnd(2)} ${c.file}`).join('\n');
+  if (g.change_count) renderChanges(path, g, box.querySelector('.chg-list'));
+  renderGitNag(path, g, $('gNagBox'), true);
   for (const c of g.commits) {
     const d = document.createElement('div'); d.className = 'commit'; d.innerHTML = '<div class="s"></div><small></small>';
     d.querySelector('.s').textContent = c.subject; d.querySelector('small').textContent = `${c.author}・${c.date}・${c.hash}`;
@@ -724,10 +726,68 @@ async function loadGit() {
   };
 }
 
+// ---------- 本次異動與提交／推送提醒 ----------
+const CHG_CLASS = {'?': 'new', A: 'new', M: 'mod', D: 'del', R: 'mod', C: 'new', U: 'conf', T: 'mod'};
+function renderChanges(path, g, list) {
+  list.innerHTML = '';
+  for (const c of g.files) {
+    const row = document.createElement('div'); row.className = 'chg';
+    row.innerHTML = '<span class="tag"></span><span class="nm"></span><button type="button" class="link df">差異</button>';
+    row.querySelector('.tag').textContent = c.label; row.querySelector('.tag').classList.add(CHG_CLASS[c.code] || 'mod');
+    const nm = row.querySelector('.nm'); nm.textContent = c.rel + (c.orig ? `（原：${c.orig}）` : ''); nm.title = c.rel;
+    if (c.code === 'D') nm.classList.add('gone');
+    nm.onclick = () => openDoc(path, c.rel, c.code === 'D' ? {mode: 'diff'} : {});
+    row.querySelector('.df').onclick = () => openDoc(path, c.rel, {mode: 'diff'});
+    list.appendChild(row);
+  }
+  if (g.change_count > g.files.length) list.insertAdjacentHTML('beforeend', `<p class="mute">只列出前 ${g.files.length} 個。</p>`);
+  $('gAskAll').onclick = async () => {
+    const b = $('gAskAll'); b.disabled = true; b.textContent = '讀取差異中…';
+    const diffs = [];
+    for (const c of g.files.slice(0, 30)) { const x = await api().git_diff(path, c.rel); if (x.changed && !x.binary) diffs.push(x); }
+    b.disabled = false; b.textContent = '請 AI 說明這些變更';
+    if (diffs.length) askDiff(diffs); else alert('沒有可以說明的文字差異');
+  };
+}
+
+const COMMIT_PROMPT = '請協助我提交目前的變更：\n1. 用 git status 與 git diff 說明每個檔案改了什麼（白話），標出可能不該提交的檔案（暫存檔、個人設定、帳號密碼、大型產出物）。\n' +
+  '2. 列出建議要提交的檔案與提交訊息（繁體中文，第一行 50 字以內）。\n3. 等我確認後，只用 git add 加入清單中的檔案，再 git commit。不要推送、不要修改檔案內容。';
+const PUSH_PROMPT = '請協助我把本機的提交推送到遠端：\n1. 說明目前分支、遠端與追蹤分支，以及還沒推送的提交（git log @{u}..HEAD；沒有追蹤分支時說明會建立哪個遠端分支）。\n' +
+  '2. 如果遠端有新的提交或本機還有未提交的修改，先說明並建議怎麼處理，不要強制推送。\n3. 等我確認後再執行 git push（不可使用 --force），完成後回報結果。';
+const nagSnooze = {};  // 專案 → 已按「稍後」時的狀態；狀態改變才再提醒
+const nagKey = g => `${g.branch}:${g.change_count}:${g.ahead}:${(g.commits?.[0] || {}).hash || ''}`;
+function nagText(g) {
+  const parts = [];
+  if (g.change_count) parts.push(`${g.change_count} 個檔案尚未提交`);
+  if (g.ahead) parts.push(`${g.ahead} 個提交尚未推送`);
+  else if (!g.upstream && g.remote && (g.commits || []).length && !g.change_count) parts.push(`分支 ${g.branch} 還沒有推送到遠端`);
+  return parts.join('・');
+}
+function renderGitNag(path, g, box, inGitTab) {
+  if (!box) return;
+  const text = g && g.git && !g.error ? nagText(g) : '';
+  if (!text || (!inGitTab && nagSnooze[path] === nagKey(g))) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false; box.className = 'git-nag';
+  box.innerHTML = '<span class="t"></span><span class="acts"></span>';
+  box.querySelector('.t').textContent = `⚠ ${text}。` + (g.change_count ? '提交後團隊才看得到，推送前也請確認內容。' : '推送後團隊才拉得到。');
+  const acts = box.querySelector('.acts');
+  const btn = (label, fn, primary) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (primary) b.className = 'primary'; b.onclick = fn; acts.appendChild(b); };
+  if (!inGitTab) btn('查看變更', () => { showTab('git'); loadGit(); });
+  const busy = () => chats[path]?.busy ? (alert('AI 正在處理其他訊息，請稍後再試'), true) : false;
+  if (g.change_count) btn('請 AI 協助提交', () => { if (!busy()) send(COMMIT_PROMPT); }, true);
+  if (g.remote && (g.ahead || (!g.upstream && !g.change_count))) btn('請 AI 協助推送', () => { if (!busy()) send(PUSH_PROMPT); }, !g.change_count);
+  if (!inGitTab) btn('稍後', () => { nagSnooze[path] = nagKey(g); box.hidden = true; });
+}
+async function refreshGitNag(path) {
+  if (!path) return;
+  const g = await api().git_changes(path);
+  if (path === current) renderGitNag(path, g, $('gitNag'), false);
+}
+
 // ---------- 連結（設計 12.6）----------
 // 候選：md 連結（a.lnk-c）、行內程式碼與一般文字中的網址或檔案路徑。由 Python 批次確認存在且在專案內才變成可點擊。
 const URL_RE = /\b(?:https?:\/\/|mailto:)[^\s<>（）「」『』，。；、]+/g;
-const PATH_RE = /(?:\.{1,2}\/)?(?:[\p{L}\p{N}_@.-]+\/)+[\p{L}\p{N}_@.-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?|[\p{L}\p{N}_@-][\p{L}\p{N}_@.-]*\.(?:md|ya?ml|json|java|sql|jsp)(?::\d+(?:-\d+)?)?/gu;
+const PATH_RE = /(?:\.{1,2}\/)?(?:[\p{L}\p{N}_@.-]+\/)+[\p{L}\p{N}_@.-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?|[\p{L}\p{N}_@-][\p{L}\p{N}_@.-]*\.(?:md|markdown|ya?ml|json|java|kt|sql|jsp|jsx?|tsx?|mjs|cjs|py|go|cs|rb|php|vue|html?|css|scss|xml|properties|gradle|toml|ini|cfg|conf|txt|csv|log|sh|ps1|bat|cmd|env|feature)(?::\d+(?:-\d+)?)?/gu;
 const count = (s, c) => s.split(c).length - 1;
 function trimTail(t) {  // 去掉句尾標點；「)」只在括號不成對時去掉（維基百科這類網址的括號要保留）
   for (;;) {
@@ -752,9 +812,10 @@ const REVEAL_TEXT = '在 Finder／檔案總管中顯示';
 function linkTitle(r) {
   if (r.kind === 'url') return r.url.startsWith('mailto:') ? `用郵件程式寫信給 ${r.url.slice(7)}` : `用瀏覽器開啟：${r.url}`;
   if (r.kind === 'anchor') return `跳到本文件的「${r.anchor}」`;
+  if (r.kind === 'deleted') return `這次異動中刪除了 ${r.rel}：點一下看刪掉的內容`;
   if (r.viewer === 'dir') return `${REVEAL_TEXT}：${r.rel}`;
   if (r.viewer === 'blocked') return `${r.reason || '不會開啟這個檔案'}（${r.rel}）`;
-  return `開啟 ${r.rel}${r.line ? ' 第 ' + r.line + ' 行' : ''}`;
+  return `開啟 ${r.rel}${r.line ? ' 第 ' + r.line + ' 行' : ''}` + (r.guessed ? `（依檔名找到${r.alts?.length ? `；另有 ${r.alts.length} 個同名檔案：${r.alts.join('、')}` : ''}）` : '');
 }
 function makeLink(el, path, r) {
   el.classList.add('lnk'); el.dataset.project = path; el.dataset.link = JSON.stringify(r); el.title = linkTitle(r);
@@ -795,7 +856,7 @@ async function linkify(root, path, base) {
   const res = await api().resolve_links(path, [...new Set(cands.map(c => c.t))], base || null);
   for (const c of cands) {
     const r = res[c.t] || {kind: 'missing'};
-    if (r.kind === 'url' || r.kind === 'file' || (r.kind === 'anchor' && inDoc)) makeLink(c.el, path, r);
+    if (r.kind === 'url' || r.kind === 'file' || r.kind === 'deleted' || (r.kind === 'anchor' && inDoc)) { makeLink(c.el, path, r); if (r.kind === 'deleted') c.el.classList.add('gone'); }
     else if (c.kind === 'a') {
       const sp = document.createElement('span'); sp.className = 'dead'; sp.textContent = c.el.textContent;
       sp.title = {outside: '不在專案資料夾內，不能開啟', invalid: '不支援的連結', anchor: '同一份文件內的連結，在文件檢視器中才能使用'}[r.kind] || `找不到檔案：${c.t}`;
@@ -808,6 +869,7 @@ async function openLink(el) {
   const r = JSON.parse(el.dataset.link), path = el.dataset.project;
   if (r.kind === 'url') { const x = await api().open_external(r.url); if (!x.ok) alert(x.error || '無法開啟連結'); return; }
   if (r.kind === 'anchor') { scrollToAnchor(el.closest('.md-doc, .doc-pv'), r.anchor); return; }
+  if (r.kind === 'deleted') return openDoc(path, r.rel, {mode: 'diff'});
   if (r.viewer === 'md' || r.viewer === 'text') return openDoc(path, r.rel, {line: r.line, anchor: r.anchor});
   if (r.viewer === 'dir') return api().reveal_in_folder(path, r.rel);
   if (r.viewer === 'blocked') return blockedFile(path, r.rel, r.reason);
@@ -835,15 +897,19 @@ async function openDoc(path, rel, opt = {}) {
     Object.assign(st.tabs[i], {line: opt.line || null, anchor: opt.anchor || null});
     st.active = i; st.collapsed = false; renderDoc(); return;
   }
-  const data = await api().read_file(path, rel);
+  let data = await api().read_file(path, rel);
+  if (data.error && opt.mode === 'diff') {  // 已刪除的檔案：只能看差異
+    data = {rel, name: rel.split('/').pop(), viewer: 'text', text: '', deleted: true, git_change: '刪除', can_system_open: false};
+  }
   if (data.error) { alert(data.error); return; }
+  if (opt.mode === 'diff' && !('text' in data)) data = {...data, text: '', diff_only: true};
   if (data.too_large || !('text' in data)) {
     if (data.viewer === 'blocked' || !data.can_system_open) return blockedFile(path, rel, data.reason);
     if (confirm(`${rel} ${data.too_large ? '超過 2 MB' : '不是文字檔'}，要用預設程式開啟嗎？`)) api().open_with_system(path, rel);
     return;
   }
   const tab = {rel: data.rel || rel, data, line: opt.line || null, anchor: opt.anchor || null, draft: null,
-               mode: data.viewer === 'md' && !opt.line ? 'preview' : 'source'};
+               mode: opt.mode === 'diff' ? 'diff' : (data.viewer === 'md' && !opt.line ? 'preview' : 'source')};
   if (i >= 0) { tab.approvedOk = st.tabs[i].approvedOk; tab.lastSave = st.tabs[i].lastSave; st.tabs[i] = tab; }
   else { st.tabs.push(tab); i = st.tabs.length - 1; }
   st.active = i; st.collapsed = false; renderDoc();
@@ -892,13 +958,17 @@ function renderDoc() {
   else if (d.encoding && d.encoding !== 'utf-8') path.push(`編碼：${d.encoding_label}`);
   if (d.viewer === 'md' && !d.editable) path.push(`唯讀：${d.readonly_reason}`);
   if (d.review_status === 'APPROVED') path.push('已核准的文件');
+  if (d.git_change) path.push(`本機${d.git_change}，尚未提交`);
+  if (d.deleted) path.push('這個檔案已刪除，只能看差異');
   $('docPath').textContent = path.join('・');
   const isMd = d.viewer === 'md';
-  $('docMode').hidden = !isMd;
+  $('docMode').hidden = false;
   $('docMode').querySelectorAll('button').forEach(b => {
-    b.classList.toggle('on', b.dataset.mode === t.mode);
-    const editing = b.dataset.mode === 'edit' || b.dataset.mode === 'split';
-    b.disabled = editing && !d.editable; b.title = b.disabled ? d.readonly_reason || '' : '';
+    const m = b.dataset.mode, onlyDiff = d.deleted || d.diff_only;
+    b.hidden = m === 'diff' ? !d.git_change && t.mode !== 'diff' : (onlyDiff || (!isMd && m !== 'source'));
+    b.classList.toggle('on', m === t.mode);
+    const editing = m === 'edit' || m === 'split';
+    b.disabled = editing && !d.editable; b.title = b.disabled ? d.readonly_reason || '' : (m === 'diff' ? '與最後一次提交比較' : '');
   });
   const editingMode = t.mode === 'edit' || t.mode === 'split';
   $('docSave').hidden = !isMd || !d.editable; $('docSave').disabled = !isDirty(t);
@@ -906,7 +976,9 @@ function renderDoc() {
   $('docSys').disabled = !d.can_system_open; $('docSys').title = d.can_system_open ? '用這台電腦的預設程式開啟' : (d.reason || '這種檔案類型不會從 App 用系統程式開啟');
   renderNote(t);
   body.innerHTML = ''; body.scrollTop = 0; body.className = 'doc-body' + (t.mode === 'split' ? ' split' : '');
-  if (t.mode === 'preview') {
+  if (t.mode === 'diff') {
+    renderDiff(t, body);
+  } else if (t.mode === 'preview') {
     const art = renderPreview(t.draft ?? d.text, t); body.appendChild(art);
     if (t.anchor && !scrollToAnchor(art, t.anchor)) t.anchor = null;
   } else if (editingMode) {
@@ -934,6 +1006,56 @@ function renderDoc() {
       if (r) { r.classList.add('hl'); requestAnimationFrame(() => r.scrollIntoView({block: 'center'})); }
     }
   }
+}
+
+// ---- 差異（與最後一次提交比較）----
+async function renderDiff(t, body) {
+  const path = current;
+  if (!t.diff) {
+    body.innerHTML = '<p class="mute">讀取差異中…</p>';
+    t.diff = await api().git_diff(path, t.rel);
+    if (path !== current || activeTab() !== t || t.mode !== 'diff') return;
+  }
+  body.innerHTML = '';
+  const g = t.diff;
+  if (g.error) { const p = document.createElement('p'); p.textContent = '⚠ ' + g.error; body.appendChild(p); return; }
+  const bar = document.createElement('div'); bar.className = 'diff-bar';
+  const info = document.createElement('span');
+  info.textContent = g.changed ? `${g.label}・+${g.added} 行／−${g.removed} 行${g.truncated ? '（內容過長，只顯示前面部分）' : ''}` : '與最後一次提交相同，沒有變更';
+  bar.appendChild(info);
+  if (g.changed) {
+    const ask = document.createElement('button'); ask.type = 'button'; ask.textContent = '請 AI 說明這個差異';
+    ask.onclick = () => askDiff([g]); bar.appendChild(ask);
+  }
+  const re = document.createElement('button'); re.type = 'button'; re.className = 'link'; re.textContent = '重新整理';
+  re.onclick = () => { t.diff = null; renderDoc(); }; bar.appendChild(re);
+  body.appendChild(bar);
+  if (!g.changed) return;
+  if (g.binary) { const p = document.createElement('p'); p.className = 'mute'; p.textContent = '二進位檔案，無法顯示文字差異。'; body.appendChild(p); return; }
+  body.appendChild(diffView(g.diff));
+}
+function diffView(text) {
+  const box = document.createElement('div'); box.className = 'diffv';
+  const frag = document.createDocumentFragment();
+  for (const line of text.split('\n')) {
+    if (/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to))/.test(line)) continue;
+    const r = document.createElement('div');
+    r.className = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
+    r.textContent = line || ' '; frag.appendChild(r);
+  }
+  box.appendChild(frag); return box;
+}
+const DIFF_LIMIT = 12000;
+function askDiff(diffs) {  // 把差異帶進對話，請 AI 白話說明（AI 也可以自己再用 git diff 查看）
+  if (!current || chats[current]?.busy) { alert('AI 正在處理其他訊息，請稍後再試'); return; }
+  let body = '', cut = false;
+  for (const g of diffs) {
+    const part = `\n### ${g.rel}（${g.label}）\n\`\`\`diff\n${g.diff}\n\`\`\`\n`;
+    if (body.length + part.length > DIFF_LIMIT) { cut = true; break; }
+    body += part;
+  }
+  send(`請用白話說明下列變更：每個檔案改了什麼、為什麼可能這樣改、對功能或 ADF 文件（需求、規則、設計、測試）的影響，以及提交前要注意的地方（例如不該提交的檔案、可能遺漏的對應修改）。只說明，不要修改檔案。` +
+       (cut ? '\n（差異太長，以下只附部分；其餘請自己用 git diff 查看。）' : '') + '\n' + body);
 }
 
 // 標題 id 與錨點用同一個規則（GitHub 式）：小寫、去標點、空白換成 -；比對時完全相等，不用前綴比對
@@ -998,6 +1120,7 @@ function renderNote(t) {
 
 function setMode(mode) {
   const t = activeTab(); if (!t) return;
+  if (mode === 'diff') t.diff = null;  // 每次切到差異都重新讀，避免顯示舊的結果
   if (mode === 'edit' || mode === 'split') {
     if (!t.data.editable) { t.note = {kind: 'warn', text: t.data.readonly_reason || '這個檔案不能在 App 內編輯'}; renderNote(t); return; }
     if (t.data.review_status === 'APPROVED' && !t.approvedOk) {
