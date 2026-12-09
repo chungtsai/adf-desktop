@@ -11,7 +11,8 @@
 | 最後異動與節點 | 從 git 讀專案與每個 Module 的最後提交時間與帳號、本機未提交的檔案數；可依目前節點、已完成節點、結論搜尋與篩選；「查看節點」列出每個節點的狀態、完成時間與帳號（由 `manifest.yaml` 的 git 歷史推算），以及下一步由誰處理。專案可以是 repo 的子資料夾；淺層 clone 無法確定的時間會標示出來 | 否 |
 | 連結與文件 | AI 回覆與待確認事項中的網址、專案內檔案路徑（含 `:行號`、`#L行號`、`#標題`）自動變成連結：網址用系統瀏覽器開啟；md 在右側文件檢視器以「預覽／編輯／並排／原始內容」顯示，其他文字檔唯讀顯示並標示行號；圖片、PDF、Office 文件等允許清單內的類型用預設程式開啟，可執行檔與捷徑一律不開，資料夾改為在 Finder／檔案總管中顯示。只開專案資料夾內的檔案（拒絕 `..`、UNC 與 symlink 指到專案外），md 中的網路圖片不載入。編輯只限專案內的 `.md`（`.adf/`、`.claude/skills/`、`.agents/skills/`、`skills-lock.json` 唯讀）：保留編碼、BOM 與換行，儲存前顯示差異，檔案被 AI 或 git pull 改過時提示衝突而不覆蓋，儲存前的版本備份到 `~/.adf-desktop/backups/`（每個檔案保留 20 份，可復原上一版），已核准 Module 的文件要勾選確認才能編輯；App 不代為提交 | 否 |
 | 待確認 | 結案預檢未通過的 Gate、ERROR／WARN、Blocker、未回答的審查問題。每項可「請 AI 白話解釋」或「我要回應」 | 解釋時才用 |
-| 回應紀錄 | 以名字與角色記錄在專案的 `.adf-desktop/responses.jsonl`（只新增），提交到 git 後多方都看得到。這是討論紀錄，**不是** ADF 的核准 | 否 |
+| 回應紀錄 | 以名字與角色記錄在專案的 `.adf-desktop/responses.jsonl`（只新增），提交到 git 後多方都看得到。補充說明中用了 AI 回覆的摘錄時，記錄 `quotes` 並標示「含 AI 摘錄」。這是討論紀錄，**不是** ADF 的核准 | 否 |
+| 補充詞 | 從 AI 回覆擷取片段：選取文字後按「＋ 存成補充詞」、滑過訊息「整則存下」、「📘 對應的 ADF 說法」與推薦選項旁的「存」；自動帶入來源 AI、時間、前一則提問與偵測到的 Module，可加標題與釘選。「補充詞」分頁依 Module 分組、搜尋、釘選置頂，可插入對話（引用格式）或「用這段繼續問」；回應待確認事項時一鍵插入並註明「摘自 AI 回覆」；新對話可帶入已釘選的補充詞當背景。只存在自己電腦，沒釘選的保留最近 200 筆 | 否 |
 | Git | 遠端、分支、與遠端差多少、本機修改、最近提交；檢查更新、拉取（只做快轉）。不提供 push | 否 |
 | 詞彙 | 讀專案安裝的 `adf-tech` 網站副本中的術語表（與官方操作台同一份資料）；對話中的 ADF 術語自動加虛線，滑過看解釋 | 否 |
 | 對話方式 | 個人偏好：詳細程度、表格或條列、先講結論、用詞白話程度、一次問一題或一次列全部、是否附 ADF 說法、結尾是否建議下一步，加上自由補充。內建「精簡結論」「表格整理」「逐步引導」「工程細節」四個範本（依角色預設），可另存自己的版本；工具列隨時切換，下一則訊息生效。只存在自己電腦，ADF 的限制一律優先 | 否 |
@@ -80,7 +81,9 @@ python3 -m venv .venv
 ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄> --agent mock
 ```
 
-加上 `ADF_DESKTOP_SELFTEST_EDIT=1` 會另外測試 md 編輯（點回覆中的路徑 → 預覽 → 同頁錨點 → 編輯 → 儲存 → 衝突提示、已核准文件的確認）與 1360／1040 寬的版面。這一步會在專案中建立再刪除 `docs/adf-desktop-selftest.md`，**只對暫存 clone 使用**。結果中的 `dialogs` 是自測時攔下的 `alert`／`confirm`，`js_errors` 是畫面的 JS 錯誤。
+加上 `ADF_DESKTOP_SELFTEST_EDIT=1` 會另外測試 md 編輯（點回覆中的路徑 → 預覽 → 同頁錨點 → 編輯 → 儲存 → 衝突提示、已核准文件的確認）與 1360／1040 寬的版面。這一步會在專案中建立再刪除 `docs/adf-desktop-selftest.md`，**只對暫存 clone 使用**。結果中的 `dialogs` 是自測時攔下的 `alert`／`confirm`，`console_errors` 是畫面的 JS 錯誤。
+
+自測會實際送出一筆待確認事項的回應（寫入專案的 `.adf-desktop/responses.jsonl`），請用 sample 的暫存 clone，並以 `ADF_DESKTOP_HOME` 指到暫存資料夾。
 
 ## 資料位置
 
@@ -88,6 +91,7 @@ ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄
 |---|---|---|
 | `~/.adf-desktop/`（`ADF_DESKTOP_HOME` 可改） | 專案清單、設定（含個人對話方式）、`agents.json`、匯出的報表 | — |
 | `~/.adf-desktop/backups/` | 在 App 內編輯 md 時，儲存前的版本（每個檔案保留最近 20 份） | — |
+| `~/.adf-desktop/clips/<專案路徑雜湊>.json` | 個人的補充詞（用在回應時，內容才隨回應寫入專案） | — |
 | `<專案>/.adf-desktop/responses.jsonl` | 待確認事項的回應紀錄 | 是（團隊共用） |
 | `<專案>/.adf-desktop/discussions/` | 「匯出對話」的 Markdown | 依團隊決定 |
 

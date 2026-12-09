@@ -59,12 +59,18 @@
     <button data-tab="status" class="on">進度</button>
     <button data-tab="issues">待確認 <span id="issueCount" class="count"></span></button>
     <button data-tab="git">Git</button>
+    <button data-tab="clips">補充詞 <span id="clipCount" class="count soft"></span></button>
     <button data-tab="glossary">詞彙</button>
     <button type="button" id="docTabBtn" hidden title="回到開著的文件">文件 <span id="docCount" class="count doc"></span></button>
   </nav>
   <div class="tab on" id="tab-status"><p class="mute">選擇專案後顯示。進度、待確認、Git、詞彙都不經 AI、不耗額度。</p></div>
   <div class="tab" id="tab-issues"></div>
   <div class="tab" id="tab-git"></div>
+  <div class="tab" id="tab-clips">
+    <input id="cSearch" placeholder="搜尋補充詞（內容、標題、Module）">
+    <p class="mute">從 AI 回覆存下的片段，只存在這台電腦。選取 AI 回覆中的文字，或滑過訊息按「存成補充詞」。</p>
+    <div id="cList"></div>
+  </div>
   <div class="tab" id="tab-glossary">
     <input id="gSearch" placeholder="搜尋詞彙，例如 BLOCKED、規則、驗收">
     <div id="gList"></div>
@@ -118,12 +124,41 @@
     <h3>回應待確認事項</h3>
     <p id="respIssue" class="issue-title"></p>
     <div id="respChoices"></div>
+    <div id="respClips" class="resp-clips" hidden>
+      <div class="rc-head"><span>補充詞：點一下插入補充說明</span><input id="respClipQ" placeholder="搜尋"></div>
+      <div id="respClipList" class="rc-list"></div>
+    </div>
     <label>補充說明（選填）<textarea id="respNote" rows="3" placeholder="例如：已和客戶確認，過渡期顯示提示頁即可"></textarea></label>
     <label class="toggle"><input type="checkbox" id="respAsk" checked> 送出後請 AI 依我的回應建議處理方式</label>
     <p class="mute">回應會以你的名字記錄在專案的 <code>.adf-desktop/responses.jsonl</code>，提交到 git 後團隊都看得到。這是討論紀錄，不是 ADF 的正式核准。</p>
     <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">送出回應</button></div>
   </form>
 </dialog>
+
+<dialog id="clipDlg">
+  <form method="dialog" id="clipForm">
+    <h3 id="clipHead">存成補充詞</h3>
+    <div id="clipText" class="clip-text"></div>
+    <p id="clipMeta" class="mute" style="margin:0"></p>
+    <label>短標題（選填）<input id="clipTitle" maxlength="40" placeholder="例如：過渡期顯示提示頁"></label>
+    <label>Module<select id="clipModule"></select></label>
+    <label class="toggle"><input type="checkbox" id="clipPin"> 釘選：置頂、不會被自動刪除，開新對話時可帶入當背景</label>
+    <p class="mute" style="margin:0">補充詞只存在這台電腦；用在回應待確認事項時，內容才會隨回應寫入專案並註明「摘自 AI 回覆」。沒釘選的最多保留 200 筆。</p>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok" id="clipSave">存下</button></div>
+  </form>
+</dialog>
+
+<dialog id="newDlg">
+  <form method="dialog">
+    <h3>開始新對話</h3>
+    <p class="mute" style="margin:0">AI 會忘記目前對話的內容。</p>
+    <label class="toggle"><input type="checkbox" id="newBg" checked> 帶入已釘選的補充詞作為背景，讓 AI 從上次的結論接著做</label>
+    <ul id="newBgList" class="bg-list"></ul>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">開始新對話</button></div>
+  </form>
+</dialog>
+
+<button type="button" id="clipSel" hidden>＋ 存成補充詞</button>
 
 <dialog id="styleDlg">
   <form method="dialog" id="styleForm">
