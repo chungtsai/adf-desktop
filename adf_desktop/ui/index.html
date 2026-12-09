@@ -35,16 +35,17 @@
       <text class="qmark" x="86" y="22" font-size="22" font-weight="700" fill="#1f9d55">?</text>
     </svg>
     <div class="title"><b id="title">請選擇或加入專案</b><div id="status">待命中</div></div>
-    <div class="ai">
-      <label>AI<select id="agent"></select></label>
-      <label>模型<input id="model" list="modelList" placeholder="預設" size="14"><datalist id="modelList"></datalist></label>
-      <label class="toggle" title="關閉時 AI 只能讀取，不會修改專案檔案"><input type="checkbox" id="allowWrite"> 允許修改檔案</label>
-    </div>
   </div>
   <div class="toolbar">
     <button id="btnNew" title="開始新的對話（AI 會忘記前面的內容）">新對話</button>
     <button id="btnExport" title="把目前對話存到專案的 .adf-desktop/discussions/">匯出對話</button>
     <button id="btnStop" disabled>停止</button>
+  <div class="ai">
+      <label>AI<select id="agent"></select></label>
+      <button type="button" id="agentBadge" class="badge checking" title="AI 登入狀態">● 檢查中</button>
+      <label>模型<input id="model" list="modelList" placeholder="預設" size="14"><datalist id="modelList"></datalist></label>
+      <label class="toggle" title="關閉時 AI 只能讀取，不會修改專案檔案"><input type="checkbox" id="allowWrite"> 允許修改檔案</label>
+    </div>
   </div>
   <div id="chats"></div>
   <div class="quick" id="quick"></div>
@@ -89,6 +90,39 @@
     <p class="mute">回應會以你的名字記錄在專案的 <code>.adf-desktop/responses.jsonl</code>，提交到 git 後團隊都看得到。這是討論紀錄，不是 ADF 的正式核准。</p>
     <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">送出回應</button></div>
   </form>
+</dialog>
+
+<dialog id="loginDlg">
+  <div class="dlg">
+    <h3 id="lgTitle"></h3>
+    <p id="lgWhy" class="why"></p>
+    <p id="lgPending" class="pending" hidden></p>
+    <div class="plan rec">
+      <h4>方案一（建議）：自己在終端機登入一次</h4>
+      <ol id="lgSteps"></ol>
+      <div class="cmd"><code id="lgCmd"></code><button type="button" id="lgCopy">複製指令</button></div>
+      <div class="btnrow"><button type="button" class="primary" id="lgOpen">開啟終端機登入</button><button type="button" id="lgCheck">我已完成登入，重新檢查</button></div>
+      <p id="lgResult" class="result" hidden></p>
+      <p class="mute">登入只在你自己的終端機與瀏覽器完成，ADF Desktop 不會看到或儲存你的帳號密碼。登入一次之後，下次開 App 不用再登入（除非登入過期或你登出）。</p>
+    </div>
+    <div class="plan">
+      <h4>方案二：先改用其他已登入的 AI</h4>
+      <div id="lgAlt" class="btnrow"></div>
+      <p class="mute">換 AI 後是新的對話，前面的內容新 AI 看不到。</p>
+    </div>
+    <div class="plan">
+      <h4>方案三：先做不需要 AI 的事</h4>
+      <p>右側「進度」「待確認」「Git」「詞彙」不經過 AI，現在就能用；也可以切到「模擬」先熟悉操作。</p>
+      <div class="btnrow"><button type="button" id="lgMock">切換到模擬（練習用）</button></div>
+    </div>
+    <div class="plan">
+      <h4>方案四：請工程師或 IT 協助</h4>
+      <p id="lgAltText"></p>
+      <p class="mute">適用：公司帳號需要開通、要用 API 金鑰、或照方案一做了仍然失敗。</p>
+      <div class="btnrow"><button type="button" id="lgHelp">複製求助訊息</button></div>
+    </div>
+    <div class="actions"><button type="button" id="lgClose">稍後再說</button></div>
+  </div>
 </dialog>
 
 <script src="md.js"></script>

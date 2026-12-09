@@ -12,9 +12,16 @@ import json
 import os
 from typing import Any, Callable
 
-from .runner import AgentRunner, BaseAgent, WRITE_PATH_DENY, check_command
+from .runner import AgentRunner, AuthRequired, BaseAgent, WRITE_PATH_DENY, check_command
 
 EDIT_KINDS = {"edit", "delete", "move"}
+AUTH_HINTS = ("authentication required", "auth_required", "unauthenticated", "unauthorized", "not logged in",
+              "sign in", "login required", "please log in")
+
+
+def is_auth_error(message: str) -> bool:
+    m = message.lower()
+    return any(h in m for h in AUTH_HINTS)
 READ_KINDS = {"read", "search", "think", "fetch"}
 
 
@@ -47,9 +54,11 @@ def parse_questions(raw_input) -> list[dict]:
 class AcpAgent(BaseAgent):
     kind = "acp"
 
-    def __init__(self, project: str, cmd: list[str], model: str | None, context: Callable[[dict], str]):
+    def __init__(self, project: str, cmd: list[str], model: str | None, context: Callable[[dict], str],
+                 label: str = "AI", login: str = ""):
         super().__init__(project)
         self.cmd, self.model, self.context = cmd, model or None, context
+        self.label, self.login = label, login
         self.proc: asyncio.subprocess.Process | None = None
         self.sid: str | None = None
         self.modes: list[str] = []
@@ -221,9 +230,19 @@ class AcpAgent(BaseAgent):
         self.runner, self.settings, self.questions, self.said = runner, settings, [], False
         emit = runner.emitter(self.project)
         emit({"type": "state", "state": "thinking"})
-        if not self.proc or self.proc.returncode is not None:
+        if not self.proc or self.proc.returncode is not None or not self.sid:
+            await self.close()  # 上次啟動失敗（例如未登入）時，換一個新的程序重試
+            self.sid = None
             emit({"type": "notice", "text": f"啟動 AI：{' '.join(self.cmd)}"})
-            await self._start()
+            try:
+                await self._start()
+            except Exception as e:  # noqa: BLE001
+                await self.close()
+                self.sid = None
+                if is_auth_error(str(e)):
+                    raise AuthRequired(f"{self.label} 尚未登入或登入已過期。{self.login or '請先在終端機登入'}；"
+                                       "完成後回到 App 再送一次訊息即可，不用重開 App。") from None
+                raise
         await self._ensure_mode()
         prompt = text
         if not self.sent_context:
@@ -246,9 +265,19 @@ class AcpAgent(BaseAgent):
             await self._write({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.sid}})
 
     async def close(self) -> None:
-        if self.proc and self.proc.returncode is None:
-            self.proc.terminate()
+        """結束 agent 程序。有些 CLI 的子程序會繼續握著輸出管道，所以每一步都有時限，最後直接關閉管道。"""
+        if not self.proc:
+            return
+        if self.proc.returncode is None:
             try:
-                await asyncio.wait_for(self.proc.wait(), 5)
-            except asyncio.TimeoutError:
-                self.proc.kill()
+                self.proc.terminate()
+                await asyncio.wait_for(self.proc.wait(), 3)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                try:
+                    self.proc.kill()
+                except ProcessLookupError:
+                    pass
+        transport = getattr(self.proc, "_transport", None)  # 明確關閉，避免事件迴圈結束後才回收而出現警告
+        if transport:
+            transport.close()
+        await asyncio.sleep(0)

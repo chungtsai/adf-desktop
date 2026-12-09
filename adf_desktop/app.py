@@ -17,7 +17,7 @@ from pathlib import Path
 
 import webview
 
-from . import gitops, project as proj, prompts, responses
+from . import auth, gitops, project as proj, prompts, responses
 from .agents import AgentRunner, make_agent
 from .config import ROLES, Store, agents
 
@@ -34,6 +34,7 @@ class Api:
         self._info: dict[str, dict] = {}
         self._events: list[dict] = []
         self._lock = threading.Lock()
+        self._auth: dict[str, dict] = {}
 
     def _emit(self, event: dict) -> None:
         self._events.append(event)
@@ -153,6 +154,30 @@ class Api:
     def module_prompt(self, module_id: str) -> str:
         return prompts.module_prompt(module_id)
 
+    # ---- AI 登入 ----
+    def agent_status(self, agent_id: str, refresh: bool = False) -> dict:
+        """登入狀態（不耗額度）與登入引導資料。refresh=False 時用快取。"""
+        defn = next((a for a in agents() if a["id"] == agent_id), None)
+        if not defn:
+            return {"id": agent_id, "status": "error", "detail": "未知的 AI"}
+        if refresh or agent_id not in self._auth:
+            before = (self._auth.get(agent_id) or {}).get("status")
+            self._auth[agent_id] = auth.check(defn)
+            if before and before != "ok" and self._auth[agent_id]["status"] == "ok":
+                self._drop_agents(agent_id)  # 剛完成登入：丟掉登入前啟動失敗的連線
+        return {"id": agent_id, "label": defn["label"], **self._auth[agent_id],
+                "login_command": auth.login_command(defn), "login_steps": defn.get("login_steps", []),
+                "alt": defn.get("alt", ""), "hint": defn.get("hint", "")}
+
+    def open_login(self, agent_id: str) -> dict:
+        defn = next((a for a in agents() if a["id"] == agent_id), None)
+        return auth.open_terminal(defn) if defn else {"ok": False, "error": "未知的 AI"}
+
+    def _drop_agents(self, agent_id: str) -> None:
+        with self._lock:
+            for key in [k for k in self._agents if k[1] == agent_id and not self._runner.busy.get(k[0])]:
+                self._runner.close(self._agents.pop(key))
+
     # ---- AI 對話 ----
     def _agent(self, path: str):
         s = self._store.settings
@@ -172,6 +197,9 @@ class Api:
         return self._agents[key]
 
     def send(self, path: str, text: str) -> dict:
+        agent_id = self._store.settings.get("agent")
+        if (self._auth.get(agent_id) or {}).get("status") == "logged_out":
+            return {"error": "目前選的 AI 尚未登入", "auth": agent_id}
         try:
             agent = self._agent(path)
         except Exception as e:  # noqa: BLE001

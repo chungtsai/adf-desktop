@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 SAMPLE = Path(os.environ.get("ADF_SAMPLE", ROOT.parent / "ADF-sample-"))
 
-from adf_desktop import gitops, project as proj, prompts, responses  # noqa: E402
+from adf_desktop import auth, gitops, project as proj, prompts, responses  # noqa: E402
 from adf_desktop.agents.acp import AcpAgent, parse_questions  # noqa: E402
 from adf_desktop.agents.runner import AgentRunner, check_command  # noqa: E402
 
@@ -151,6 +151,86 @@ class AcpAgentTest(unittest.TestCase):
         self.assertEqual([o["label"] for o in q["questions"][0]["options"]], ["NEW", "CHANGE"])
         self.assertTrue(next(e for e in events if e["type"] == "result")["ok"])
         self.assertTrue(all(e["project"] == d for e in events))
+
+    def test_login_required_then_retry(self):
+        """未登入時顯示登入方式；使用者登入後再送訊息，不用重開 App 就能用。"""
+        events = []
+        runner = AgentRunner(events.append)
+
+        def wait_result(n):
+            end = time.time() + 20
+            while time.time() < end and sum(e["type"] == "result" for e in events) < n:
+                time.sleep(0.05)
+            return [e for e in events if e["type"] == "result"][n - 1]
+
+        with tempfile.TemporaryDirectory() as d:
+            flag = Path(d) / "logged-out"
+            flag.write_text("1")
+            os.environ["FAKE_ACP_AUTH"] = str(flag)
+            os.environ["FAKE_ACP_LOG"] = str(Path(d) / "log.json")
+            agent = AcpAgent(d, [sys.executable, str(ROOT / "tests/fake_acp_agent.py")], None, lambda s: "",
+                             "agy", "請在終端機執行 agy 登入")
+            runner.send(agent, "第一次", {"allow_write": False})
+            r1 = wait_result(1)
+            self.assertFalse(r1["ok"])
+            self.assertIn("尚未登入", r1["error"])
+            self.assertIn("請在終端機執行 agy 登入", r1["error"])
+            self.assertNotIn("RuntimeError", r1["error"])
+            flag.unlink()  # 使用者完成登入
+            runner.send(agent, "第二次", {"allow_write": False})
+            self.assertTrue(wait_result(2)["ok"])
+            asyncio.run_coroutine_threadsafe(agent.close(), runner.loop).result(10)
+            os.environ.pop("FAKE_ACP_AUTH")
+
+
+class AuthTest(unittest.TestCase):
+    """登入狀態檢查：不送提問、不耗額度；未登入時 App 不送出訊息並回傳 auth 讓畫面顯示登入引導。"""
+
+    def _defn(self, **kw):
+        return {"id": "x", "label": "測試 AI", "kind": "acp", "check": sys.executable,
+                "cmd": [sys.executable, str(ROOT / "tests/fake_acp_agent.py")], **kw}
+
+    def test_status_command(self):
+        logged_out = [sys.executable, "-c", "import sys; print('Error: Please sign in to view account usage.'); sys.exit(1)"]
+        ok = [sys.executable, "-c", "print('quota 80%')"]
+        broken = [sys.executable, "-c", "import sys; print('network down'); sys.exit(2)"]
+        m = ["sign in"]
+        self.assertEqual(auth.check(self._defn(status_cmd=logged_out, logged_out_match=m))["status"], "logged_out")
+        self.assertEqual(auth.check(self._defn(status_cmd=ok, logged_out_match=m))["status"], "ok")
+        self.assertEqual(auth.check(self._defn(status_cmd=broken, logged_out_match=m))["status"], "error")
+        self.assertEqual(auth.check(self._defn(check="no-such-cli-xyz"))["status"], "not_installed")
+        self.assertEqual(auth.check({"id": "mock", "kind": "mock"})["status"], "ok")
+
+    def test_acp_probe(self):
+        with tempfile.TemporaryDirectory() as d:
+            flag = Path(d) / "logged-out"
+            flag.write_text("1")
+            os.environ["FAKE_ACP_AUTH"] = str(flag)
+            os.environ["FAKE_ACP_LOG"] = str(Path(d) / "log.json")
+            try:
+                self.assertEqual(auth.check(self._defn())["status"], "logged_out")
+                flag.unlink()
+                self.assertEqual(auth.check(self._defn())["status"], "ok")
+                log = json.loads((Path(d) / "log.json").read_text("utf-8")) if (Path(d) / "log.json").exists() else []
+                self.assertFalse(any(x.get("method") == "session/prompt" for x in log), "檢查不可送出提問")
+            finally:
+                os.environ.pop("FAKE_ACP_AUTH", None)
+
+    def test_login_command_and_send_blocked(self):
+        from adf_desktop.app import Api
+        from adf_desktop.config import Store, agents
+        agy = next(a for a in agents() if a["id"] == "agy")
+        self.assertEqual(auth.login_command(agy), "agy")
+        self.assertTrue(agy["login_steps"])
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["ADF_DESKTOP_HOME"] = d
+            store = Store()
+            store.update_settings({"agent": "agy"})
+            api = Api(store)
+            api._auth["agy"] = {"status": "logged_out", "detail": "Please sign in"}
+            r = api.send(d, "你好")
+            self.assertEqual(r.get("auth"), "agy")
+            self.assertFalse(api._runner.busy.get(d), "未登入時不可送出")
 
 
 if __name__ == "__main__":

@@ -57,8 +57,10 @@ class ClaudeSdkAgent(BaseAgent):
                         self.session = msg.session_id
                         if not said and not error:
                             emit({"type": "notice", "text": "AI 這回合沒有回覆文字（可能是需要的操作被拒絕）。可以換個方式再問一次。"})
+                        auth = bool(error) and any(k in error.lower() for k in ("auth", "login", "oauth", "credential"))
                         emit({"type": "result", "ok": not (msg.is_error or error),
-                              "cost_usd": msg.total_cost_usd, "error": error})
+                              "cost_usd": msg.total_cost_usd, "auth": auth,
+                              "error": "Claude Code 尚未登入或登入已過期" if auth else error})
             finally:
                 self.client = None
         emit({"type": "state", "state": "error" if error else "idle"})

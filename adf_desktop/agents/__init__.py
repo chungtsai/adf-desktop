@@ -12,7 +12,7 @@ def make_agent(defn: dict, project: str, model: str | None, context: Callable[[d
         return ClaudeSdkAgent(project, model, context)
     if kind == "acp":
         from .acp import AcpAgent
-        return AcpAgent(project, list(defn["cmd"]), model, context)
+        return AcpAgent(project, list(defn["cmd"]), model, context, defn.get("label", "AI"), defn.get("login", ""))
     if kind == "mock":
         from .mock import MockAgent
         return MockAgent(project)

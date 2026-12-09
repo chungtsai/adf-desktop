@@ -28,6 +28,7 @@ async function init() {
   }
   renderProjects();
   if (S.projects.length) selectProject(S.projects[0].path);
+  checkAllAgents();
 }
 
 async function saveSettings(changes) { S.settings = await api().save_settings(changes); }
@@ -104,7 +105,7 @@ function addBot(path, text) {
   const d = addEl(path, 'msg bot', '', md(text)); d.dataset.raw = text; markTerms(d);
   chatOf(path).log.push({who: 'AI', text}); return d;
 }
-function addUser(path, text) { addEl(path, 'msg user', text); chatOf(path).log.push({who: S.settings.user_name || '我', text}); }
+function addUser(path, text) { chatOf(path).lastUser = text; addEl(path, 'msg user', text); chatOf(path).log.push({who: S.settings.user_name || '我', text}); }
 function notice(path, text) { addEl(path, 'notice', text); chatOf(path).log.push({who: '系統', text}); }
 
 async function send(text) {
@@ -113,7 +114,11 @@ async function send(text) {
   addUser(current, text); c.botMsg = null;
   c.busy = true; renderProjects(); setState('thinking');
   const r = await api().send(current, text);
-  if (r.error) { c.busy = false; renderProjects(); notice(current, '⚠ ' + r.error); setState('error'); }
+  if (r.auth) {
+    c.busy = false; renderProjects(); setState('idle');
+    notice(current, '這則訊息還沒送出：目前選的 AI 尚未登入。登入後可以一鍵重新送出。');
+    showLogin(r.auth, {text, project: current});
+  } else if (r.error) { c.busy = false; renderProjects(); notice(current, '⚠ ' + r.error); setState('error'); }
 }
 
 let renderTimer = null;
@@ -145,6 +150,7 @@ window.onAgentEvent = e => {
       if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path});
       c.busy = false; renderProjects(); if (path === current) setState(c.state);
       if (!e.ok) notice(path, `⚠ ${e.error || '執行失敗'}`);
+      if (e.auth) showLogin(S.settings.agent, {text: c.lastUser, project: path}, true);
       else if (e.cost_usd) addEl(path, 'tool', `完成（約 US$${e.cost_usd.toFixed(4)}；使用訂閱登入時算在訂閱額度內）`);
       if (path === current) loadStatus(true);
       break;
@@ -350,7 +356,9 @@ $('userName').onchange = async () => { await saveSettings({user_name: $('userNam
 $('role').onchange = () => saveSettings({role: $('role').value});
 $('agent').onchange = async () => {
   await saveSettings({agent: $('agent').value}); fillModels();
-  if (current) notice(current, `已切換到 ${$('agent').selectedOptions[0].text}。新的 AI 看不到前面的對話內容，需要的話請把重點再說一次。`);
+  if (current) notice(current, `已切換到 ${agentLabel($('agent').value)}。新的 AI 看不到前面的對話內容，需要的話請把重點再說一次。`);
+  const st = await refreshAgent($('agent').value, true);
+  if (st.status !== 'ok') showLogin(st.id);
 };
 $('model').onchange = async () => {
   const models = {...(S.settings.models || {}), [$('agent').value]: $('model').value.trim()};
@@ -392,4 +400,126 @@ $('cloneForm').onsubmit = async ev => {
   $('cloneDlg').close(); S.projects.push(r.project); S.settings.workspace = r.path.replace(/[/\\][^/\\]+$/, '');
   selectProject(r.path); notice(r.path, `已從 ${$('cloneUrl').value} clone 到 ${r.path}`);
 };
+// ---------- AI 登入狀態與引導 ----------
+const agentStatus = {};
+let loginCtx = null;  // {id, pending: {text, project}}
+const BADGE = {ok: '● 已登入', logged_out: '● 未登入（點此登入）', error: '● 無法使用', checking: '● 檢查中', not_installed: '● 未安裝'};
+const OPT_SUFFIX = {logged_out: '（未登入）', error: '（無法使用）'};
+const agentLabel = id => (S.agents.find(a => a.id === id) || {}).label || id;
+
+async function refreshAgent(id, refresh) {
+  if (id === $('agent').value) paintBadge({status: 'checking'});
+  const st = await api().agent_status(id, !!refresh);
+  agentStatus[id] = st;
+  const opt = [...$('agent').options].find(o => o.value === id);
+  const a = S.agents.find(x => x.id === id);
+  if (opt && a?.available) opt.text = a.label + (OPT_SUFFIX[st.status] || '');
+  if (id === $('agent').value) paintBadge(st);
+  return st;
+}
+function paintBadge(st) {
+  const b = $('agentBadge'); b.className = 'badge ' + st.status; b.textContent = BADGE[st.status] || st.status;
+  b.title = st.detail || '';
+}
+async function checkAllAgents() {
+  const ids = S.agents.filter(a => a.available).map(a => a.id);
+  const cur = $('agent').value;
+  await Promise.all(ids.map(id => refreshAgent(id, false).then(st => {
+    if (id === cur && st.status !== 'ok' && current)
+      loginNoticeCard(current, st);
+  })));
+}
+function loginNoticeCard(path, st) {
+  const c = addEl(path, 'card', '', `<h4></h4><p class="mute" style="margin:0 0 6px"></p>`);
+  c.querySelector('h4').textContent = `目前選的 AI「${st.label}」${st.status === 'logged_out' ? '尚未登入' : '目前無法使用'}`;
+  c.querySelector('p').textContent = '登入後就能用它對話；也可以先改用其他 AI，或先看右側不需要 AI 的進度與待確認事項。';
+  const b = document.createElement('button'); b.className = 'primary'; b.textContent = '查看登入方式';
+  b.onclick = () => showLogin(st.id); c.appendChild(b);
+}
+
+async function showLogin(id, pending, recheck) {
+  const st = recheck || !agentStatus[id] ? await refreshAgent(id, true) : agentStatus[id];
+  if (st.status === 'ok' && !pending) return;
+  loginCtx = {id, pending: pending && pending.text ? pending : null};
+  $('lgTitle').textContent = st.status === 'error' ? `${st.label} 目前無法使用` : `${st.label} 尚未登入`;
+  $('lgWhy').textContent = st.detail ? `AI 回報：${st.detail}` : '';
+  $('lgWhy').hidden = !st.detail;
+  $('lgPending').hidden = !loginCtx.pending;
+  if (loginCtx.pending) $('lgPending').textContent = `剛才的訊息「${loginCtx.pending.text.slice(0, 60)}${loginCtx.pending.text.length > 60 ? '…' : ''}」還沒送出，登入成功後可以一鍵重新送出。`;
+  $('lgSteps').innerHTML = ''; (st.login_steps || []).forEach(t => { const li = document.createElement('li'); li.textContent = t; $('lgSteps').appendChild(li); });
+  $('lgCmd').textContent = st.login_command || '（這個 AI 沒有設定登入指令，請依它的說明登入）';
+  $('lgOpen').disabled = !st.login_command; $('lgCopy').disabled = !st.login_command;
+  $('lgResult').hidden = true;
+  $('lgAltText').textContent = st.alt || '請工程師確認這台電腦已安裝並登入這個 AI 的命令列工具。';
+  const alt = $('lgAlt'); alt.innerHTML = '';
+  const others = S.agents.filter(a => a.id !== id && a.kind !== 'mock' && agentStatus[a.id]?.status === 'ok');
+  for (const a of others) {
+    const b = document.createElement('button'); b.textContent = `改用 ${a.label}`;
+    b.onclick = () => switchAgent(a.id); alt.appendChild(b);
+  }
+  if (!others.length) alt.innerHTML = '<span class="mute">目前沒有其他已登入的 AI。</span>';
+  if (!$('loginDlg').open) $('loginDlg').showModal();
+}
+
+async function switchAgent(id) {
+  $('agent').value = id; await saveSettings({agent: id}); fillModels(); paintBadge(agentStatus[id] || {status: 'checking'});
+  if (current) notice(current, `已改用 ${agentLabel(id)}。`);
+  finishLogin();
+}
+function finishLogin() {
+  const p = loginCtx?.pending; $('loginDlg').close(); loginCtx = null;
+  if (p && p.project === current) {
+    if (confirm(`要用 ${agentLabel($('agent').value)} 重新送出剛才的訊息嗎？\n\n${p.text.slice(0, 200)}`)) send(p.text);
+  }
+}
+
+async function recheckLogin() {
+  if (!loginCtx) return;
+  $('lgCheck').disabled = true; $('lgResult').hidden = false; $('lgResult').className = 'result'; $('lgResult').textContent = '檢查中…';
+  const st = await refreshAgent(loginCtx.id, true);
+  $('lgCheck').disabled = false;
+  if (st.status === 'ok') {
+    $('lgResult').className = 'result ok'; $('lgResult').textContent = `登入成功：${st.detail || st.label}`;
+    if (current) notice(current, `${st.label} 已登入，可以開始對話。`);
+    setTimeout(finishLogin, 900);
+  } else {
+    $('lgResult').className = 'result bad';
+    $('lgResult').textContent = st.status === 'logged_out'
+      ? '還沒偵測到登入。請確認終端機裡的登入流程已經完成（瀏覽器按了允許、終端機顯示成功）後再檢查一次。'
+      : `仍無法使用：${st.detail || ''}。這可能是帳號類型或權限問題，建議改用方案二或方案四。`;
+  }
+}
+
+function copyText(text) {
+  const done = () => { $('lgCopy').textContent = '已複製'; setTimeout(() => $('lgCopy').textContent = '複製指令', 1500); };
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
+  try { document.execCommand('copy'); done(); } finally { t.remove(); }
+}
+
+$('agentBadge').onclick = () => showLogin($('agent').value, null, true).then(() => {
+  if (agentStatus[$('agent').value]?.status === 'ok' && current) notice(current, `${agentLabel($('agent').value)} 已登入：${agentStatus[$('agent').value].detail || ''}`);
+});
+$('lgOpen').onclick = async () => {
+  const r = await api().open_login(loginCtx.id);
+  $('lgResult').hidden = false;
+  $('lgResult').className = 'result ' + (r.ok ? '' : 'bad');
+  $('lgResult').textContent = r.ok ? '已開啟終端機。請在終端機和瀏覽器完成登入，回到這裡後會自動重新檢查（也可以按「重新檢查」）。'
+    : `無法自動開啟終端機（${r.error || ''}）。請自己開啟終端機，貼上上面的指令執行。`;
+  loginCtx.waiting = true;
+};
+$('lgCheck').onclick = recheckLogin;
+$('lgCopy').onclick = () => copyText($('lgCmd').textContent);
+$('lgMock').onclick = () => switchAgent('mock');
+$('lgClose').onclick = () => { $('loginDlg').close(); loginCtx = null; };
+$('lgHelp').onclick = () => {
+  const st = agentStatus[loginCtx.id] || {};
+  const msg = `我在 ADF Desktop 使用 ${st.label} 時無法登入，想請你協助。\n- 狀態：${BADGE[st.status] || st.status}\n- AI 回報：${st.detail || '（無）'}\n- 登入指令：${st.login_command || '（無）'}\n- 我照「在終端機登入」做過：（是／否）`;
+  fallbackCopy(msg, () => { $('lgHelp').textContent = '已複製，可以貼給工程師或 IT'; setTimeout(() => $('lgHelp').textContent = '複製求助訊息', 2500); });
+};
+// 從終端機登入完回到 App 時自動重新檢查
+window.addEventListener('focus', () => { if (loginCtx?.waiting && $('loginDlg').open) recheckLogin(); });
 init();

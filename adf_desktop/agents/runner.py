@@ -22,6 +22,10 @@ from typing import Any, Callable
 
 Emit = Callable[[dict], None]
 
+
+class AuthRequired(RuntimeError):
+    """AI 尚未登入或登入已過期。GUI 收到 result.auth 時顯示登入引導。"""
+
 ADF_SCRIPT = "adf-project-install/scripts/"
 DENY = (
     (re.compile(r"\bgit\s+push\b"), "不允許 git push，發佈請由使用者自己決定"),
@@ -106,7 +110,9 @@ class AgentRunner:
         try:
             await agent.run(self, text, settings)
         except Exception as e:  # noqa: BLE001
-            emit({"type": "result", "ok": False, "cost_usd": None, "error": f"{type(e).__name__}: {e}"})
+            msg = str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"
+            emit({"type": "result", "ok": False, "cost_usd": None, "error": msg,
+                  "auth": isinstance(e, AuthRequired)})
             emit({"type": "state", "state": "error"})
         finally:
             self.busy[agent.project] = False

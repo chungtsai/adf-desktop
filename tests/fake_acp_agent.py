@@ -44,6 +44,8 @@ while True:
     log.append({"method": m, "params": p})
     if m == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "fake"}}})
+    elif m == "session/new" and os.path.exists(os.environ.get("FAKE_ACP_AUTH", "/nonexistent")):
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}})
     elif m == "session/new":
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s1", "modes": {
             "currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "plan"}]}}})

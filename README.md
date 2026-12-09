@@ -27,7 +27,20 @@ AI 預設**唯讀**：只能讀檔與執行 ADF 唯讀工具；寫檔要先開�
 | Grok | ACP：`grok --acp` | 支援 ACP 的 Grok CLI（指令依實際安裝調整） |
 | 模擬 | 不連 AI | 練習與自動化測試用 |
 
-找不到執行檔的 AI 會顯示「未安裝」。要改啟動指令或加入其他 ACP agent，建立 `~/.adf-desktop/agents.json`：
+找不到執行檔的 AI 會顯示「未安裝」。
+
+### 登入引導
+
+App 啟動與切換 AI 時會檢查登入狀態（不送提問、不耗額度）：Claude 用 `claude auth status`、agy 用 `agy usage`、Codex 用 `codex login status`，沒有檢查指令的 ACP agent 只建立連線不送提問。AI 選單旁的標示顯示「已登入／未登入／無法使用」。
+
+未登入時（切換 AI、送出訊息，或對話中途登入過期）會開啟登入引導，提供四個方案：
+
+1. **自己在終端機登入一次（建議）**：逐步說明、複製指令、「開啟終端機登入」（macOS 開 Terminal、Windows 開 cmd 執行登入指令），回到 App 自動重新檢查；成功後可一鍵重送剛才沒送出的訊息，不用重開 App。
+2. **改用其他已登入的 AI**。
+3. **先做不需要 AI 的事**：進度、待確認、Git、詞彙照常可用，或切到模擬練習。
+4. **請工程師或 IT 協助**：一鍵複製求助訊息（AI 名稱、狀態、錯誤訊息、登入指令，不含帳密），並說明 API 金鑰等替代做法。
+
+登入一律在使用者自己的終端機與瀏覽器完成，App 不經手也不儲存帳號密碼或金鑰。在 `agents.json` 可為自訂 AI 設定 `status_cmd`、`logged_out_match`、`login_cmd`、`login_steps`、`alt`。要改啟動指令或加入其他 ACP agent，建立 `~/.adf-desktop/agents.json`：
 
 ```json
 [
