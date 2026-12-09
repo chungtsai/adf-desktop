@@ -22,7 +22,8 @@ from .config import available
 
 def _run(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, stdin=subprocess.DEVNULL, env={**os.environ, "NO_COLOR": "1"})
+                          timeout=timeout, stdin=subprocess.DEVNULL, env={**os.environ, "NO_COLOR": "1"},
+                          **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
 
 
 def _claude_status(defn: dict) -> dict:

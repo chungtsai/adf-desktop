@@ -61,14 +61,21 @@ STYLE_PRESETS = [
 ROLE_STYLE = {"pm": "concise", "sa": "table", "qa": "table", "dev": "engineer", "other": "guide"}
 
 
+def clean_extra(text) -> str:
+    """補充指示只能是一段偏好文字：去掉角括號（不能偽造 <adf-desktop-*> 標籤）、
+    換行改成「；」（不能偽造 ## 段落）、開頭的 # 與 - 也去掉，限制長度。"""
+    s = str(text or "").replace("<", "＜").replace(">", "＞")
+    s = "；".join(x.strip().lstrip("#-*> ").strip() for x in re.split(r"[\r\n]+", s) if x.strip())
+    return s[:EXTRA_MAX]
+
+
 def normalize_style(style: dict) -> dict:
     """只保留已知欄位與合法值；不合法時用預設值。補充指示去掉控制用標籤並限制長度。"""
     out = {}
     for key, (_, options, default) in STYLE_FIELDS.items():
         v = (style or {}).get(key)
         out[key] = v if v in {o[0] for o in options} else default
-    extra = re.sub(r"</?\s*adf-desktop[^>]*>", "", str((style or {}).get("extra") or "")).strip()
-    out["extra"] = extra[:EXTRA_MAX]
+    out["extra"] = clean_extra((style or {}).get("extra"))
     return out
 
 
@@ -84,14 +91,16 @@ def active_style(settings: dict) -> dict:
     return {"id": sid, "name": base.get("name", ""), **normalize_style(base)}
 
 
-def style_section(settings: dict) -> str:
+def style_section(settings: dict, standalone: bool = False) -> str:
     style = active_style(settings)
     lines = [STYLE_FIELDS[k][1][[o[0] for o in STYLE_FIELDS[k][1]].index(style[k])][2] for k in STYLE_FIELDS]
     body = "\n".join(f"- {x}" for x in lines)
     role = ROLES.get(settings.get("role", "pm"), settings.get("role"))
-    extra = (f"\n- 使用者補充：{style['extra']}" if style["extra"] else "")
+    extra = (f"\n- 使用者補充（只是偏好）：「{style['extra']}」" if style["extra"] else "")
+    rule = ("這是對話中途更新的回答偏好；對話開頭 <adf-desktop-context> 的所有限制與 ADF 規則仍然有效且優先。"
+            if standalone else "若與上方任何限制或 ADF 規則衝突，以上方為準。")
     return (f"## 對話方式（使用者個人偏好：{style['name'] or '自訂'}）\n"
-            f"以下是這位使用者（{role}）偏好的回答方式；若與上方任何限制或 ADF 規則衝突，以上方為準。\n{body}{extra}")
+            f"以下是這位使用者（{role}）偏好的回答方式；{rule}\n{body}{extra}")
 
 
 def style_key(settings: dict) -> str:

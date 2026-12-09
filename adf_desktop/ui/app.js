@@ -352,7 +352,8 @@ function renderMods() {
     (!f.cur || (f.cur === '__none' ? !m.current_key : m.current_key === f.cur)) &&
     (!f.done || m.stages.some(s => s.key === f.done && s.state === 'done')) &&
     (!f.verdict || m.verdict === f.verdict));
-  if (f.sort === 'recent') list = [...list].sort((a, b) => (ma[b.id]?.last?.time || '').localeCompare(ma[a.id]?.last?.time || ''));
+  const ts = m => Date.parse(ma[m.id]?.last?.time || '') || 0;  // 帶時區的時間要換成時間點再比，不能比字串
+  if (f.sort === 'recent') list = [...list].sort((a, b) => ts(b) - ts(a));
   if (f.sort === 'percent') list = [...list].sort((a, b) => (a.percent ?? 0) - (b.percent ?? 0));
   $('qCount').textContent = list.length === r.report.modules.length ? '' : `符合 ${list.length} / ${r.report.modules.length} 個 Module`;
   const box = $('mods'); box.innerHTML = '';
@@ -367,16 +368,22 @@ function renderMods() {
       <div class="btnrow" style="margin:6px 0 0"><button class="nd">查看節點</button><button class="ask">問 AI 這個 Module</button><button class="iss">看待確認事項</button></div>`;
     d.querySelector('.name').textContent = m.name || m.id;
     d.querySelector('.tag.gray').textContent = m.work_type + (m.intents.length ? '＋' + m.intents.join('、') : '');
-    const doneN = m.stages.filter(s => s.state === 'done').length;
-    d.querySelector('.id').textContent = `${m.id}・完成 ${doneN}/${m.stages.length} 個節點（${m.percent ?? 0}%）・目前：${m.current || '全部完成'}`;
+    const doneN = m.done ?? m.stages.filter(s => s.state === 'done').length, totalN = m.total ?? m.stages.length;
+    d.querySelector('.id').textContent = `${m.id}・完成 ${doneN}/${totalN} 個節點（${m.percent ?? 0}%）・目前：${m.current || '全部完成'}`;
     const info = ma[m.id], last = d.querySelector('.last');
-    if (info?.last) { last.textContent = `最後異動：${fmtTime(info.last.time)}・${info.last.author}`; last.title = commitTip(info.last); }
+    if (info?.last?.boundary) { last.textContent = `最後異動：無法確定（淺層 clone 只保留 ${fmtTime(info.last.time)} 之後的紀錄）`; last.title = '淺層 clone 的起點提交看起來「新增了所有檔案」，作者與時間不代表真正的異動。可以請工程師執行 git fetch --unshallow 取得完整紀錄。'; }
+    else if (info?.last) { last.textContent = `最後異動：${fmtTime(info.last.time)}・${info.last.author}`; last.title = commitTip(info.last); }
     else if (act.git && !act.error) last.textContent = '最後異動：尚未提交到 git';
     if (info?.local_changes) {
       const b = document.createElement('span'); b.className = 'local'; b.textContent = `本機 ${info.local_changes} 個檔案未提交`;
       b.title = '這些修改還在這台電腦上，提交並推送前其他人看不到'; last.append(' ', b);
     }
-    d.querySelector('.why').textContent = m.next ? `建議下一步：${m.next}（${m.next_reason || ''}）` : '';
+    const why = d.querySelector('.why');
+    if (m.next) {
+      why.textContent = `建議下一步：${m.next_label || m.next}・${m.who || ''}`;
+      const sub = document.createElement('div'); sub.className = 'mute';
+      sub.textContent = `${m.next_reason_text || ''}（ADF Skill：${m.next}）`; why.appendChild(sub);
+    }
     d.querySelector('.ask').onclick = async () => send(await api().module_prompt(m.id));
     d.querySelector('.iss').onclick = () => { showTab('issues'); $('issueFilter').value = m.id; renderIssues(); };
     d.querySelector('.nd').onclick = () => toggleNodes(path, m, d);
@@ -404,18 +411,19 @@ async function toggleNodes(path, m, d, keep) {
     row.querySelector('.st').textContent = isCur ? '目前' : (STAGE_TEXT[s.state] || s.state);
     const w = row.querySelector('.when');
     if (s.state !== 'pending' && s.local_only) { w.textContent = '本機已更新，尚未提交'; w.classList.add('local'); }
+    else if (s.state !== 'pending' && s.since?.boundary) { w.textContent = '完成時間無法確定（淺層 clone）'; w.title = commitTip(s.since); }
     else if (s.state !== 'pending' && s.since) { w.textContent = `${SINCE_TEXT[s.state] || '更新'} ${fmtTime(s.since.time)}・${s.since.author}`; w.title = commitTip(s.since); }
     box.appendChild(row);
     if (isCur) {
       const n = document.createElement('div'); n.className = 'node-next';
       n.innerHTML = '<span></span> <button class="link">問 AI 這個節點要做什麼</button>';
-      n.querySelector('span').textContent = s.skill ? `建議使用 ${s.skill}` : (m.next ? `建議：${m.next}` : '');
+      n.querySelector('span').textContent = `${m.who || ''}${s.skill ? `（ADF Skill：${s.skill}）` : ''}`;
       n.querySelector('button').onclick = () => send(`Module「${m.id}」目前在「${s.label}」節點。請用白話說明這個節點要完成什麼、需要誰做什麼、完成的判斷標準，以及建議使用的 ADF Skill。`);
       markTerms(n.querySelector('span')); box.appendChild(n);
     }
   }
   if (!t.git) box.insertAdjacentHTML('beforeend', '<p class="mute">這個資料夾不是 Git repository，無法顯示完成時間。</p>');
-  else if (t.shallow) box.insertAdjacentHTML('beforeend', '<p class="mute">淺層 clone：較早的完成時間可能是 clone 時最早的那個提交。</p>');
+  else if (t.shallow) box.insertAdjacentHTML('beforeend', '<p class="mute">淺層 clone：只保留部分歷史，較早完成的節點無法確定時間。</p>');
 }
 async function openReport(external) {
   notice(current, '正在產生報表網頁（report.mjs --out，離線單檔）…');

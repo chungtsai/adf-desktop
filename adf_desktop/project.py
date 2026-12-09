@@ -6,8 +6,11 @@ App 不另抄規則，ADF 升版時跟著專案的版本走。
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
+
+from . import gitops
 
 SKILL_DIRS = (".claude/skills", ".agents/skills")
 MODULE_ROOTS = (".", "adf")
@@ -16,7 +19,7 @@ INSTALL = "adf-project-install"
 
 def _run(cmd: list[str], cwd: str | Path | None = None, timeout: int = 180) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout)
+                          errors="replace", timeout=timeout, **gitops.NO_WINDOW)
 
 
 def detect(path: str | Path) -> dict:
@@ -49,7 +52,7 @@ def detect(path: str | Path) -> dict:
     return {"path": str(project), "name": project.name, "state": state, "skills_dir": skills,
             "agent_skill_dirs": [d for d in SKILL_DIRS if (project / d).is_dir()],
             "version": version, "ref": ref, "module_root": module_root, "modules": modules,
-            "git": (project / ".git").exists()}
+            "git": gitops.is_repo(project)}
 
 
 def _script(info: dict, name: str) -> Path:
@@ -87,7 +90,8 @@ def summarize(data: dict) -> dict:
             "current_key": prog.get("current"),
             "work_type": wi.get("type") or m.get("origin"), "intents": wi.get("intents") or [],
             "title": wi.get("title"),
-            "percent": prog.get("percent"), "current": current, "stages": stages,
+            "percent": prog.get("percent"), "done": prog.get("done"), "total": prog.get("total"),
+            "current": current, "stages": stages,
             "review": (m.get("review") or {}).get("status"),
             "verdict": gate.get("verdict"), "verdict_text": VERDICT_TEXT.get(gate.get("verdict"), gate.get("verdict")),
             "next": (m.get("next") or {}).get("skill"), "next_reason": (m.get("next") or {}).get("reason"),
@@ -96,12 +100,60 @@ def summarize(data: dict) -> dict:
     return {"totals": data.get("totals", {}), "generated_at": data.get("generated_at"), "modules": modules}
 
 
-def issues(data: dict) -> list[dict]:
+# ---- 給非工程使用者的下一步說明 ----
+RAW_TEXT = {"done": "完成", "passed": "通過", "pending": "未開始", "in_progress": "進行中", "in_review": "審查中",
+            "failed": "失敗", "not_applicable": "不適用", "blocked": "阻擋"}
+
+
+def plain_reason(text: str | None) -> str:
+    """report.mjs 的 next.reason 中的英文狀態值與 Stage 換成中文（只換字，不改判斷）。"""
+    out = re.sub(r"\s*\bStages?\b\s*", "階段", str(text or ""))
+    for k, v in RAW_TEXT.items():
+        out = re.sub(rf"(?<![\w-]){k}(?![\w-])", v, out)
+    return out
+
+
+def next_label(m: dict) -> str:
+    """下一步的白話名稱：有目前節點就用節點名稱；節點都完成時（report 建議結案預檢）稱為「結案」。"""
+    stages = m.get("stages", [])
+    cur = next((s for s in stages if s["key"] == m.get("current_key")), None)
+    if cur:
+        return cur["label"]
+    st = next((s for s in stages if s.get("skill") and s.get("skill") == m.get("next")), None)
+    return st["label"] if st else ("結案" if m.get("next") else "")
+
+
+def who_next(m: dict) -> str:
+    """下一步由誰做（依結案預檢結論與目前節點狀態，不另判斷 ADF 規則）。"""
+    cur = next((s for s in m.get("stages", []) if s["key"] == m.get("current_key")), None)
+    if m.get("verdict") == "BLOCKED":
+        return "先處理被阻擋的事項（看「待確認」分頁），通常需要工程師"
+    if cur and cur["state"] == "review":
+        return "等待 Human 審查核准"
+    if cur and cur["state"] == "failed":
+        return "請工程師找出原因修正後重做"
+    if cur:
+        return "可以請 AI 或工程師執行"
+    if m.get("verdict") == "HUMAN_REQUIRED":
+        return "等待 Human 確認後才能結案"
+    return "可以請工程師執行結案"
+
+
+def friendly(summary: dict, info: dict | None = None) -> dict:
+    for m in summary.get("modules", []):
+        m["next_label"] = next_label(m)
+        m["next_reason_text"] = plain_reason(m.get("next_reason"))
+        m["who"] = who_next(m)
+    return summary
+
+
+def issues(data: dict, module_root: str | None = ".") -> list[dict]:
     """需要人知道或決定的事項：結案預檢未通過的 Gate、ERROR／WARN 發現、Blocker、未回答的審查問題。"""
     out: list[dict] = []
     for m in data.get("modules", []):
         mid = m.get("id")
-        base = m.get("path")  # Module 資料夾（相對於 Module 根目錄），finding 的 file 相對於它
+        # finding 的 file 相對於 Module 資料夾；report 的 path 相對於 Module 根目錄，換成相對於專案
+        base = (Path(module_root or ".") / m["path"]).as_posix() if m.get("path") else None
         for b in m.get("blockers") or []:
             text = b if isinstance(b, str) else json.dumps(b, ensure_ascii=False)
             out.append({"key": f"{mid}:blocker:{text[:60]}", "module": mid, "kind": "blocker", "level": "BLOCKED",
@@ -173,7 +225,7 @@ def stage_values(info: dict, keys: list[str], texts: list[str]) -> list[dict | N
         return []
     p = subprocess.run(["node", str(TIMELINE_JS), str(_script(info, "module-check.mjs"))],
                        input=json.dumps({"keys": keys, "texts": texts}), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=60)
+                       encoding="utf-8", errors="replace", timeout=60, **gitops.NO_WINDOW)
     if p.returncode != 0:
         raise RuntimeError((p.stderr or p.stdout)[-800:] or "無法解析 manifest 歷史")
     return json.loads(p.stdout)
@@ -206,15 +258,15 @@ def timeline(stages: list[dict], commits: list[dict], values: list[dict | None],
 
 
 def module_timeline(info: dict, module: dict) -> dict:
-    from . import gitops
     rel = gitops.module_dir(info.get("module_root"), module["id"]) + "/manifest.yaml"
     stages = module.get("stages") or []
-    if not info.get("git"):
+    repo = gitops.repo_info(info["path"])
+    if repo is None:
         return {"git": False, "stages": [{**s, "since": None, "local_only": False} for s in stages]}
-    commits, texts = gitops.file_history(info["path"], rel)
+    commits, texts = gitops.file_history(info["path"], rel, boundaries=repo["boundaries"])
     keys = [s["key"] for s in stages]
     values = stage_values(info, keys, texts) if texts else []
     head_values = values[0] if values else None
     # HEAD 的 manifest 與工作區內容不同、但節點值相同時仍視為已提交；只有值不同才是 local_only
     return {"git": True, "stages": timeline(stages, commits, values, head_values),
-            "commits": len(commits), "shallow": (Path(info["path"]) / ".git" / "shallow").exists()}
+            "commits": len(commits), "shallow": repo["shallow"]}

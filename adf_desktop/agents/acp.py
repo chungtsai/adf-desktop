@@ -253,7 +253,7 @@ class AcpAgent(BaseAgent):
             self.sent_context, self.sent_style = True, key
         elif key != self.sent_style:
             # 情境只在第一則送出；對話中改了對話方式（或角色）時，下一則前面補上新的說明，不用重開對話
-            prompt = f"<adf-desktop-style>\n{prompts.style_section(settings)}\n</adf-desktop-style>\n\n{text}"
+            prompt = f"<adf-desktop-style>\n{prompts.style_section(settings, standalone=True)}\n</adf-desktop-style>\n\n{text}"
             self.sent_style = key
         res = await self.request("session/prompt", {"sessionId": self.sid,
                                                     "prompt": [{"type": "text", "text": prompt}]}, timeout=None)

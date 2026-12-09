@@ -87,6 +87,9 @@ class Api:
         if not name:
             return {"error": "請為這個對話方式取個名字"}
         customs = [c for c in self._store.settings.get("chat_styles") or [] if isinstance(c, dict)]
+        if any(c.get("name") == name and c.get("id") != style.get("id") for c in customs) or \
+                any(p["name"] == name for p in prompts.STYLE_PRESETS):
+            return {"error": f"已經有叫「{name}」的對話方式，請換個名字"}
         sid = style.get("id") if any(c.get("id") == style.get("id") for c in customs) else None
         if not sid:
             n = 1 + max([int(c["id"].split("-")[1]) for c in customs
@@ -99,7 +102,7 @@ class Api:
 
     def delete_chat_style(self, style_id: str) -> dict:
         s = self._store.settings
-        customs = [c for c in s.get("chat_styles") or [] if c.get("id") != style_id]
+        customs = [c for c in s.get("chat_styles") or [] if isinstance(c, dict) and c.get("id") != style_id]
         changes = {"chat_styles": customs}
         if s.get("chat_style") == style_id:
             changes["chat_style"] = ""
@@ -137,8 +140,8 @@ class Api:
             data = proj.raw_report(info)
         except Exception as e:  # noqa: BLE001
             return {"info": info, "error": str(e)}
-        self._reports[path] = summary = proj.summarize(data)
-        items = proj.issues(data)
+        self._reports[path] = summary = proj.friendly(proj.summarize(data), info)
+        items = proj.issues(data, info.get("module_root"))
         history = responses.latest_by_issue(path)
         for it in items:
             it["responses"] = history.get(it["key"], [])

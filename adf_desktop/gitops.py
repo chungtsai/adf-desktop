@@ -8,12 +8,43 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 URL_RE = re.compile(r"^(https://|ssh://|git@[\w.-]+:|file://|/|~)")
+# Windows 以 pythonw 啟動時，子程序不要彈出主控台視窗
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+_ENV = {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}  # 不讓 git 在背景卡在輸入帳密
 
 
 def _git(args: list[str], cwd: str | Path | None = None, timeout: int = 120) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}  # 不讓 git 在背景卡在輸入帳密
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout, env=env)
+                          errors="replace", timeout=timeout, env={**os.environ, **_ENV}, **NO_WINDOW)
+
+
+def repo_info(path: str | Path) -> dict | None:
+    """專案是否在 git 工作區內（可以是 repo 的子資料夾或 worktree）。
+
+    prefix：專案相對於 repo 根目錄的路徑（git status 的路徑以 repo 根目錄為準）；
+    boundaries：淺層 clone 的邊界提交（這些提交看起來「新增了所有檔案」，作者與時間不代表真正的異動）。
+    """
+    if not Path(path).is_dir():
+        return None
+    p = _git(["rev-parse", "--is-inside-work-tree", "--show-prefix", "--is-shallow-repository",
+              "--git-path", "shallow"], cwd=path, timeout=30)
+    lines = p.stdout.split("\n")
+    if p.returncode != 0 or len(lines) < 4 or lines[0].strip() != "true":
+        return None
+    shallow = lines[2].strip() == "true"
+    boundaries: set[str] = set()
+    if shallow:
+        f = Path(lines[3].strip())
+        f = f if f.is_absolute() else Path(path) / f
+        try:
+            boundaries = set(f.read_text().split())
+        except OSError:
+            pass
+    return {"prefix": lines[1].strip(), "shallow": shallow, "boundaries": boundaries}
+
+
+def is_repo(path: str | Path) -> bool:
+    return repo_info(path) is not None
 
 
 def repo_name(url: str) -> str:
@@ -46,7 +77,7 @@ def clone(url: str, parent: str, name: str | None = None) -> dict:
 
 
 def status(path: str) -> dict:
-    if not (Path(path) / ".git").exists():
+    if not is_repo(path):
         return {"git": False}
     p = _git(["status", "--porcelain=v1", "-b"], cwd=path)
     if p.returncode != 0:
@@ -97,10 +128,17 @@ def _commit(line: str) -> dict | None:
     return c
 
 
-def last_commit(path: str, rel: str | None = None) -> dict | None:
+def _mark(c: dict | None, boundaries: set[str]) -> dict | None:
+    if c is not None:
+        c["boundary"] = c["hash"] in boundaries
+    return c
+
+
+def last_commit(path: str, rel: str | None = None, boundaries: set[str] | None = None) -> dict | None:
+    """最後一次提交。rel 相對於專案資料夾（git 的 pathspec 以目前資料夾為準）。"""
     args = ["log", "-1", f"--format={_FMT}"] + (["--", rel] if rel else [])
     p = _git(args, cwd=path)
-    return _commit(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+    return _mark(_commit(p.stdout), boundaries or set()) if p.returncode == 0 and p.stdout.strip() else None
 
 
 def module_dir(module_root: str | None, module_id: str) -> str:
@@ -108,7 +146,8 @@ def module_dir(module_root: str | None, module_id: str) -> str:
     return (Path(module_root or ".") / "modules" / module_id).as_posix()
 
 
-def _status_paths(path: str, rel: str) -> list[str]:
+def _status_paths(path: str, rel: str, prefix: str = "") -> list[str]:
+    """rel 底下有變動的檔案（相對於專案資料夾）。porcelain 的路徑以 repo 根目錄為準，扣掉 prefix。"""
     p = _git(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", rel],
              cwd=path)
     if p.returncode != 0:
@@ -118,8 +157,10 @@ def _status_paths(path: str, rel: str) -> list[str]:
     while i < len(items):
         it = items[i]
         if len(it) > 3:
-            out.append(it[3:])
-            if it[0] in "RC":  # rename／copy 後面接原路徑
+            f = it[3:]
+            if f.startswith(prefix):
+                out.append(f[len(prefix):])
+            if "R" in it[:2] or "C" in it[:2]:  # rename／copy（暫存區或工作區）後面接原路徑
                 i += 1
         i += 1
     return out
@@ -127,7 +168,7 @@ def _status_paths(path: str, rel: str) -> list[str]:
 
 def state_key(path: str) -> str | None:
     """工作區狀態摘要（HEAD＋git status），作為快取鍵；不是 git repo 時回傳 None。"""
-    if not (Path(path) / ".git").exists():
+    if not is_repo(path):
         return None
     head = _git(["rev-parse", "HEAD"], cwd=path).stdout.strip()
     st = _git(["status", "--porcelain=v1", "--untracked-files=all"], cwd=path).stdout
@@ -136,30 +177,32 @@ def state_key(path: str) -> str | None:
 
 def module_activity(path: str, module_root: str | None, modules: list[str]) -> dict:
     """專案與每個 Module 的最後一次提交（時間、帳號）與本機未提交的檔案數。不修改專案。"""
-    if not (Path(path) / ".git").exists():
+    repo = repo_info(path)
+    if repo is None:
         return {"git": False}
+    b = repo["boundaries"]
     rels = {m: module_dir(module_root, m) for m in modules}
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(modules)))) as pool:
-        lasts = dict(zip(rels, pool.map(lambda r: last_commit(path, r), rels.values())))
+        lasts = dict(zip(rels, pool.map(lambda r: last_commit(path, r, b), rels.values())))
     root = (Path(module_root or ".") / "modules").as_posix()
-    changed = _status_paths(path, root)
+    changed = _status_paths(path, root, repo["prefix"])
     out = {}
     for m, rel in rels.items():
         prefix = rel + "/"
         out[m] = {"last": lasts[m], "local_changes": sum(1 for f in changed if f.startswith(prefix))}
-    return {"git": True, "project": last_commit(path), "modules": out,
-            "shallow": (Path(path) / ".git" / "shallow").exists()}
+    return {"git": True, "project": last_commit(path, ".", b), "modules": out, "shallow": repo["shallow"]}
 
 
-def file_history(path: str, rel: str, limit: int = 200) -> tuple[list[dict], list[str]]:
-    """某個檔案的提交歷史（新到舊）與每個版本的內容。"""
+def file_history(path: str, rel: str, limit: int = 200,
+                 boundaries: set[str] | None = None) -> tuple[list[dict], list[str]]:
+    """某個檔案的提交歷史（新到舊）與每個版本的內容。rel 相對於專案資料夾。"""
     p = _git(["log", f"-n{limit}", f"--format={_FMT}", "--", rel], cwd=path)
-    commits = [c for c in map(_commit, p.stdout.splitlines()) if c]
+    commits = [_mark(c, boundaries or set()) for c in map(_commit, p.stdout.splitlines()) if c]
     if not commits:
         return [], []
-    req = "".join(f"{c['hash']}:{rel}\n" for c in commits).encode()
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    q = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input=req, capture_output=True, timeout=120, env=env)
+    req = "".join(f"{c['hash']}:./{rel}\n" for c in commits).encode()  # ./ ＝相對於 cwd（專案可能是 repo 子資料夾）
+    q = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input=req, capture_output=True, timeout=120,
+                       env={**os.environ, **_ENV}, **NO_WINDOW)
     data, texts, pos = q.stdout, [], 0
     for _ in commits:
         nl = data.index(b"\n", pos)

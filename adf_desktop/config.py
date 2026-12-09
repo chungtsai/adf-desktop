@@ -8,10 +8,13 @@
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
 import shutil
+import tempfile
+import threading
 from pathlib import Path
 
 
@@ -28,11 +31,23 @@ def load_json(path: Path, default):
         return default
 
 
+_SAVE_LOCK = threading.Lock()
+
+
 def save_json(path: Path, data) -> None:
+    """原子寫入。pywebview 會在不同執行緒同時呼叫 API，所以序列化寫入，且暫存檔名不重複。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
-    tmp.replace(path)
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    with _SAVE_LOCK:
+        fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
 
 
 ROLES = {
@@ -149,6 +164,7 @@ class Store:
         self.dir = app_dir()
         self.projects: list[dict] = load_json(self.dir / "projects.json", [])
         self.settings: dict = {**DEFAULT_SETTINGS, **load_json(self.dir / "settings.json", {})}
+        self._lock = threading.RLock()
 
     def add_project(self, path: str) -> dict:
         p = str(Path(path).resolve())
@@ -165,8 +181,9 @@ class Store:
         save_json(self.dir / "projects.json", self.projects)
 
     def update_settings(self, changes: dict) -> dict:
-        for k, v in changes.items():
-            if k in DEFAULT_SETTINGS:
-                self.settings[k] = v
-        save_json(self.dir / "settings.json", self.settings)
-        return self.settings
+        with self._lock:
+            for k, v in changes.items():
+                if k in DEFAULT_SETTINGS:
+                    self.settings[k] = v
+            save_json(self.dir / "settings.json", self.settings)
+            return dict(self.settings)
