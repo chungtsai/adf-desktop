@@ -547,7 +547,7 @@ PoC 期間的發現：
 | 網址 | `[文字](https://…)`、裸露的 `https://…` | 以系統預設瀏覽器開啟（只接受 `http`、`https`、`mailto`）；滑過顯示完整網址 |
 | 專案內的 `.md` 檔 | Markdown 連結、行內程式碼或文字中的相對路徑，例 `modules/admin-auth/specification.md`、`spec/business-rules.md:42` | 在 App 內「文件檢視器」開啟，可切換**預覽／編輯** |
 | 專案內其他文字檔 | `.yaml`、`.json`、`.java`、`.sql`、`.jsp` 等 | 文件檢視器唯讀顯示，捲到指定行並標示；另有「用預設程式開啟」 |
-| 圖片、PDF、Office 等 | 副檔名 | 以系統預設程式開啟 |
+| 圖片、PDF、Office 等 | 副檔名（允許清單） | 以系統預設程式開啟；可執行檔、指令碼與捷徑一律不開，資料夾改為在 Finder／檔案總管中顯示 |
 | 找不到或在專案外 | 解析後不存在，或 realpath 不在專案目錄內 | 不做成連結，維持一般文字（滑過說明「找不到檔案」） |
 
 - 路徑解析：先以專案根目錄、再以 Module 根目錄（`info.module_root`）解析；支援 `檔案:行號`、`檔案#L42` 與 md 內的 `#標題` 錨點。拒絕 `..` 跳出專案與 symlink 逃逸（與 `project.mjs` 的原則一致）。
@@ -572,10 +572,12 @@ PoC 期間的發現：
 
 **新增 API**（程式放 `adf_desktop/files.py`）：
 
-- `resolve_links(path, candidates)` → 每個候選回傳 `{kind: url|file|missing|outside, rel, line, anchor, ext}`
-- `open_external(url)`、`open_with_system(path, rel)`
-- `read_file(path, rel)` → `{text, sha, encoding, bom, eol, editable, readonly_reason, module, review_status}`（預覽上限 2 MB，超過只提供用預設程式開啟）
-- `save_file(path, rel, text, base_sha)` → `{ok, backup}` 或 `{conflict, current_text, current_sha}`
+- `resolve_links(path, candidates)` → 每個候選回傳 `{kind: url|file|anchor|missing|outside|invalid, rel, line, anchor, viewer, ext, reason}`；`viewer` 是 `md|text|system|dir|blocked`
+- `open_external(url)`、`open_with_system(path, rel)`（只開允許清單，否則回 `{ok: false, blocked, error}`）、`reveal_in_folder(path, rel)`
+- `read_file(path, rel)` → `{text, sha, encoding, encoding_label, bom, eol, mixed_eol, editable, readonly_reason, can_system_open, module, review_status}`（預覽上限 2 MB，超過只提供用預設程式開啟）
+- `diff_file(path, rel, text)` → `{diff}`（目前檔案與 text 的 unified diff，儲存前預覽與衝突時比較用）
+- `save_file(path, rel, text, base_sha, force=False)` → `{ok, backup, sha, diff}` 或 `{conflict, current_text, current_sha}` 或 `{error}`
+- `restore_backup(path, rel, base_sha, force=False)` → `{ok, sha, diff}`（「復原上一版」，同樣檢查外部修改）
 
 ### 12.7 實作順序與測試
 
@@ -605,14 +607,15 @@ PoC 期間的發現：
 | 12.4 最後異動 | ✅ 已實作 | `gitops.module_activity`、`Api.module_activity`（以 HEAD＋`git status` 快取） | 暫存 repo 指定作者與時間的單元測試；sample 3 個 Module 約 0.06 秒 |
 | 12.5 節點查詢 | ✅ 已實作 | `adf_desktop/scripts/timeline.mjs`、`project.timeline`／`module_timeline`、進度分頁查詢列與「查看節點」 | 純邏輯測試（退回再完成、無法解析的版本、未提交）、暫存 repo 測試、畫面自測 |
 | 12.2 對話策略 | ✅ 已實作 | `prompts.STYLE_FIELDS`／`STYLE_PRESETS`／`style_section`、`Api.save_chat_style`／`delete_chat_style`／`style_preview`、ACP 以 `style_key` 判斷補送；工具列「對話方式」與設定對話框 | 單元測試（角色預設、欄位驗證、補充指示清理、偏好在限制之後、存取刪除、ACP 只在策略或角色改變時補送）；畫面自測（模擬 AI 回覆顯示目前策略） |
-| 12.6 連結開啟與唯讀預覽 | ✅ 已實作（編輯留待第 5 步） | `adf_desktop/files.py`（`resolve`／`read_file`／`read_image`／`open_external`／`open_with_system`）、`md.js` 輸出 `data-href`／`data-src`、`app.js` 的 `linkify` 與文件檢視器 | 單元測試（網址 scheme、行號／`#L`／錨點、Module 根目錄與 Module 資料夾相對路徑、`..`／symlink／專案外、二進位與 2 MB 上限、BOM 與換行、md 不輸出 `href`／`src`）；畫面自測（對話中的檔案與網址連結、原始內容第 12 行標示、預覽、多頁籤） |
-| 12.3、12.6 編輯、12.1 | 未開始 | | |
+| 12.6 連結開啟與唯讀預覽 | ✅ 已實作 | `adf_desktop/files.py`（`resolve`／`read_file`／`read_image`／`open_external`／`open_with_system`）、`md.js` 輸出 `data-href`／`data-src`、`app.js` 的 `linkify` 與文件檢視器 | 單元測試（網址 scheme、行號／`#L`／錨點、Module 根目錄與 Module 資料夾相對路徑、`..`／symlink／專案外、二進位與 2 MB 上限、BOM 與換行、md 不輸出 `href`／`src`）；畫面自測（對話中的檔案與網址連結、原始內容第 12 行標示、預覽、多頁籤） |
+| 12.6 md 編輯 | ✅ 已實作 | `files.read_file`（`sha`、編碼、BOM、換行、`editable`）、`diff_file`／`save_file`／`restore_backup`／`reveal_in_folder`、`Api.read_file` 補 `review_status`；文件檢視器「預覽／編輯／並排／原始內容」、差異對話框（`#diffDlg`） | 單元測試（唯讀路徑、UTF-8 BOM＋CRLF 與 Big5 保留、無法表示的字拒存、外部修改回傳衝突與仍要覆蓋、備份與復原、保留 20 份、系統開啟允許清單、UNC、遠端圖片、同頁錨點、括號網址）；畫面自測（見 12.8.2） |
+| 12.3、12.1 | 未開始 | | |
 
 實作補充：
 - `report.mjs` 的 Stage `state` 實際只有 `done`／`review`／`failed`／`na`／`pending`；卡片色塊補上 `failed`、`na` 與目前節點外框。
 - 未開始（`pending`）的節點不顯示時間，只有完成、送審、失敗、不適用顯示「進入此狀態」的提交。
 - 「目前節點」篩選多一個「全部完成」選項（`progress.current` 為空）。
-- 連結：文件檢視器這一步提供「預覽／原始內容」兩種唯讀模式；帶行號開啟時直接顯示原始內容並標示該行。App 頁面中沒有可點擊的 `href`，另以全域點擊攔截確保視窗不會被導走。（檢查發現：md 圖片目前仍會讀取遠端 https 網址，且 `index.html` 沒有 CSP，留待第 5 步修正。）`md.js` 同時補上引用區塊（`>`），並讓粗體可以跨過行內程式碼。
+- 連結：文件檢視器這一步提供「預覽／原始內容」兩種唯讀模式；帶行號開啟時直接顯示原始內容並標示該行。App 頁面中沒有可點擊的 `href`，另以全域點擊攔截確保視窗不會被導走（沒有另外攔截 pywebview 視窗的導覽）。md 圖片只載入專案內的檔案（轉成 data URL），網路圖片改成「［網路圖片：…］」連結、點了才用瀏覽器開啟；`index.html` 有 CSP（見 12.8.2），頁面不會從外部載入資源。`md.js` 同時補上引用區塊（`>`），並讓粗體可以跨過行內程式碼。
 - 待確認事項的檔案位置以該 Module 資料夾為基準解析；sample 專案的 finding 指向的檔案（缺少的測試報告等）本來就不存在，所以不會變成連結。
 - 對話策略：工具列下拉的預設項目是「依角色（範本名稱）」，改角色時跟著變；以內建範本為基礎修改時一律另存成「我的」策略。補送的說明也包含目前角色，所以對話中改角色同樣會在下一則生效。
 
@@ -633,6 +636,33 @@ PoC 期間的發現：
 | 自訂對話方式可以重名 | 與其他自訂或範本同名時拒絕 |
 | Windows 上子程序會閃主控台視窗 | `subprocess` 加 `CREATE_NO_WINDOW`（git、node、登入狀態檢查） |
 | 節點完成數與百分比不一致 | 完成數改用 `report.mjs` 的 `done`／`total`（不適用的節點不算） |
+
+### 12.8.2 第 5 步：md 編輯與文件檢視器的修正
+
+**與 12.6 設計的差異**：
+
+- 模式是「預覽／編輯／並排／原始內容」四種（原始內容保留給帶行號開啟時標示該行）。
+- 唯讀清單直接 import `agents.runner.WRITE_PATH_DENY`（以實際路徑比對、不分大小寫，經 symlink 指進 `.adf/` 也擋）。規則表的 `deny_paths` 還沒有實作，所以沒有納入。
+- 編碼：UTF-8（含 BOM）、UTF-16（有 BOM）與 Big5（cp950，解碼後再編碼與原檔逐位元組相同才採用）可以編輯；其他無法確定的編碼只能唯讀。輸入原編碼無法表示的字時拒絕儲存並指出是哪個字。混用 LF／CRLF 的檔案儲存後統一成較多的那種，儲存前的確認會說明。
+- 「復原上一版」寫回最近一份與目前內容不同的備份；寫回前也先備份目前內容，所以復原本身也能再復原（連按兩次等於來回切換）。備份放在 `~/.adf-desktop/backups/<專案名>-<雜湊>/<路徑雜湊>/`，資料夾內的 `path.txt` 記錄原檔位置。
+- 「AI 正在處理且已允許寫檔」的提醒在儲存前以確認框詢問；有未儲存修改時，切換專案也會詢問，但修改會保留在原專案的文件頁籤中（切回來可以繼續）。關閉 App 視窗時沒有詢問（pywebview 沒有每個視窗的關閉前確認，留待之後）。
+- 儲存後在對話中留下「已儲存（尚未提交到 git）」提示，並重新整理進度（含最後異動與未提交數）與 Git 分頁；「請 AI 檢查這次修改」把 diff（超過 8000 字截斷）放進一則訊息，請 AI 只說明、先不修改。
+
+**檢查與驗收問題的修正**：
+
+| 問題 | 修正 |
+|---|---|
+| 點連結會用系統程式開啟 `.app`、`.exe`、`.lnk`、`.bat`、`.cmd`、`.command` 等 | `files.SYSTEM_OPEN_EXT` 允許清單（圖片、PDF、Office／ODF、rtf、txt、md、csv、json、yaml 等）；`EXEC_EXT` 標為 `blocked` 並在畫面說明原因，可以改「在 Finder／檔案總管中顯示」（只選取不開啟）；資料夾一律改為顯示位置。`.bat`、`.sh` 這類指令碼仍可在 App 內唯讀檢視，但「用預設程式開啟」停用 |
+| Windows UNC 路徑（`//host/share`、`\\host\share`）在碰檔案系統前沒有拒絕 | 解析與讀檔前先做字面檢查：UNC 與絕對路徑的 `rel` 直接拒絕，相對路徑先 `normpath` 確認在專案內，才 `lexists`／`realpath` |
+| md 會載入遠端圖片；沒有 CSP | `read_image` 不接受網址；`index.html` 加 CSP：`default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'`。pywebview 以內建的本機 HTTP 伺服器（`http://127.0.0.1:<port>`）提供畫面，所以 `'self'` 是它；**pywebview 的 JS 橋接（`api.js` 以 `new Function` 建立 API、`evaluate_js` 以 `eval` 執行）需要 `'unsafe-eval'`**，沒有它畫面完全無法啟動（macOS 實測 EvalError）。Windows 用同一份 `api.js`，同樣需要。仍然擋住行內 script、行內事件屬性與所有外部資源 |
+| md 內同頁錨點 `[x](#標題)` 顯示「找不到檔案」；錨點以前綴比對可能跳錯 | `resolve` 回傳 `kind: anchor`，文件檢視器內點擊直接捲到該標題；標題 id 與錨點用同一個 GitHub 式規則（小寫、去標點、空白換 `-`），完全相等才算 |
+| 文件檢視器蓋住右側分頁列，✕ 會關掉所有文件 | 抽屜放在分頁列下方；點「進度／待確認／Git／詞彙」或「收合」只收合、不關閉，分頁列多一個「文件（N）」可再打開（有未儲存時顯示數量）；「關閉全部」先確認並列出未儲存的文件 |
+| 頁籤多時目前頁籤看不到；同名檔案分不出來 | 切換時捲到目前頁籤；同名時逐層加上上層資料夾（`order/manifest.yaml`） |
+| 網址含括號（維基百科）被截斷 | `md.js` 的連結與圖片允許一層成對括號；文字中的網址只在括號不成對時去掉結尾的 `)` |
+| 失效連結和術語提示樣式一樣 | 失效連結改成灰色刪除線；被擋下的檔案連結顯示 ⊘；mailto 的提示改成「用郵件程式寫信給…」 |
+| 自測有時卡住：sample 中未追蹤的 `design.md` 在 clone 裡不存在，`alert` 擋住 `evaluate_js`；沒有分頁時切換模式丟 TypeError | 自測改用專案內實際存在、超過 12 行的 md；`alert`／`confirm` 改為記錄（`dialogs`），並收集 JS 錯誤（`js_errors`）；模式按鈕在沒有分頁時不動作 |
+
+**驗證**：`tests/test_core.py` 新增 `EditAndSafetyTest`（8 項）與括號網址，全部 32 項通過。畫面自測（macOS WebKit、`--agent mock`、暫存 clone、`ADF_DESKTOP_SELFTEST_EDIT=1`）：點回覆中的 md 路徑 → 預覽 → 同頁錨點跳到「第二節 細節」（不是前面的「第二節 細節 附錄」）→ 編輯 → 頁籤顯示未儲存 → 儲存前差異 → 儲存（BOM 與 CRLF 保留）→ 外部修改後再儲存 → 衝突對話框（取消／比較差異／重新載入／仍要覆蓋），檔案沒有被覆蓋 → 重新載入；已核准 Module 的文件要勾選才進入編輯；點右側分頁收合文件。1360 與 1040 寬（一般與放大）都沒有橫向捲動、分頁列沒有被蓋住、沒有 JS 錯誤。**Windows 沒有實測**：CSP 在 WebView2、`explorer /select,`、`os.startfile` 的允許清單與 UNC 拒絕都只有程式與單元測試層級的確認。
 
 ### 12.9 待決事項
 

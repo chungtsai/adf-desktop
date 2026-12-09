@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>ADF Desktop</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -59,6 +60,7 @@
     <button data-tab="issues">待確認 <span id="issueCount" class="count"></span></button>
     <button data-tab="git">Git</button>
     <button data-tab="glossary">詞彙</button>
+    <button type="button" id="docTabBtn" hidden title="回到開著的文件">文件 <span id="docCount" class="count doc"></span></button>
   </nav>
   <div class="tab on" id="tab-status"><p class="mute">選擇專案後顯示。進度、待確認、Git、詞彙都不經 AI、不耗額度。</p></div>
   <div class="tab" id="tab-issues"></div>
@@ -73,16 +75,31 @@
   <div class="doc-head">
     <div id="docTabs" class="doc-tabs"></div>
     <button type="button" id="docWide" title="放大閱讀（蓋住對話區）">放大</button>
-    <button type="button" id="docClose" title="關閉全部文件">✕</button>
+    <button type="button" id="docHide" title="收合文件，回到進度等分頁（文件會保留，可從分頁列的「文件」再打開）">收合</button>
+    <button type="button" id="docClose" title="關閉全部文件">關閉全部</button>
   </div>
   <div class="doc-bar">
     <span id="docPath" class="doc-path"></span>
-    <span class="seg" id="docMode"><button type="button" data-mode="preview">預覽</button><button type="button" data-mode="source">原始內容</button></span>
+    <span class="seg" id="docMode"><button type="button" data-mode="preview">預覽</button><button type="button" data-mode="edit">編輯</button><button type="button" data-mode="split">並排</button><button type="button" data-mode="source">原始內容</button></span>
+    <button type="button" id="docSave" class="primary" title="儲存（Cmd／Ctrl＋S），儲存前會顯示差異" hidden>儲存</button>
+    <button type="button" id="docUndo" title="復原成上一次儲存前的內容" hidden>復原上一版</button>
+    <button type="button" id="docReview" title="把這次修改的差異帶進對話，請 AI 檢查" hidden>請 AI 檢查這次修改</button>
     <button type="button" id="docAsk">問 AI 這份文件</button>
     <button type="button" id="docSys">用預設程式開啟</button>
+    <button type="button" id="docReveal" title="在 Finder／檔案總管中顯示（只顯示位置）">在資料夾中顯示</button>
   </div>
+  <div id="docNote" class="doc-note" hidden></div>
   <div id="docBody" class="doc-body"></div>
 </section>
+
+<dialog id="diffDlg">
+  <div class="dlg">
+    <h3 id="dfTitle"></h3>
+    <p id="dfMsg" class="mute"></p>
+    <div id="dfDiff" class="diff"></div>
+    <div id="dfActs" class="actions"></div>
+  </div>
+</dialog>
 
 <dialog id="cloneDlg">
   <form method="dialog" id="cloneForm">

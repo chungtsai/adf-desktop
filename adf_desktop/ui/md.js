@@ -7,8 +7,9 @@ function mdInline(s) {
   const codes = [];
   const t = String(s).replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${esc(c)}</code>`); return `\u0000${codes.length - 1}\u0000`; });
   return esc(t).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
-    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img class="mdimg" data-src="$2" alt="$1">')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a class="lnk-c" data-href="$2">$1</a>')
+    // 網址可以有一層成對括號（例如維基百科 Foo_(bar)）
+    .replace(/!\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, '<img class="mdimg" data-src="$2" alt="$1">')
+    .replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, '<a class="lnk-c" data-href="$2">$1</a>')
     .replace(/\u0000(\d+)\u0000/g, (_, i) => codes[+i]);
 }
 

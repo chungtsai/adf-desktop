@@ -199,14 +199,39 @@ class Api:
     def glossary(self, path: str) -> dict:
         return self._gloss(path)
 
-    # ---- 連結與文件（唯讀）----
+    # ---- 連結與文件 ----
     def resolve_links(self, path: str, texts: list[str], base: str | None = None) -> dict:
         info = self._info.get(path) or self._project(path)
         return files.resolve_many(path, texts, base, info.get("module_root"))
 
     def read_file(self, path: str, rel: str) -> dict:
         info = self._info.get(path) or self._project(path)
-        return files.read_file(path, rel, info.get("module_root"))
+        data = files.read_file(path, rel, info.get("module_root"))
+        mods = (self._reports.get(path) or {}).get("modules") or []
+        data["review_status"] = next((m.get("review") for m in mods if m.get("id") == data.get("module")), None)
+        return data
+
+    def diff_file(self, path: str, rel: str, text: str) -> dict:
+        info = self._info.get(path) or self._project(path)
+        return files.diff_file(path, rel, text, info.get("module_root"))
+
+    def save_file(self, path: str, rel: str, text: str, base_sha: str, force: bool = False) -> dict:
+        """使用者本人編輯 md（與「允許 AI 修改檔案」無關）。App 不代為提交。"""
+        info = self._info.get(path) or self._project(path)
+        try:
+            return files.save_file(path, rel, text, base_sha, bool(force), info.get("module_root"))
+        except OSError as e:
+            return {"error": f"儲存失敗：{e}"}
+
+    def restore_backup(self, path: str, rel: str, base_sha: str, force: bool = False) -> dict:
+        info = self._info.get(path) or self._project(path)
+        try:
+            return files.restore_backup(path, rel, base_sha, bool(force), info.get("module_root"))
+        except OSError as e:
+            return {"error": f"復原失敗：{e}"}
+
+    def reveal_in_folder(self, path: str, rel: str) -> dict:
+        return files.reveal_in_folder(path, rel)
 
     def read_image(self, path: str, src: str, base: str | None = None) -> dict:
         info = self._info.get(path) or self._project(path)

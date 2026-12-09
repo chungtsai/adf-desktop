@@ -324,7 +324,7 @@ class LinksAndFilesTest(unittest.TestCase):
         self.assertEqual(self.r("design/design.md#架構", "adf/modules/order")["anchor"], "架構", "相對於 Module 資料夾")
         self.assertEqual(self.r("README.md")["viewer"], "md")
         self.assertEqual(self.r("logo.png")["viewer"], "system")
-        self.assertEqual(self.r("data.bin")["viewer"], "system")
+        self.assertEqual(self.r("data.bin")["viewer"], "blocked", "不在允許清單的二進位檔不開")
         self.assertEqual(self.r("adf/modules")["viewer"], "dir")
         self.assertEqual(self.r("../secret.md")["kind"], "outside")
         self.assertEqual(self.r("link.md")["kind"], "outside", "symlink 指到專案外")
@@ -358,7 +358,153 @@ class LinksAndFilesTest(unittest.TestCase):
         self.assertIn("<code>[x](y)</code>", out)
         self.assertIn("<b>設定（<code>a.yml</code>）</b>", out)
         self.assertIn("<blockquote>", out)
-        self.assertIn("&quot;)", out, "輸入中的引號已跳脫，不能跳出屬性")
+        self.assertIn('data-href="javascript:alert(1)&quot;"', out, "輸入中的引號已跳脫，不能跳出屬性")
+        wiki = subprocess.run(["node", "-e", js, str(ROOT / "adf_desktop/ui/md.js"),
+                               "[維基](https://en.wikipedia.org/wiki/Foo_(bar)) 後面"],
+                              capture_output=True, text=True, check=True).stdout
+        self.assertIn('data-href="https://en.wikipedia.org/wiki/Foo_(bar)">維基</a> 後面', wiki, "網址中的成對括號不截斷")
+
+
+class EditAndSafetyTest(unittest.TestCase):
+    """md 編輯（設計 12.6 編輯的安全規則）與系統開啟、UNC、遠端圖片的限制。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.project = root / "proj"
+        self.home = root / "home"
+        self.project.mkdir()
+        self.p = str(self.project)
+        (self.project / "doc.md").write_text("# 標題\n內容\n", "utf-8")
+        (self.project / "crlf.md").write_bytes("\ufeff# 說明\r\n第二行\r\n".encode("utf-8"))
+        (self.project / "big5.md").write_bytes("# 中文標題\n".encode("cp950"))
+        (self.project / ".adf").mkdir()
+        (self.project / ".adf/project.md").write_text("x", "utf-8")
+        (self.project / ".claude/skills/adf-ask").mkdir(parents=True)
+        (self.project / ".claude/skills/adf-ask/SKILL.md").write_text("x", "utf-8")
+        (self.project / "notes.txt").write_text("x", "utf-8")
+        for name in ("run.bat", "run.cmd", "go.command", "tool.exe", "x.lnk", "s.sh", "a.js"):
+            (self.project / name).write_bytes(b"echo hi\n")
+        (self.project / "Fake.app/Contents").mkdir(parents=True)
+        (self.project / "report.pdf").write_bytes(b"%PDF-1.4\n\0\1")
+        (self.project / "docs").mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def save(self, rel, text, base, force=False):
+        return files.save_file(self.p, rel, text, base, force, None, self.home)
+
+    def test_readonly_paths(self):
+        for rel in (".adf/project.md", ".claude/skills/adf-ask/SKILL.md"):
+            d = files.read_file(self.p, rel)
+            self.assertFalse(d["editable"], rel)
+            self.assertIn("ADF", d["readonly_reason"])
+            self.assertIn("error", self.save(rel, "改", d["sha"]))
+        self.assertEqual(files.read_file(self.p, ".adf/project.md")["text"], "x")
+        self.assertTrue(files.readonly_reason("skills-lock.json"))
+        self.assertTrue(files.readonly_reason("sub/.ADF/x.md"), "不分大小寫")
+        self.assertTrue(files.readonly_reason(".agents/skills/a/SKILL.md"))
+        self.assertIsNone(files.readonly_reason(".adf-desktop/notes.md"))
+        self.assertFalse(files.read_file(self.p, "notes.txt")["editable"], "只能編輯 .md")
+        from adf_desktop.agents.runner import WRITE_PATH_DENY
+        self.assertIs(files.WRITE_PATH_DENY, WRITE_PATH_DENY, "與 AI 共用同一份清單")
+
+    def test_keep_encoding_bom_and_eol(self):
+        d = files.read_file(self.p, "crlf.md")
+        self.assertEqual((d["encoding"], d["bom"], d["eol"], d["text"]), ("utf-8", True, "crlf", "# 說明\n第二行\n"))
+        r = self.save("crlf.md", "# 說明\n改過\n", d["sha"])
+        self.assertTrue(r["ok"])
+        self.assertEqual((self.project / "crlf.md").read_bytes(), "\ufeff# 說明\r\n改過\r\n".encode("utf-8"))
+        self.assertIn("-第二行", r["diff"])
+        self.assertIn("+改過", r["diff"])
+        b = files.read_file(self.p, "big5.md")
+        self.assertEqual((b["encoding"], b["editable"], b["text"]), ("cp950", True, "# 中文標題\n"))
+        self.assertTrue(self.save("big5.md", "# 中文標題\n新增一行\n", b["sha"])["ok"])
+        self.assertEqual((self.project / "big5.md").read_bytes(), "# 中文標題\n新增一行\n".encode("cp950"))
+        b = files.read_file(self.p, "big5.md")
+        self.assertIn("error", self.save("big5.md", "😀", b["sha"]), "原編碼無法表示的字不存")
+        (self.project / "bad.md").write_bytes(b"\xff\xfe\x00abc\x81")
+        self.assertFalse(files.read_file(self.p, "bad.md")["editable"])
+
+    def test_conflict_when_changed_outside(self):
+        d = files.read_file(self.p, "doc.md")
+        (self.project / "doc.md").write_text("# 標題\nAI 改的\n", "utf-8")
+        r = self.save("doc.md", "# 標題\n我改的\n", d["sha"])
+        self.assertTrue(r["conflict"])
+        self.assertEqual(r["current_text"], "# 標題\nAI 改的\n")
+        self.assertEqual((self.project / "doc.md").read_text("utf-8"), "# 標題\nAI 改的\n", "不直接覆蓋")
+        self.assertIn("+我改的", files.diff_file(self.p, "doc.md", "# 標題\n我改的\n")["diff"])
+        self.assertTrue(self.save("doc.md", "# 標題\n我改的\n", d["sha"], force=True)["ok"], "仍要覆蓋")
+        self.assertEqual((self.project / "doc.md").read_text("utf-8"), "# 標題\n我改的\n")
+        self.assertFalse(list(self.project.glob(".doc.md.*")), "暫存檔已取代")
+
+    def test_backup_restore_and_keep_20(self):
+        d = files.read_file(self.p, "doc.md")
+        r = self.save("doc.md", "v1\n", d["sha"])
+        self.assertEqual(Path(r["backup"]).read_text("utf-8"), "# 標題\n內容\n")
+        self.assertTrue(str(r["backup"]).startswith(str(self.home / "backups")))
+        x = files.restore_backup(self.p, "doc.md", "wrong", False, None, self.home)
+        self.assertTrue(x["conflict"], "復原前也檢查外部修改")
+        x = files.restore_backup(self.p, "doc.md", r["sha"], False, None, self.home)
+        self.assertTrue(x["ok"])
+        self.assertEqual((self.project / "doc.md").read_text("utf-8"), "# 標題\n內容\n")
+        sha = x["sha"]
+        for i in range(30):
+            sha = self.save("doc.md", f"v{i + 2}\n", sha)["sha"]
+        backups = files.list_backups(self.p, "doc.md", self.home)
+        self.assertEqual(len(backups), files.BACKUP_KEEP)
+        self.assertEqual(backups[0].read_text("utf-8"), "v30\n", "最新的在前")
+        r = self.save("doc.md", "v31\n", sha)
+        self.assertEqual(self.save("doc.md", "v31\n", r["sha"])["unchanged"], True)
+
+    def test_system_open_allowlist(self):
+        opened = []
+        orig, files._system_open = files._system_open, opened.append
+        try:
+            for rel in ("run.bat", "run.cmd", "go.command", "tool.exe", "x.lnk", "s.sh", "a.js", "Fake.app", "docs"):
+                r = files.open_with_system(self.p, rel)
+                self.assertFalse(r["ok"], rel)
+            self.assertIn("可執行檔", files.open_with_system(self.p, "run.bat")["error"])
+            self.assertTrue(files.open_with_system(self.p, "report.pdf")["ok"])
+            self.assertTrue(files.open_with_system(self.p, "doc.md")["ok"])
+            self.assertEqual(len(opened), 2)
+        finally:
+            files._system_open = orig
+        r = lambda t: files.resolve(self.p, t)  # noqa: E731
+        self.assertEqual(r("Fake.app")["viewer"], "blocked")
+        self.assertEqual(r("go.command")["viewer"], "blocked")
+        self.assertEqual(r("tool.exe")["viewer"], "blocked")
+        self.assertIn("可執行檔", r("x.lnk")["reason"])
+        self.assertEqual(r("run.bat")["viewer"], "text", "指令碼可以在 App 內唯讀檢視")
+        self.assertFalse(files.read_file(self.p, "run.bat")["can_system_open"])
+        self.assertEqual(r("docs")["viewer"], "dir")
+        self.assertEqual(r("report.pdf")["viewer"], "system")
+
+    def test_unc_rejected_before_filesystem(self):
+        touched = []
+        orig = os.path.lexists
+        os.path.lexists = lambda p: touched.append(p) or orig(p)
+        try:
+            for t in ("//host/share/x.md", "\\\\host\\share\\x.md", "\\\\?\\C:\\x.md", "//host/share"):
+                self.assertEqual(files.resolve(self.p, t)["kind"], "outside", t)
+                self.assertIn("error", files.read_file(self.p, t))
+                self.assertFalse(files.open_with_system(self.p, t)["ok"])
+            self.assertEqual(files.resolve(self.p, "x.md", "//host/share")["kind"], "missing")
+        finally:
+            os.path.lexists = orig
+        self.assertFalse([p for p in touched if str(p).startswith(("//", "\\\\"))], touched)
+
+    def test_remote_image_rejected(self):
+        r = files.read_image(self.p, "https://tracker.example/p.png")
+        self.assertNotIn("src", r)
+        self.assertEqual(r["url"], "https://tracker.example/p.png")
+        self.assertIn("error", files.read_image(self.p, "http://x.example/a.png"))
+        html = (ROOT / "adf_desktop/ui/index.html").read_text("utf-8")
+        self.assertIn("img-src 'self' data:", html, "CSP 不允許遠端圖片")
+
+    def test_anchor_only(self):
+        self.assertEqual(files.resolve(self.p, "#第二節-細節"), {"text": "#第二節-細節", "kind": "anchor", "anchor": "第二節-細節"})
 
 
 class TimelineLogicTest(unittest.TestCase):

@@ -246,3 +246,34 @@ code.lnk { text-decoration:none; border-bottom:1px dotted var(--accent); }
 .src .ln.hl { background:#fff1c2; }
 blockquote { margin:.4em 0; padding:2px 10px; border-left:3px solid #c9d4e8; color:#3b4352; background:#f7f9fc; }
 blockquote p { margin:.2em 0; }
+
+/* md 編輯（設計 12.6）*/
+#doc { top:45px; height:auto; bottom:0; }
+.tabs #docTabBtn { flex:none; padding:10px 8px; }
+.tabs #docTabBtn[hidden] { display:none; }
+.count.doc { background:#8a93a2; }
+.dtab .nm { max-width:200px; overflow:hidden; text-overflow:ellipsis; }
+.dtab.dirty .nm::after { content:" ●"; color:var(--warn); }
+.lnk.blocked { color:var(--mute); text-decoration-style:dashed; }
+.lnk.blocked::after { content:"⊘"; font-size:.8em; margin-left:2px; }
+.dead { border-bottom:none; color:var(--mute); text-decoration:line-through dotted; }
+.doc-note { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:6px 10px; font-size:12px; border-bottom:1px solid var(--line); background:#eef4ff; }
+.doc-note[hidden] { display:none; }
+.doc-note.warn { background:#fff7e0; } .doc-note.ok { background:#e9f7ef; }
+.doc-note > span { flex:1 1 200px; }
+.doc-note label { display:flex; gap:4px; align-items:center; }
+.doc-note button { font-size:12px; padding:2px 8px; }
+.doc-note button.link { margin-left:auto; }
+.doc-body.split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; overflow:hidden; }
+.doc-edit { width:100%; height:100%; min-height:300px; resize:none; font:13px/1.55 Menlo,Consolas,monospace; padding:8px 10px; border-radius:6px; }
+.doc-body:not(.split) .doc-edit { min-height:calc(100% - 4px); }
+.doc-pv { overflow:auto; min-height:0; border-left:1px solid var(--line); padding-left:10px; }
+#diffDlg { width:min(860px,94vw); }
+#diffDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:10px; max-height:88vh; }
+#diffDlg h3 { margin:0; }
+#diffDlg #dfMsg { margin:0; white-space:pre-line; }
+.diff { font:12px/1.5 Menlo,Consolas,monospace; background:#f6f7f9; border-radius:6px; padding:6px 0; overflow:auto; min-height:60px; max-height:60vh; }
+.diff[hidden] { display:none; }
+.diff div { white-space:pre-wrap; overflow-wrap:anywhere; padding:0 10px; }
+.diff .add { background:#e6f6ea; color:#13653a; } .diff .del { background:#fdecec; color:#9b2c2c; } .diff .hunk { color:var(--accent); }
+#diffDlg .actions { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }

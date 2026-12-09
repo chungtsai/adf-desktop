@@ -157,6 +157,8 @@ function chatOf(path) {
 }
 
 async function selectProject(path) {
+  const dirty = current && current !== path ? dirtyTabs(current) : [];
+  if (dirty.length && !confirm(`這個專案有 ${dirty.length} 份文件還沒儲存（${dirty.map(t => t.data.name).join('、')}）。\n\n切換後修改會保留在這個專案的文件頁籤中，切回來可以繼續編輯或儲存。要切換專案嗎？`)) return;
   current = path; renderProjects();
   const p = S.projects.find(x => x.path === path);
   $('title').innerText = p.name;
@@ -509,9 +511,17 @@ async function loadGit() {
 
 // ---------- 連結（設計 12.6）----------
 // 候選：md 連結（a.lnk-c）、行內程式碼與一般文字中的網址或檔案路徑。由 Python 批次確認存在且在專案內才變成可點擊。
-const URL_RE = /\b(?:https?:\/\/|mailto:)[^\s<>()（）「」『』，。；、]+/g;
+const URL_RE = /\b(?:https?:\/\/|mailto:)[^\s<>（）「」『』，。；、]+/g;
 const PATH_RE = /(?:\.{1,2}\/)?(?:[\p{L}\p{N}_@.-]+\/)+[\p{L}\p{N}_@.-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?|[\p{L}\p{N}_@-][\p{L}\p{N}_@.-]*\.(?:md|ya?ml|json|java|sql|jsp)(?::\d+(?:-\d+)?)?/gu;
-const trimTail = t => t.replace(/[.,:;!?'"）)\]]+$/, '');
+const count = (s, c) => s.split(c).length - 1;
+function trimTail(t) {  // 去掉句尾標點；「)」只在括號不成對時去掉（維基百科這類網址的括號要保留）
+  for (;;) {
+    let s = t.replace(/[.,:;!?'"）\]]+$/, '');
+    if (s.endsWith(')') && count(s, '(') < count(s, ')')) s = s.slice(0, -1);
+    if (s === t) return t;
+    t = s;
+  }
+}
 function scanText(text) {
   const hits = [];
   for (const re of [URL_RE, PATH_RE]) {
@@ -523,9 +533,23 @@ function scanText(text) {
   }
   return hits.sort((a, b) => a.i - b.i);
 }
+const REVEAL_TEXT = '在 Finder／檔案總管中顯示';
+function linkTitle(r) {
+  if (r.kind === 'url') return r.url.startsWith('mailto:') ? `用郵件程式寫信給 ${r.url.slice(7)}` : `用瀏覽器開啟：${r.url}`;
+  if (r.kind === 'anchor') return `跳到本文件的「${r.anchor}」`;
+  if (r.viewer === 'dir') return `${REVEAL_TEXT}：${r.rel}`;
+  if (r.viewer === 'blocked') return `${r.reason || '不會開啟這個檔案'}（${r.rel}）`;
+  return `開啟 ${r.rel}${r.line ? ' 第 ' + r.line + ' 行' : ''}`;
+}
+function makeLink(el, path, r) {
+  el.classList.add('lnk'); el.dataset.project = path; el.dataset.link = JSON.stringify(r); el.title = linkTitle(r);
+  if (r.kind === 'url') el.classList.add('ext');
+  if (r.viewer === 'blocked') el.classList.add('blocked');
+}
 
 async function linkify(root, path, base) {
   if (!root || !path) return;
+  const inDoc = !!root.closest('.md-doc, .doc-pv');
   const cands = [];
   root.querySelectorAll('a.lnk-c').forEach(a => cands.push({el: a, t: a.dataset.href, kind: 'a'}));
   root.querySelectorAll('code').forEach(c => {
@@ -547,20 +571,19 @@ async function linkify(root, path, base) {
   }
   root.querySelectorAll('img.mdimg[data-src]').forEach(async img => {
     const r = await api().read_image(path, img.dataset.src, base || null);
-    if (r.src) img.src = r.src; else { img.replaceWith(document.createTextNode(`［圖片：${img.alt || img.dataset.src}］`)); }
+    if (r.src) { img.src = r.src; return; }
+    const sp = document.createElement('span'); sp.textContent = `［${r.url ? '網路圖片' : '圖片'}：${img.alt || img.dataset.src}］`;
+    if (r.url) { makeLink(sp, path, {kind: 'url', url: r.url}); sp.title = `App 不載入網路圖片（避免被追蹤）。點一下用瀏覽器開啟：${r.url}`; }
+    img.replaceWith(sp);
   });
   if (!cands.length) return;
   const res = await api().resolve_links(path, [...new Set(cands.map(c => c.t))], base || null);
   for (const c of cands) {
     const r = res[c.t] || {kind: 'missing'};
-    if (r.kind === 'url' || r.kind === 'file') {
-      c.el.classList.add('lnk'); c.el.dataset.project = path;
-      c.el.dataset.link = JSON.stringify(r);
-      c.el.title = r.kind === 'url' ? `用瀏覽器開啟：${r.url}` : `開啟 ${r.rel}${r.line ? ' 第 ' + r.line + ' 行' : ''}`;
-      if (r.kind === 'url') c.el.classList.add('ext');
-    } else if (c.kind === 'a') {
+    if (r.kind === 'url' || r.kind === 'file' || (r.kind === 'anchor' && inDoc)) makeLink(c.el, path, r);
+    else if (c.kind === 'a') {
       const sp = document.createElement('span'); sp.className = 'dead'; sp.textContent = c.el.textContent;
-      sp.title = {outside: '不在專案資料夾內，不能開啟', invalid: '不支援的連結'}[r.kind] || `找不到檔案：${c.t}`;
+      sp.title = {outside: '不在專案資料夾內，不能開啟', invalid: '不支援的連結', anchor: '同一份文件內的連結，在文件檢視器中才能使用'}[r.kind] || `找不到檔案：${c.t}`;
       c.el.replaceWith(sp);
     }
   }
@@ -569,75 +592,124 @@ async function linkify(root, path, base) {
 async function openLink(el) {
   const r = JSON.parse(el.dataset.link), path = el.dataset.project;
   if (r.kind === 'url') { const x = await api().open_external(r.url); if (!x.ok) alert(x.error || '無法開啟連結'); return; }
+  if (r.kind === 'anchor') { scrollToAnchor(el.closest('.md-doc, .doc-pv'), r.anchor); return; }
   if (r.viewer === 'md' || r.viewer === 'text') return openDoc(path, r.rel, {line: r.line, anchor: r.anchor});
-  const x = await api().open_with_system(path, r.rel); if (!x.ok) alert(x.error || '無法開啟');
+  if (r.viewer === 'dir') return api().reveal_in_folder(path, r.rel);
+  if (r.viewer === 'blocked') return blockedFile(path, r.rel, r.reason);
+  const x = await api().open_with_system(path, r.rel);
+  if (!x.ok) x.blocked ? blockedFile(path, r.rel, x.error) : alert(x.error || '無法開啟');
+}
+function blockedFile(path, rel, reason) {
+  if (confirm(`${reason || 'App 不會開啟這個檔案。'}\n\n${rel}\n\n要${REVEAL_TEXT}它的位置嗎？（只顯示位置，不會開啟或執行）`)) api().reveal_in_folder(path, rel);
 }
 
-// ---------- 文件檢視器（這一步唯讀：預覽／原始內容）----------
-const docState = {};  // path → {tabs: [{rel, data, mode, line, anchor}], active}
-const docsOf = path => docState[path] || (docState[path] = {tabs: [], active: -1});
+// ---------- 文件檢視器：預覽／編輯／並排／原始內容（設計 12.6）----------
+// tab：{rel, data, mode, line, anchor, draft（編輯中的內容；null＝沒有修改）, approvedOk, lastSave, note}
+const docState = {};  // path → {tabs, active, collapsed}
+const docsOf = path => docState[path] || (docState[path] = {tabs: [], active: -1, collapsed: false});
 const dirOf = rel => rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.';
+const activeTab = () => { const st = current && docState[current]; return st && st.tabs[st.active]; };
+const isDirty = t => t && t.draft !== null && t.draft !== undefined && t.draft !== t.data.text;
+const dirtyTabs = path => (docState[path]?.tabs || []).filter(isDirty);
+const MODE_TEXT = {preview: '預覽', edit: '編輯', split: '並排', source: '原始內容'};
+let lastPanelTab = 'status';
 
 async function openDoc(path, rel, opt = {}) {
   const st = docsOf(path); let i = st.tabs.findIndex(t => t.rel === rel);
+  if (i >= 0 && isDirty(st.tabs[i])) {  // 編輯中的分頁不重新讀檔，避免蓋掉修改
+    Object.assign(st.tabs[i], {line: opt.line || null, anchor: opt.anchor || null});
+    st.active = i; st.collapsed = false; renderDoc(); return;
+  }
   const data = await api().read_file(path, rel);
   if (data.error) { alert(data.error); return; }
   if (data.too_large || !('text' in data)) {
+    if (data.viewer === 'blocked' || !data.can_system_open) return blockedFile(path, rel, data.reason);
     if (confirm(`${rel} ${data.too_large ? '超過 2 MB' : '不是文字檔'}，要用預設程式開啟嗎？`)) api().open_with_system(path, rel);
     return;
   }
-  const tab = {rel, data, line: opt.line || null, anchor: opt.anchor || null,
+  const tab = {rel: data.rel || rel, data, line: opt.line || null, anchor: opt.anchor || null, draft: null,
                mode: data.viewer === 'md' && !opt.line ? 'preview' : 'source'};
-  if (i >= 0) st.tabs[i] = tab; else { st.tabs.push(tab); i = st.tabs.length - 1; }
-  st.active = i; renderDoc();
+  if (i >= 0) { tab.approvedOk = st.tabs[i].approvedOk; tab.lastSave = st.tabs[i].lastSave; st.tabs[i] = tab; }
+  else { st.tabs.push(tab); i = st.tabs.length - 1; }
+  st.active = i; st.collapsed = false; renderDoc();
+}
+
+function tabLabels(tabs) {  // 同名檔案加上層資料夾，直到可以分辨
+  const parts = tabs.map(t => t.rel.split('/'));
+  const depth = tabs.map(() => 1);
+  for (let round = 0; round < 6; round++) {
+    const labels = parts.map((p, i) => p.slice(-depth[i]).join('/'));
+    let changed = false;
+    labels.forEach((l, i) => { if (labels.filter(x => x === l).length > 1 && depth[i] < parts[i].length) { depth[i]++; changed = true; } });
+    if (!changed) return labels;
+  }
+  return parts.map((p, i) => p.slice(-depth[i]).join('/'));
+}
+
+function panelNav(open) {
+  const nav = $('panel').querySelector('.tabs');
+  nav.querySelectorAll('button[data-tab]').forEach(b => b.classList.toggle('on', !open && b.dataset.tab === lastPanelTab));
+  $('docTabBtn').classList.toggle('on', open);
+  return nav;
 }
 
 function renderDoc() {
   const st = current && docState[current], box = $('doc');
-  if (!st || !st.tabs.length) { box.hidden = true; return; }
+  const n = st ? st.tabs.length : 0, dirty = current ? dirtyTabs(current).length : 0;
+  $('docTabBtn').hidden = !n; $('docCount').textContent = n ? (dirty ? `${n}・${dirty} 未存` : n) : '';
+  if (!n || st.collapsed) { box.hidden = true; panelNav(false); return; }
+  const nav = panelNav(true);
+  box.style.top = Math.round(nav.getBoundingClientRect().bottom) + 'px';
   box.hidden = false;
   const tabs = $('docTabs'); tabs.innerHTML = '';
+  const labels = tabLabels(st.tabs);
   st.tabs.forEach((t, i) => {
-    const b = document.createElement('span'); b.className = 'dtab' + (i === st.active ? ' on' : ''); b.title = t.rel;
-    b.innerHTML = '<span class="nm"></span><button type="button" title="關閉">×</button>';
-    b.querySelector('.nm').textContent = t.data.name; b.querySelector('.nm').onclick = () => { st.active = i; renderDoc(); };
-    b.querySelector('button').onclick = () => { st.tabs.splice(i, 1); st.active = Math.min(st.active, st.tabs.length - 1); renderDoc(); };
+    const b = document.createElement('span'); b.className = 'dtab' + (i === st.active ? ' on' : '') + (isDirty(t) ? ' dirty' : ''); b.title = t.rel;
+    b.innerHTML = '<span class="nm"></span><button type="button" title="關閉這份文件">×</button>';
+    b.querySelector('.nm').textContent = labels[i]; b.querySelector('.nm').onclick = () => { st.active = i; renderDoc(); };
+    b.querySelector('button').onclick = () => closeTab(i);
     tabs.appendChild(b);
   });
-  const t = st.tabs[st.active], body = $('docBody');
-  $('docPath').textContent = t.rel + (t.data.module ? `（Module：${t.data.module}）` : '') + (t.data.encoding_issue ? '・⚠ 不是 UTF-8，部分文字可能顯示不正確' : '');
-  $('docMode').hidden = t.data.viewer !== 'md';
-  $('docMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === t.mode));
-  body.innerHTML = ''; body.scrollTop = 0;
+  tabs.querySelector('.dtab.on')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  const t = st.tabs[st.active], body = $('docBody'), d = t.data;
+  const path = [t.rel + (d.module ? `（Module：${d.module}）` : '')];
+  if (d.encoding_issue) path.push('⚠ 無法判斷編碼，部分文字可能顯示不正確');
+  else if (d.encoding && d.encoding !== 'utf-8') path.push(`編碼：${d.encoding_label}`);
+  if (d.viewer === 'md' && !d.editable) path.push(`唯讀：${d.readonly_reason}`);
+  if (d.review_status === 'APPROVED') path.push('已核准的文件');
+  $('docPath').textContent = path.join('・');
+  const isMd = d.viewer === 'md';
+  $('docMode').hidden = !isMd;
+  $('docMode').querySelectorAll('button').forEach(b => {
+    b.classList.toggle('on', b.dataset.mode === t.mode);
+    const editing = b.dataset.mode === 'edit' || b.dataset.mode === 'split';
+    b.disabled = editing && !d.editable; b.title = b.disabled ? d.readonly_reason || '' : '';
+  });
+  const editingMode = t.mode === 'edit' || t.mode === 'split';
+  $('docSave').hidden = !isMd || !d.editable; $('docSave').disabled = !isDirty(t);
+  $('docUndo').hidden = !t.lastSave?.backup; $('docReview').hidden = !t.lastSave?.diff;
+  $('docSys').disabled = !d.can_system_open; $('docSys').title = d.can_system_open ? '用這台電腦的預設程式開啟' : (d.reason || '這種檔案類型不會從 App 用系統程式開啟');
+  renderNote(t);
+  body.innerHTML = ''; body.scrollTop = 0; body.className = 'doc-body' + (t.mode === 'split' ? ' split' : '');
   if (t.mode === 'preview') {
-    let text = t.data.text, fm = '';
-    const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
-    if (m) { fm = m[1]; text = text.slice(m[0].length); }
-    const art = document.createElement('article'); art.className = 'md-doc';
-    if (fm) {
-      const keys = ['id', 'title', 'status', 'version', 'change_policy'].map(k => [k, (fm.match(new RegExp('^' + k + ':\\s*(.+)$', 'm')) || [])[1]]).filter(x => x[1]);
-      const d = document.createElement('details'); d.className = 'fm';
-      d.innerHTML = '<summary></summary><pre></pre>';
-      d.querySelector('summary').textContent = '文件資訊' + (keys.length ? '：' + keys.map(([k, v]) => `${k} ${v}`).join('・') : '');
-      d.querySelector('pre').textContent = fm; art.appendChild(d);
-    }
-    const div = document.createElement('div'); div.innerHTML = md(text); art.appendChild(div);
-    const used = {};
-    art.querySelectorAll('h2,h3,h4,h5').forEach(h => {
-      let id = h.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
-      if (used[id] !== undefined) id += '-' + (++used[id]); else used[id] = 0;
-      h.id = 'doc-' + id;
-    });
-    body.appendChild(art); markTerms(art); linkify(art, current, dirOf(t.rel));
-    if (t.anchor) {
-      const want = 'doc-' + t.anchor.toLowerCase();
-      const h = [...art.querySelectorAll('[id^="doc-"]')].find(x => x.id === want || x.id.startsWith(want));
-      if (h) { h.scrollIntoView({block: 'start'}); h.classList.add('hl'); }
-    }
+    const art = renderPreview(t.draft ?? d.text, t); body.appendChild(art);
+    if (t.anchor && !scrollToAnchor(art, t.anchor)) t.anchor = null;
+  } else if (editingMode) {
+    const ta = document.createElement('textarea'); ta.className = 'doc-edit'; ta.spellcheck = false;
+    ta.value = t.draft ?? d.text; ta.setAttribute('aria-label', `編輯 ${t.rel}`);
+    body.appendChild(ta);
+    let pv = null, timer = null;
+    if (t.mode === 'split') { pv = document.createElement('div'); pv.className = 'doc-pv'; pv.appendChild(renderPreview(ta.value, t)); body.appendChild(pv); }
+    ta.oninput = () => {
+      t.draft = ta.value; refreshDirty(t);
+      if (pv) { clearTimeout(timer); timer = setTimeout(() => { const top = pv.scrollTop; pv.innerHTML = ''; pv.appendChild(renderPreview(ta.value, t)); pv.scrollTop = top; }, 300); }
+    };
+    if (t.line) { const pos = ta.value.split('\n').slice(0, t.line - 1).join('\n').length; ta.setSelectionRange(pos, pos); }
+    requestAnimationFrame(() => ta.focus({preventScroll: !!t.line}));
   } else {
     const pre = document.createElement('div'); pre.className = 'src';
     const frag = document.createDocumentFragment();
-    t.data.text.split('\n').forEach((line, i) => {
+    (t.draft ?? d.text).split('\n').forEach((line, i) => {
       const r = document.createElement('div'); r.className = 'ln'; r.dataset.n = i + 1; r.textContent = line || ' ';
       frag.appendChild(r);
     });
@@ -648,16 +720,208 @@ function renderDoc() {
     }
   }
 }
-$('docMode').querySelectorAll('button').forEach(b => b.onclick = () => {
-  const st = docState[current], t = st.tabs[st.active]; t.mode = b.dataset.mode; renderDoc();
-});
-$('docClose').onclick = () => { if (docState[current]) docState[current].tabs = []; renderDoc(); };
+
+// 標題 id 與錨點用同一個規則（GitHub 式）：小寫、去標點、空白換成 -；比對時完全相等，不用前綴比對
+const slug = s => String(s).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-').replace(/-+/g, '-');
+function renderPreview(src, t) {
+  let text = src, fm = '';
+  const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (m) { fm = m[1]; text = text.slice(m[0].length); }
+  const art = document.createElement('article'); art.className = 'md-doc';
+  if (fm) {
+    const keys = ['id', 'title', 'status', 'version', 'change_policy'].map(k => [k, (fm.match(new RegExp('^' + k + ':\\s*(.+)$', 'm')) || [])[1]]).filter(x => x[1]);
+    const d = document.createElement('details'); d.className = 'fm';
+    d.innerHTML = '<summary></summary><pre></pre>';
+    d.querySelector('summary').textContent = '文件資訊' + (keys.length ? '：' + keys.map(([k, v]) => `${k} ${v}`).join('・') : '');
+    d.querySelector('pre').textContent = fm; art.appendChild(d);
+  }
+  const div = document.createElement('div'); div.innerHTML = md(text); art.appendChild(div);
+  const used = {};
+  art.querySelectorAll('h2,h3,h4,h5').forEach(h => {
+    let id = slug(h.textContent);
+    if (used[id] !== undefined) id += '-' + (++used[id]); else used[id] = 0;
+    h.dataset.anchor = id;
+  });
+  markTerms(art); linkify(art, current, dirOf(t.rel));
+  return art;
+}
+function scrollToAnchor(root, anchor) {
+  if (!root || !anchor) return false;
+  let want = anchor; try { want = decodeURIComponent(anchor); } catch { /* 保留原字串 */ }
+  want = slug(want);
+  const h = [...root.querySelectorAll('[data-anchor]')].find(x => x.dataset.anchor === want);
+  if (!h) return false;
+  root.querySelectorAll('.hl').forEach(x => x.classList.remove('hl'));
+  requestAnimationFrame(() => h.scrollIntoView({block: 'start'})); h.classList.add('hl');
+  return true;
+}
+
+function refreshDirty(t) {
+  $('docSave').disabled = !isDirty(t);
+  const st = docState[current], el = $('docTabs').children[st.tabs.indexOf(t)];
+  if (el) el.classList.toggle('dirty', isDirty(t));
+  const n = st.tabs.length, dirty = dirtyTabs(current).length;
+  $('docCount').textContent = dirty ? `${n}・${dirty} 未存` : n;
+}
+
+function renderNote(t) {
+  const box = $('docNote'); box.innerHTML = ''; box.className = 'doc-note';
+  const note = t.note; box.hidden = !note;
+  if (!note) return;
+  box.classList.add(note.kind || 'info');
+  const p = document.createElement('span'); p.textContent = note.text; box.appendChild(p);
+  if (note.approve) {
+    const l = document.createElement('label'); l.innerHTML = '<input type="checkbox"> 我了解，仍要編輯';
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = '開始編輯'; b.className = 'primary'; b.disabled = true;
+    l.querySelector('input').onchange = ev => { b.disabled = !ev.target.checked; };
+    b.onclick = () => { t.approvedOk = true; t.note = null; t.mode = note.approve; renderDoc(); };
+    box.append(' ', l, ' ', b);
+  }
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'link'; x.textContent = '×'; x.title = '關閉提示';
+  x.onclick = () => { t.note = null; renderNote(t); }; box.appendChild(x);
+}
+
+function setMode(mode) {
+  const t = activeTab(); if (!t) return;
+  if (mode === 'edit' || mode === 'split') {
+    if (!t.data.editable) { t.note = {kind: 'warn', text: t.data.readonly_reason || '這個檔案不能在 App 內編輯'}; renderNote(t); return; }
+    if (t.data.review_status === 'APPROVED' && !t.approvedOk) {
+      t.note = {kind: 'warn', approve: mode, text: '這是已核准（APPROVED）的文件，修改後通常需要重新審查。'}; renderNote(t); return;
+    }
+  }
+  t.mode = mode; renderDoc();
+}
+
+function closeTab(i) {
+  const st = docState[current], t = st.tabs[i];
+  if (isDirty(t) && !confirm(`「${t.data.name}」有未儲存的修改，關閉後修改會遺失。仍要關閉？`)) return;
+  st.tabs.splice(i, 1);
+  if (st.active >= i) st.active = Math.max(0, st.active - 1);
+  if (!st.tabs.length) st.active = -1;
+  renderDoc();
+}
+function closeAllDocs() {
+  const st = docState[current]; if (!st?.tabs.length) return;
+  const dirty = dirtyTabs(current);
+  const msg = `關閉全部 ${st.tabs.length} 份文件？` + (dirty.length ? `\n\n下列文件有未儲存的修改，關閉後會遺失：\n${dirty.map(t => '・' + t.rel).join('\n')}` : '\n\n（之後想看可以從連結再開啟；只想回到進度等分頁請按「收合」）');
+  if (!confirm(msg)) return;
+  st.tabs = []; st.active = -1; renderDoc();
+}
+
+// ---- 差異與確認對話框 ----
+function diffDialog({title, msg, diff, buttons}) {
+  return new Promise(resolve => {
+    const dlg = $('diffDlg');
+    $('dfTitle').textContent = title; $('dfMsg').textContent = msg || ''; $('dfMsg').hidden = !msg;
+    const pre = $('dfDiff'); pre.innerHTML = ''; pre.hidden = diff === undefined;
+    for (const line of (diff || '（沒有差異）').split('\n')) {
+      const d = document.createElement('div'); d.textContent = line || ' ';
+      if (/^\+(?!\+\+)/.test(line)) d.className = 'add'; else if (/^-(?!--)/.test(line)) d.className = 'del'; else if (/^@@/.test(line)) d.className = 'hunk';
+      pre.appendChild(d);
+    }
+    const acts = $('dfActs'); acts.innerHTML = '';
+    for (const b of buttons) {
+      const el = document.createElement('button'); el.type = 'button'; el.textContent = b.label;
+      if (b.primary) el.className = 'primary'; if (b.danger) el.className = 'danger';
+      el.onclick = () => { dlg.onclose = null; dlg.close(); resolve(b.value); };
+      acts.appendChild(el);
+    }
+    dlg.onclose = () => resolve(null);
+    dlg.showModal();
+  });
+}
+
+async function reloadTab(t, keepMode = true) {
+  const data = await api().read_file(current, t.rel);
+  if (data.error) { alert(data.error); return false; }
+  Object.assign(t, {data, draft: null}); if (!keepMode) t.mode = 'preview';
+  return true;
+}
+
+async function saveDoc(force) {
+  const path = current, t = activeTab();
+  if (!t || !t.data.editable) return;
+  if (!isDirty(t)) { t.note = {text: '沒有需要儲存的修改。'}; renderNote(t); return; }
+  if (chatOf(path).busy && S.settings.allow_write &&
+      !confirm('AI 正在處理這個專案，而且已允許它修改檔案。你的修改和 AI 的修改可能互相覆蓋。\n\n仍要儲存？')) return;
+  if (!force) {
+    const df = await api().diff_file(path, t.rel, t.draft);
+    if (df.error) { alert(df.error); return; }
+    const notes = [];
+    if (t.data.mixed_eol) notes.push(`這個檔案原本混用兩種換行，儲存後統一為 ${t.data.eol.toUpperCase()}。`);
+    notes.push(`會保留原本的編碼（${t.data.encoding_label}${t.data.bom ? '，含 BOM' : ''}）與換行（${t.data.eol.toUpperCase()}），並把目前的版本備份起來，可以「復原上一版」。App 不會幫你提交（commit）。`);
+    const ok = await diffDialog({title: `儲存 ${t.rel}？`, msg: notes.join('\n'), diff: df.diff,
+      buttons: [{label: '取消', value: null}, {label: '儲存', value: 'save', primary: true}]});
+    if (ok !== 'save') return;
+  }
+  const r = await api().save_file(path, t.rel, t.draft, t.data.sha, !!force);
+  if (r.conflict) return conflictFlow(t, r);
+  if (r.error) { alert(r.error); return; }
+  const diff = r.diff;
+  if (!await reloadTab(t)) return;
+  t.lastSave = r.unchanged ? t.lastSave : {diff, backup: r.backup};
+  t.note = {kind: 'ok', text: r.unchanged ? '內容和檔案相同，沒有寫入。' : '已儲存（儲存前的版本已備份）。可以「復原上一版」，或「請 AI 檢查這次修改」。'};
+  renderDoc();
+  if (path === current && !r.unchanged) { notice(path, `已儲存 ${t.rel}（尚未提交到 git）。`); loadStatus(true); loadGit(); }
+}
+
+async function conflictFlow(t, r) {
+  for (;;) {
+    const v = await diffDialog({title: '檔案在你開啟後被改過了',
+      msg: `${t.rel} 在你開啟之後，被 AI、git pull 或其他程式修改過。為了不蓋掉別人的修改，這次沒有儲存。`,
+      buttons: [{label: '取消', value: null}, {label: '比較差異', value: 'diff'},
+                {label: '重新載入（放棄我的修改）', value: 'reload'}, {label: '仍要覆蓋', value: 'force', danger: true}]});
+    if (v === 'diff') {
+      const df = await api().diff_file(current, t.rel, t.draft);
+      await diffDialog({title: '目前檔案（−）與你的修改（＋）的差異', diff: df.diff || '', buttons: [{label: '返回', value: 'back', primary: true}]});
+      continue;
+    }
+    if (v === 'reload') { if (await reloadTab(t)) { t.note = {kind: 'warn', text: '已重新載入目前的檔案內容，你剛才的修改已放棄。'}; renderDoc(); } return; }
+    if (v === 'force') return saveDoc(true);
+    t.note = {kind: 'warn', text: '尚未儲存：檔案已被其他程式修改。可以再按「儲存」重新選擇處理方式。'}; renderNote(t);
+    return;
+  }
+}
+
+async function undoDoc() {
+  const path = current, t = activeTab(); if (!t?.lastSave?.backup) return;
+  if (isDirty(t) && !confirm('目前有未儲存的修改，復原後會遺失。仍要復原？')) return;
+  if (!confirm(`把 ${t.rel} 復原成上一次儲存前的內容？\n（目前的內容也會先備份，可以再復原回來）`)) return;
+  const r = await api().restore_backup(path, t.rel, t.data.sha, false);
+  if (r.conflict) { alert('檔案在你儲存之後又被其他程式改過，為了不蓋掉那些修改，沒有復原。請重新載入後再確認。'); return; }
+  if (r.error) { alert(r.error); return; }
+  await reloadTab(t);
+  t.lastSave = {diff: r.diff, backup: null}; t.note = {kind: 'ok', text: '已復原上一版（復原前的內容也已備份）。'};
+  renderDoc(); notice(path, `已把 ${t.rel} 復原成上一版（尚未提交到 git）。`); loadStatus(true); loadGit();
+}
+
+function reviewDoc() {
+  const t = activeTab(); if (!t?.lastSave?.diff) return;
+  let diff = t.lastSave.diff; const MAX = 8000;
+  if (diff.length > MAX) diff = diff.slice(0, MAX) + '\n…（差異太長，後面省略；完整內容請直接讀檔案）';
+  send(`我剛才在 ADF Desktop 修改了 \`${t.rel}\`，請幫我檢查這次修改：有沒有和其他規格、規則或追溯關係不一致的地方、需要同步修改哪些文件、是否需要重新審查。只說明與建議，先不要修改檔案。\n\n\`\`\`diff\n${diff}\n\`\`\``);
+}
+
+$('docMode').querySelectorAll('button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$('docClose').onclick = closeAllDocs;
+$('docHide').onclick = () => showTab(lastPanelTab);
+$('docTabBtn').onclick = () => { const st = docState[current]; if (st?.tabs.length) { st.collapsed = false; renderDoc(); } };
 $('docWide').onclick = () => { const w = $('doc').classList.toggle('wide'); $('docWide').textContent = w ? '縮小' : '放大'; };
-$('docSys').onclick = () => { const st = docState[current]; api().open_with_system(current, st.tabs[st.active].rel); };
+$('docSys').onclick = async () => { const t = activeTab(); if (!t) return; const x = await api().open_with_system(current, t.rel); if (!x.ok) blockedFile(current, t.rel, x.error); };
+$('docReveal').onclick = () => { const t = activeTab(); if (t) api().reveal_in_folder(current, t.rel); };
+$('docSave').onclick = () => saveDoc(false);
+$('docUndo').onclick = undoDoc;
+$('docReview').onclick = reviewDoc;
 $('docAsk').onclick = () => {
-  const st = docState[current], t = st.tabs[st.active];
+  const t = activeTab(); if (!t) return;
   send(`請用白話說明 \`${t.rel}\` 這份文件：它是什麼、重點內容，以及和目前進度的關係。`);
 };
+document.addEventListener('keydown', ev => {
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.key.toLowerCase() === 's') {
+    const t = activeTab();
+    if (t && !$('doc').hidden && t.data.editable) { ev.preventDefault(); saveDoc(false); }
+  }
+});
 document.addEventListener('click', ev => {
   const a = ev.target.closest('a[href]'); if (a) ev.preventDefault();  // 保險：App 視窗不跟著任何連結導覽
   const l = ev.target.closest('.lnk'); if (l && l.dataset.link) { ev.preventDefault(); openLink(l); }
@@ -696,10 +960,13 @@ function showTerm(term) {
 
 // ---------- 介面事件 ----------
 function showTab(name) {
-  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  lastPanelTab = name;
+  document.querySelectorAll('.tabs button[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === 'tab-' + name));
+  const st = current && docState[current];
+  if (st?.tabs.length && !st.collapsed) { st.collapsed = true; renderDoc(); }  // 文件收合成分頁列的「文件」，不關閉
 }
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+document.querySelectorAll('.tabs button[data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 document.addEventListener('click', ev => { const t = ev.target.closest('.term'); if (t) showTerm(t.dataset.term); });
 $('gSearch').oninput = renderGlossary;
 $('form').onsubmit = ev => { ev.preventDefault(); const v = $('input').value; if (v.trim() && !chats[current]?.busy) { $('input').value = ''; send(v); } };

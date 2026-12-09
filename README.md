@@ -9,7 +9,7 @@
 | 專案 | 「Clone 專案」輸入 repository 網址下載；「加入資料夾」加入電腦上已有的專案 | 否 |
 | 進度 | 執行專案自己的 `report.mjs --json`：整體完成度、每個 Module 的階段、結案預檢結論、建議下一步；「開啟完整報表」以 `--out` 匯出離線報表網頁（不建立快照、不修改專案） | 否 |
 | 最後異動與節點 | 從 git 讀專案與每個 Module 的最後提交時間與帳號、本機未提交的檔案數；可依目前節點、已完成節點、結論搜尋與篩選；「查看節點」列出每個節點的狀態、完成時間與帳號（由 `manifest.yaml` 的 git 歷史推算），以及下一步由誰處理。專案可以是 repo 的子資料夾；淺層 clone 無法確定的時間會標示出來 | 否 |
-| 連結與文件 | AI 回覆與待確認事項中的網址、專案內檔案路徑（含 `:行號`、`#L行號`、`#標題`）自動變成連結：網址用系統瀏覽器開啟；md 在右側文件檢視器以「預覽／原始內容」顯示，其他文字檔顯示原始內容並標示行號；圖片、PDF 等用預設程式開啟。只開專案資料夾內的檔案（拒絕 `..` 與 symlink 指到專案外），目前唯讀 | 否 |
+| 連結與文件 | AI 回覆與待確認事項中的網址、專案內檔案路徑（含 `:行號`、`#L行號`、`#標題`）自動變成連結：網址用系統瀏覽器開啟；md 在右側文件檢視器以「預覽／編輯／並排／原始內容」顯示，其他文字檔唯讀顯示並標示行號；圖片、PDF、Office 文件等允許清單內的類型用預設程式開啟，可執行檔與捷徑一律不開，資料夾改為在 Finder／檔案總管中顯示。只開專案資料夾內的檔案（拒絕 `..`、UNC 與 symlink 指到專案外），md 中的網路圖片不載入。編輯只限專案內的 `.md`（`.adf/`、`.claude/skills/`、`.agents/skills/`、`skills-lock.json` 唯讀）：保留編碼、BOM 與換行，儲存前顯示差異，檔案被 AI 或 git pull 改過時提示衝突而不覆蓋，儲存前的版本備份到 `~/.adf-desktop/backups/`（每個檔案保留 20 份，可復原上一版），已核准 Module 的文件要勾選確認才能編輯；App 不代為提交 | 否 |
 | 待確認 | 結案預檢未通過的 Gate、ERROR／WARN、Blocker、未回答的審查問題。每項可「請 AI 白話解釋」或「我要回應」 | 解釋時才用 |
 | 回應紀錄 | 以名字與角色記錄在專案的 `.adf-desktop/responses.jsonl`（只新增），提交到 git 後多方都看得到。這是討論紀錄，**不是** ADF 的核准 | 否 |
 | Git | 遠端、分支、與遠端差多少、本機修改、最近提交；檢查更新、拉取（只做快轉）。不提供 push | 否 |
@@ -80,11 +80,14 @@ python3 -m venv .venv
 ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄> --agent mock
 ```
 
+加上 `ADF_DESKTOP_SELFTEST_EDIT=1` 會另外測試 md 編輯（點回覆中的路徑 → 預覽 → 同頁錨點 → 編輯 → 儲存 → 衝突提示、已核准文件的確認）與 1360／1040 寬的版面。這一步會在專案中建立再刪除 `docs/adf-desktop-selftest.md`，**只對暫存 clone 使用**。結果中的 `dialogs` 是自測時攔下的 `alert`／`confirm`，`js_errors` 是畫面的 JS 錯誤。
+
 ## 資料位置
 
 | 位置 | 內容 | 提交 git |
 |---|---|---|
 | `~/.adf-desktop/`（`ADF_DESKTOP_HOME` 可改） | 專案清單、設定（含個人對話方式）、`agents.json`、匯出的報表 | — |
+| `~/.adf-desktop/backups/` | 在 App 內編輯 md 時，儲存前的版本（每個檔案保留最近 20 份） | — |
 | `<專案>/.adf-desktop/responses.jsonl` | 待確認事項的回應紀錄 | 是（團隊共用） |
 | `<專案>/.adf-desktop/discussions/` | 「匯出對話」的 Markdown | 依團隊決定 |
 
