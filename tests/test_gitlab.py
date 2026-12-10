@@ -6,7 +6,9 @@ import json
 import os
 import ssl
 import sys
+import subprocess
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -277,6 +279,79 @@ class GitAuthEnvTest(GitLabBase):
             gitops._git_ok = None
             g.return_value.stdout = "git version 2.43.0.windows.1\n"
             self.assertTrue(gitops.git_version_ok())
+
+
+class CloneTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeGitLab().start()
+        self.addCleanup(self.fake.stop)
+        self.slow_url = self.fake.slow_url
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        base = Path(td.name)
+        self.tmp = str(base / "dest")
+        Path(self.tmp).mkdir()
+        bare, work = base / "bare.git", base / "work"
+        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(bare)], check=True)
+        subprocess.run(["git", "init", "-q", str(work)], check=True)
+        (work / "a.txt").write_text("x")
+        g = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*g, "add", "."], check=True)
+        subprocess.run([*g, "commit", "-q", "-m", "init"], check=True)
+        subprocess.run([*g, "push", "-q", f"file://{bare.as_posix()}", "HEAD:refs/heads/main"], check=True)
+        self.bare_url = f"file://{bare.as_posix()}"
+
+    def _wait_done(self, job_id, timeout=20):
+        end = time.time() + timeout
+        while time.time() < end:
+            job = gitops.clone_job(job_id)
+            if job["done"]:
+                return job
+            time.sleep(0.1)
+        self.fail("clone job 沒有結束")
+
+    def test_existing_folder_same_and_other(self):
+        self.assertTrue(gitops.clone(self.bare_url, self.tmp, "a")["ok"])
+        self.assertEqual(gitops.clone_target(self.tmp, "a", self.bare_url)["exists"], "same")
+        self.assertEqual(gitops.clone_target(self.tmp, "a", "https://other/x.git")["exists"], "other")
+        (Path(self.tmp) / "plain").mkdir()
+        self.assertEqual(gitops.clone_target(self.tmp, "plain", self.bare_url)["exists"], "other")
+
+    def test_bad_name(self):
+        for n in (".", "..", "a/b", "a\\b"):
+            self.assertFalse(gitops.clone_target(self.tmp, n, self.bare_url)["ok"])
+
+    def test_clone_start_success(self):
+        t = gitops.clone_target(self.tmp, "ok", self.bare_url)["target"]
+        gitops.clone_start("j0", self.bare_url, t)
+        job = self._wait_done("j0")
+        self.assertTrue(job["ok"], job)
+        self.assertTrue((Path(t) / "a.txt").exists())
+        self.assertEqual(Path(job["path"]), Path(t).resolve())
+
+    def test_cancel_removes_only_new_dir(self):
+        t = gitops.clone_target(self.tmp, "c", self.slow_url)["target"]
+        gitops.clone_start("j1", self.slow_url, t)
+        time.sleep(0.5)
+        gitops.clone_cancel("j1")
+        self._wait_done("j1")
+        self.assertFalse(Path(t).exists())
+        self.assertTrue(Path(self.tmp).exists())
+
+    def test_failed_clone_cleans_up(self):
+        t = gitops.clone_target(self.tmp, "d", "file:///nonexistent/x.git")["target"]
+        gitops.clone_start("j2", "file:///nonexistent/x.git", t)
+        job = self._wait_done("j2")
+        self.assertFalse(job["ok"])
+        self.assertFalse(Path(t).exists())
+
+    def test_preexisting_dir_not_removed(self):
+        t = Path(self.tmp) / "pre"
+        t.mkdir()
+        (t / "keep.txt").write_text("k")
+        gitops.clone_start("j3", "file:///nonexistent/x.git", str(t))
+        self.assertFalse(self._wait_done("j3")["ok"])
+        self.assertTrue((t / "keep.txt").exists())
 
 
 if __name__ == "__main__":

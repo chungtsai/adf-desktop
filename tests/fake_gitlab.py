@@ -27,6 +27,8 @@ class FakeGitLab:
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.url = ""
+        self.slow_url = ""  # /slow.git：info/refs 延遲 30 秒才回應（stop() 時提前放行）
+        self._release = threading.Event()
 
     def _make_projects(self) -> list[dict]:
         return [{
@@ -59,6 +61,8 @@ class FakeGitLab:
                 q = parse_qs(u.query)
                 tok = self.headers.get("PRIVATE-TOKEN")
                 fake.requests.append(Request("GET", u.path, u.query, tok, self.headers.get("Authorization")))
+                if u.path == "/slow.git/info/refs":
+                    fake._release.wait(30)
                 if u.path.endswith(".git/info/refs"):
                     return self._send(401, {"message": "401 Unauthorized"}, {"WWW-Authenticate": 'Basic realm="GitLab"'})
                 if not u.path.startswith("/api/v4/"):
@@ -86,12 +90,14 @@ class FakeGitLab:
 
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self._httpd.server_address[1]}"
+        self.slow_url = f"{self.url}/slow.git"
         self.projects = self._make_projects()
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
         return self
 
     def stop(self) -> None:
+        self._release.set()
         if self._httpd:
             self._httpd.shutdown()
             self._httpd.server_close()

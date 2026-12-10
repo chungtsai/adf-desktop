@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import threading
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -61,28 +65,136 @@ def repo_name(url: str) -> str:
     return name[:-4] if name.endswith(".git") else name
 
 
+def clone_target(parent: str, name: str, url: str) -> dict:
+    """決定 clone 的目標資料夾：可 clone → {ok, target}；已存在 → {exists: same|other, path}。"""
+    name = (name or "").strip() or repo_name(url.strip())
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        return {"ok": False, "error": "資料夾名稱不正確"}
+    target = Path(parent).expanduser() / name
+    if not target.exists():
+        return {"ok": True, "target": str(target)}
+    same = (target / ".git").exists() and normalize_remote(remote_url(str(target))) == normalize_remote(url)
+    return {"exists": "same" if same else "other", "path": str(target)}
+
+
+_CLONE_TIMEOUT = 900
+_clone_jobs: dict[str, dict] = {}
+_clone_procs: dict[str, subprocess.Popen] = {}
+_clone_cancelled: set[str] = set()
+_clone_lock = threading.Lock()
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    if os.name == "nt":  # git 會再啟動 git-remote-https，要連子程序一起結束
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30, **NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _rmtree_retry(path: Path) -> None:
+    for i in range(3):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if i < 2:
+                time.sleep(0.5)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _run_clone(job_id: str, url: str, target: str, env: dict | None) -> None:
+    tpath = Path(target)
+    created = not tpath.exists()  # 只清除自己建立的資料夾
+    result = {"done": True, "ok": False, "error": None, "path": str(tpath), "log": ""}
+    proc = None
+    try:
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+        with _clone_lock:
+            cancelled = job_id in _clone_cancelled
+        if cancelled:
+            result["error"] = "已取消"
+        else:
+            proc = subprocess.Popen(["git", "clone", "--", url, str(tpath)], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                    env={**os.environ, **_ENV, **(env or {})}, **NO_WINDOW)
+            with _clone_lock:
+                _clone_procs[job_id] = proc
+                if job_id in _clone_cancelled:
+                    _kill_tree(proc)
+            timed_out = False
+            try:
+                _, err = proc.communicate(timeout=_CLONE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _kill_tree(proc)
+                _, err = proc.communicate()
+            err = (err or "").strip()
+            with _clone_lock:
+                cancelled = job_id in _clone_cancelled
+            if timed_out:
+                result["error"] = "clone 超過 15 分鐘，已停止"
+            elif cancelled:
+                result["error"] = "已取消"
+            elif proc.returncode != 0:
+                if "Authentication failed" in err or "could not read Username" in err or "Permission denied" in err:
+                    err += "\n\n需要登入：請先在終端機執行一次 git clone 完成登入（或設定 SSH 金鑰），之後 App 會沿用。"
+                result["error"] = err[-1500:]
+            else:
+                result.update(ok=True, path=str(tpath.resolve()), log=err[-800:])
+    except OSError as e:
+        result["error"] = str(e)
+    if not result["ok"] and created:
+        _rmtree_retry(tpath)
+    with _clone_lock:
+        _clone_procs.pop(job_id, None)
+        _clone_jobs[job_id] = result
+
+
+def clone_start(job_id: str, url: str, target: str, env: dict | None = None) -> None:
+    """背景執行 git clone；進度以 clone_job(job_id) 查詢，clone_cancel(job_id) 取消。"""
+    with _clone_lock:
+        _clone_cancelled.discard(job_id)
+        _clone_jobs[job_id] = {"done": False, "ok": False, "error": None, "path": target}
+    threading.Thread(target=_run_clone, args=(job_id, url, target, env), daemon=True).start()
+
+
+def clone_job(job_id: str) -> dict:
+    with _clone_lock:
+        return dict(_clone_jobs.get(job_id) or {"done": True, "ok": False, "error": "找不到這個作業", "path": ""})
+
+
+def clone_cancel(job_id: str) -> None:
+    with _clone_lock:
+        _clone_cancelled.add(job_id)
+        proc = _clone_procs.get(job_id)
+        if proc is not None:
+            _kill_tree(proc)
+
+
 def clone(url: str, parent: str, name: str | None = None) -> dict:
     url = url.strip()
     if not URL_RE.match(url):
         return {"ok": False, "error": "請輸入 https://、ssh:// 或 git@ 開頭的 repository 網址"}
-    name = (name or "").strip() or repo_name(url)
-    if not name or name in (".", "..") or "/" in name or "\\" in name:
-        return {"ok": False, "error": "資料夾名稱不正確"}
-    parent_dir = Path(parent).expanduser()
-    target = parent_dir / name
-    if target.exists():
-        return {"ok": False, "error": f"資料夾已存在：{target}", "path": str(target)}
-    parent_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        p = _git(["clone", "--", url, str(target)], timeout=900)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "clone 超過 15 分鐘，已停止"}
-    if p.returncode != 0:
-        err = p.stderr.strip()
-        if "Authentication failed" in err or "could not read Username" in err or "Permission denied" in err:
-            err += "\n\n需要登入：請先在終端機執行一次 git clone 完成登入（或設定 SSH 金鑰），之後 App 會沿用。"
-        return {"ok": False, "error": err[-1500:]}
-    return {"ok": True, "path": str(target.resolve()), "log": p.stderr.strip()[-800:]}
+    t = clone_target(parent, name or "", url)
+    if "exists" in t:
+        return {"ok": False, "error": f"資料夾已存在：{t['path']}", "path": t["path"]}
+    if not t["ok"]:
+        return t
+    job_id = f"sync-{uuid.uuid4().hex}"
+    _run_clone(job_id, url, t["target"], None)
+    with _clone_lock:
+        job = _clone_jobs.pop(job_id)
+        _clone_cancelled.discard(job_id)
+    if not job["ok"]:
+        return {"ok": False, "error": job["error"]}
+    return {"ok": True, "path": job["path"], "log": job["log"]}
 
 
 def status(path: str) -> dict:
