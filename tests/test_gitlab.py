@@ -281,6 +281,19 @@ class GitAuthEnvTest(GitLabBase):
             self.assertTrue(gitops.git_version_ok())
 
 
+def make_bare(base: Path) -> Path:
+    """建立含一個提交（main）的 file:// 用 bare repo。"""
+    bare, work = base / "bare.git", base / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(bare)], check=True)
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    (work / "a.txt").write_text("x")
+    g = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*g, "add", "."], check=True)
+    subprocess.run([*g, "commit", "-q", "-m", "init"], check=True)
+    subprocess.run([*g, "push", "-q", f"file://{bare.as_posix()}", "HEAD:refs/heads/main"], check=True)
+    return bare
+
+
 class CloneTest(unittest.TestCase):
     def setUp(self):
         self.fake = FakeGitLab().start()
@@ -291,14 +304,7 @@ class CloneTest(unittest.TestCase):
         base = Path(td.name)
         self.tmp = str(base / "dest")
         Path(self.tmp).mkdir()
-        bare, work = base / "bare.git", base / "work"
-        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(bare)], check=True)
-        subprocess.run(["git", "init", "-q", str(work)], check=True)
-        (work / "a.txt").write_text("x")
-        g = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run([*g, "add", "."], check=True)
-        subprocess.run([*g, "commit", "-q", "-m", "init"], check=True)
-        subprocess.run([*g, "push", "-q", f"file://{bare.as_posix()}", "HEAD:refs/heads/main"], check=True)
+        bare = make_bare(base)
         self.bare_url = f"file://{bare.as_posix()}"
 
     def _wait_done(self, job_id, timeout=20):
@@ -361,6 +367,98 @@ class CloneTest(unittest.TestCase):
         gitops.clone_start("j3", "file:///nonexistent/x.git", str(t))
         self.assertFalse(self._wait_done("j3")["ok"])
         self.assertTrue((t / "keep.txt").exists())
+
+
+class PushTest(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        base = Path(td.name)
+        self.url = f"file://{make_bare(base).as_posix()}"
+        self.a, self.b = str(base / "a"), str(base / "b")
+        for d in (self.a, self.b):
+            subprocess.run(["git", "clone", "-q", self.url, d], check=True)
+            gitops._git(["config", "user.name", "t"], cwd=d)
+            gitops._git(["config", "user.email", "t@t"], cwd=d)
+
+    def _commit(self, repo, name):
+        (Path(repo) / name).write_text(name)
+        gitops._git(["add", "."], cwd=repo)
+        gitops._git(["commit", "-q", "-m", f"add {name}"], cwd=repo)
+
+    def test_normal_push(self):
+        self._commit(self.a, "x.md")
+        pv = gitops.push_preview(self.a)
+        self.assertEqual(len(pv["commits"]), 1)
+        self.assertFalse(pv["first_push"])
+        self.assertEqual(pv["branch"], "main")
+        self.assertEqual(gitops.push(self.a), {"ok": True, "count": 1})
+
+    def test_first_push_sets_upstream(self):
+        gitops._git(["switch", "-c", "feat"], cwd=self.a)
+        self._commit(self.a, "y.md")
+        self.assertTrue(gitops.push_preview(self.a)["first_push"])
+        self.assertTrue(gitops.push(self.a)["ok"])
+        self.assertEqual(gitops.status(self.a)["upstream"], "origin/feat")
+
+    def test_diverged_not_pushed(self):
+        self._commit(self.b, "b.md")
+        gitops.push(self.b)
+        self._commit(self.a, "a.md")
+        pv = gitops.push_preview(self.a)
+        self.assertEqual(pv["reason"], "diverged")
+        self.assertIn("請工程師協助", pv["error"])
+        r = gitops.push(self.a)
+        self.assertEqual((r["ok"], r["reason"]), (False, "diverged"))
+        self.assertEqual(gitops._git(["rev-list", "--count", "origin/main..HEAD"], cwd=self.a).stdout.strip(), "1")
+
+    def test_diverged_new_branch_existing_on_origin(self):
+        gitops._git(["switch", "-c", "feat"], cwd=self.b)
+        self._commit(self.b, "b.md")
+        gitops.push(self.b)
+        gitops._git(["switch", "-c", "feat"], cwd=self.a)
+        self._commit(self.a, "a.md")
+        self.assertEqual(gitops.push_preview(self.a)["reason"], "diverged")
+
+    def test_detached_and_nothing(self):
+        self.assertEqual(gitops.push_preview(self.a)["reason"], "nothing")
+        gitops._git(["checkout", "--detach"], cwd=self.a)
+        self.assertEqual(gitops.push_preview(self.a)["reason"], "detached")
+
+    def test_fetch_failure(self):
+        gitops._git(["remote", "set-url", "origin", "file:///nonexistent/x.git"], cwd=self.a)
+        self.assertEqual(gitops.push_preview(self.a)["reason"], "fetch")
+
+    def test_limit_50_and_more(self):
+        for i in range(52):
+            self._commit(self.a, f"f{i}.md")
+        pv = gitops.push_preview(self.a)
+        self.assertEqual((len(pv["commits"]), pv["more"]), (50, 2))
+        self.assertEqual(gitops.push(self.a)["count"], 52)
+
+    def test_dirty_flag_and_no_force(self):
+        self._commit(self.a, "x.md")
+        (Path(self.a) / "w.md").write_text("w")
+        self.assertTrue(gitops.push_preview(self.a)["dirty"])
+        with mock.patch.object(gitops, "_git", wraps=gitops._git) as g:
+            gitops.push(self.a)
+        pushes = [c.args[0] for c in g.call_args_list if c.args[0][0] == "push"]
+        self.assertTrue(pushes)
+        self.assertTrue(all(not any(a.startswith(("-f", "--force", "+")) or a in ("--tags", "--mirror", "--delete")
+                                    for a in p) for p in pushes))
+
+    def test_error_classification(self):
+        e = gitops._push_error
+        r = e("remote: GitLab: You are not allowed to push code to protected branches\n"
+              " ! [remote rejected] main -> main (pre-receive hook declined)")
+        self.assertEqual(r["reason"], "protected")
+        self.assertIn("Maintainer", r["error"])
+        for s in ("remote: HTTP Basic: Access denied", "fatal: Authentication failed for x",
+                  "fatal: could not read Username for 'https://g'", "error: RPC failed; HTTP 401"):
+            self.assertEqual(e(s)["reason"], "auth", s)
+        for s in ("! [rejected] main -> main (non-fast-forward)", "hint: fetch first"):
+            self.assertEqual(e(s)["reason"], "diverged", s)
+        self.assertEqual(e("fatal: something else")["reason"], "other")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Git 工具：clone、狀態、最近提交、拉取更新。不提供 push（多方協作的發佈由使用者自己決定）。"""
+"""Git 工具：clone、狀態、最近提交、拉取更新。GitLab 專案在使用者確認後推送，見設計 13.10.4（只做一般推送）。"""
 from __future__ import annotations
 
 import os
@@ -289,6 +289,80 @@ def pull(path: str, env: dict | None = None) -> dict:
             "overwritten" in msg or "Not possible to fast-forward" in msg or "diverg" in msg) else ""
         return {"ok": False, "error": (msg[-1200:] + ("\n\n" + hint if hint else ""))}
     return {"ok": True, "log": p.stdout.strip()[-800:]}
+
+
+# ---- 推送（設計 13.10.4）：只做一般推送，不強制、不推 tag、不刪遠端分支 ----
+PUSH_LIST_MAX = 50
+PROTECTED_MSG = "這個分支只有 Maintainer 能推送，請改用 Merge Request 或請工程師處理"
+DIVERGED_MSG = "GitLab 上有別人的新提交，和你的提交需要合併，請工程師協助"
+AUTH_MSG = "GitLab 登入失敗，請到設定重新連線（token 可能已過期或權限不足）"
+
+
+def _push_error(stderr: str) -> dict:
+    """把 git push 的錯誤分類成 protected／auth／diverged／other，error 為白話說明，detail 為原始訊息。"""
+    raw = (stderr or "").strip()
+    if "pre-receive hook declined" in raw or "protected branch" in raw:
+        reason, msg = "protected", PROTECTED_MSG
+    elif any(k in raw for k in ("HTTP Basic: Access denied", "Authentication failed", "could not read Username", "401")):
+        reason, msg = "auth", AUTH_MSG
+    elif any(k in raw for k in ("rejected", "non-fast-forward", "fetch first")):
+        reason, msg = "diverged", DIVERGED_MSG
+    else:
+        reason, msg = "other", raw[-800:] or "推送失敗"
+    return {"ok": False, "reason": reason, "error": msg, "detail": raw[-1200:]}
+
+
+def _count(path: str, *spec: str) -> int:
+    p = _git(["rev-list", "--count", *spec], cwd=path, timeout=60)
+    return int(p.stdout.strip() or 0) if p.returncode == 0 else 0
+
+
+def push_preview(path: str, env: dict | None = None) -> dict:
+    """先 fetch，再列出目前分支要推送的提交；不能推送時 {ok: False, reason: detached|nothing|diverged|fetch, error}。"""
+    b = _git(["symbolic-ref", "-q", "--short", "HEAD"], cwd=path, timeout=30)
+    branch = b.stdout.strip()
+    if b.returncode != 0 or not branch:
+        return {"ok": False, "reason": "detached", "error": "目前不在任何分支上（detached HEAD），無法推送"}
+    f = fetch(path, env=env)
+    if not f["ok"]:
+        return {"ok": False, "reason": "fetch", "error": f["error"] or "無法連線到 GitLab"}
+    u = _git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd=path, timeout=30)
+    upstream = u.stdout.strip() if u.returncode == 0 else None
+    if upstream:
+        spec, behind = ["@{u}..HEAD"], _count(path, "HEAD..@{u}")
+    else:
+        spec = ["HEAD", "--not", "--remotes=origin"]
+        has_remote_branch = _git(["rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}"],
+                                 cwd=path, timeout=30).returncode == 0
+        behind = _count(path, f"HEAD..origin/{branch}") if has_remote_branch else 0
+    total = _count(path, *spec)
+    p = _git(["log", *spec, f"-n{PUSH_LIST_MAX}", "--pretty=%h%x1f%s%x1f%an%x1f%aI"], cwd=path, timeout=60)
+    commits = [dict(zip(("hash", "subject", "author", "time"), ln.split("\x1f")))
+               for ln in p.stdout.splitlines() if ln.count("\x1f") == 3] if p.returncode == 0 else []
+    if total == 0:
+        return {"ok": False, "reason": "nothing", "error": "沒有需要推送的提交"}
+    if behind > 0:
+        return {"ok": False, "reason": "diverged", "error": DIVERGED_MSG}
+    dirty = bool(_git(["status", "--porcelain"], cwd=path, timeout=60).stdout.strip())
+    return {"ok": True, "branch": branch, "upstream": upstream, "first_push": upstream is None,
+            "commits": commits, "more": max(0, total - len(commits)), "remote": remote_url(path), "dirty": dirty,
+            "total": total}
+
+
+def push(path: str, env: dict | None = None) -> dict:
+    """重新檢查後做一般推送：有 upstream 用 git push，否則 git push -u origin <分支>。"""
+    pv = push_preview(path, env=env)
+    if not pv["ok"]:
+        if pv["reason"] == "diverged":
+            return {"ok": False, "reason": "diverged", "error": pv["error"], "detail": ""}
+        r = _push_error(pv["error"]) if pv["reason"] == "fetch" else {"ok": False, "reason": "other",
+                                                                      "error": pv["error"], "detail": ""}
+        return r if r["reason"] in ("auth", "other") else {**r, "reason": "other", "error": pv["error"]}
+    args = ["push"] if pv["upstream"] else ["push", "-u", "origin", pv["branch"]]
+    p = _git(args, cwd=path, timeout=300, env=env)
+    if p.returncode != 0:
+        return _push_error(p.stderr or p.stdout)
+    return {"ok": True, "count": pv["total"]}
 
 
 # ---- 進度的最後異動（git）----
