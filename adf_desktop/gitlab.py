@@ -314,6 +314,45 @@ def test_connection(settings: dict) -> list[dict]:
     return steps
 
 
+# ── 專案清單 ──────────────────────────────────────────
+
+def projects(settings: dict, search: str = "", page: int = 1,
+             local: dict[str, str] | None = None) -> dict:
+    """我是成員、未封存的專案（依最近活動排序），並標示已在本機的專案路徑。"""
+    base, _ = base_url(settings)
+    token = get_token(base) if base else None
+    if not base or not token:
+        raise GitLabError("config", "尚未連線 GitLab，請先設定位址並貼上 token。")
+    params = {"membership": "true", "archived": "false", "simple": "true",
+              "order_by": "last_activity_at", "sort": "desc", "per_page": 50, "page": page}
+    if search:
+        params["search"] = search
+    try:
+        data, headers = api(base, token, "GET", "/projects", params)
+    except GitLabError as e:
+        if e.kind == "unauthorized":
+            mark_invalid(base)
+            raise GitLabError("unauthorized", "GitLab token 已失效或被撤銷，請重新設定") from None
+        raise
+    local = local or {}
+    items = []
+    for p in data if isinstance(data, list) else []:
+        full = p.get("name_with_namespace") or ""
+        ns = full.rsplit(" / ", 1)[0] if " / " in full else ""
+        path = None
+        for key in ("http_url_to_repo", "ssh_url_to_repo"):
+            if p.get(key):
+                path = local.get(gitops.normalize_remote(p[key]))
+                if path:
+                    break
+        items.append({"id": p.get("id"), "name": p.get("name", ""), "path": p.get("path", ""),
+                      "namespace": ns, "description": p.get("description") or "",
+                      "last_activity_at": p.get("last_activity_at"),
+                      "http_url": p.get("http_url_to_repo", ""), "local_path": path})
+    nxt = (headers.get("x-next-page") or "").strip()
+    return {"items": items, "next_page": int(nxt) if nxt.isdigit() else None}
+
+
 # ── git 帶 token ──────────────────────────────────────
 
 def matches(base: str, remote: str) -> bool:

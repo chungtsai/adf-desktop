@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
@@ -165,6 +166,46 @@ class GitLabConnectTest(unittest.TestCase):
         e = gitlab._classify_url_error(urllib.error.URLError(ssl.SSLCertVerificationError("x")))
         self.assertEqual(e.kind, "cert")
         self.assertIn("ADF_DESKTOP_CA_FILE", e.message)
+
+class ProjectsTest(GitLabBase):
+    def _q(self):
+        return {k: v[0] for k, v in urllib.parse.parse_qs(self.fake.requests[-1].query).items()}
+
+    def test_paging_and_params(self):
+        r = gitlab.projects(self.settings)
+        self.assertEqual(len(r["items"]), 50)
+        self.assertEqual(r["next_page"], 2)
+        q = self._q()
+        for k, v in {"membership": "true", "archived": "false", "simple": "true",
+                     "order_by": "last_activity_at", "sort": "desc", "per_page": "50"}.items():
+            self.assertEqual(q[k], v)
+        self.assertIsNone(gitlab.projects(self.settings, page=3)["next_page"])
+
+    def test_search_passed_to_server(self):
+        r = gitlab.projects(self.settings, search="p11")
+        self.assertEqual(self._q()["search"], "p11")
+        self.assertTrue(all("p11" in x["name"] for x in r["items"]))
+
+    def test_local_match(self):
+        local = {gitops.normalize_remote("git@127.0.0.1:g/p3.git"): "C:/w/p3"}
+        items = gitlab.projects(self.settings, local=local)["items"]
+        self.assertEqual(next(x for x in items if x["name"] == "p3")["local_path"], "C:/w/p3")
+        self.assertIsNone(next(x for x in items if x["name"] == "p4")["local_path"])
+        self.assertEqual(items[0]["namespace"], "G")
+
+    def test_401_marks_invalid(self):
+        self.fake.token = "rotated"
+        with self.assertRaises(gitlab.GitLabError) as c:
+            gitlab.projects(self.settings)
+        self.assertEqual(c.exception.kind, "unauthorized")
+        self.assertIn("GitLab token 已失效或被撤銷，請重新設定", c.exception.message)
+        self.assertTrue(gitlab.status(self.settings)["invalid"])
+
+    def test_not_connected(self):
+        with self.assertRaises(gitlab.GitLabError) as c:
+            gitlab.projects({})
+        self.assertEqual(c.exception.kind, "config")
+
 
 class GitAuthEnvTest(GitLabBase):
     def test_auth_env_prefix_boundary(self):
