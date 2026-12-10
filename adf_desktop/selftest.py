@@ -69,6 +69,66 @@ def _long_md(api) -> str | None:
     return None
 
 
+class _NoProject(Exception):
+    pass
+
+
+def _gitlab_flow(api, w, url: str) -> dict:
+    """從 GitLab 取得專案的對話框（設計 13.10.2）：連線區塊 → 連線 → 清單 50 列 → 搜尋 → 載入更多 → 連線設定 → 關閉。
+
+    對假 GitLab（tests/fake_gitlab.py，token 為 glpat-good）；結束時中斷連線並確認鑰匙圈項目已刪除。
+    """
+    from . import gitlab
+    js = w.evaluate_js
+    rows = "document.querySelectorAll('#glRows .gl-row').length"
+    r: dict = {}
+    try:
+        js("document.getElementById('btnGitlab').click()")
+        r["dialog_open"] = _wait(w, "document.getElementById('gitlabDlg').open", 10)
+        r["conn_visible"] = _wait(w, "!document.getElementById('glConn').hidden && document.getElementById('glList').hidden", 10)
+        r["token_is_password"] = js("document.getElementById('glToken').type === 'password'")
+        r["steps_text"] = js("document.querySelector('#glConn .gl-steps').innerText")
+        js(f"(()=>{{const u=document.getElementById('glUrl'); if(!u.readOnly) u.value={json.dumps(url)};}})()")
+        js("document.getElementById('glToken').value='glpat-bad'; document.getElementById('glConnect').click()")
+        r["bad_token_error"] = _wait(w, "!document.getElementById('glErr').hidden && document.getElementById('glErr').textContent", 15)
+        r["still_conn_after_bad"] = js("!document.getElementById('glConn').hidden")
+        js("document.getElementById('glToken').value='glpat-good'; document.getElementById('glConnect').click()")
+        r["list_visible"] = _wait(w, "!document.getElementById('glList').hidden && document.getElementById('glConn').hidden", 15)
+        r["rows"] = _wait(w, f"{rows} === 50 && 50", 20)
+        r["who"] = js("document.getElementById('glWho').textContent")
+        r["more_visible"] = js("!document.getElementById('glMore').hidden")
+        r["row_title"] = js("document.querySelector('#glRows .gl-row').title")
+        js("document.getElementById('glSearch').value='p11'; document.getElementById('glSearch').dispatchEvent(new Event('input'))")
+        r["rows_search"] = _wait(w, f"(()=>{{const n={rows}; return n > 0 && n < 50 && n}})()", 15)
+        js("document.getElementById('glSearch').value=''; document.getElementById('glSearch').dispatchEvent(new Event('input'))")
+        r["rows_cleared"] = _wait(w, f"{rows} === 50 && 50", 15)
+        js("document.getElementById('glMore').click()")
+        r["rows_more"] = _wait(w, f"(()=>{{const n={rows}; return n > 50 && n}})()", 15)
+        js("document.getElementById('glSettings').click()")
+        r["settings_conn"] = js("!document.getElementById('glConn').hidden && document.getElementById('glList').hidden")
+        js("document.getElementById('glTest').click()")
+        r["test_steps"] = _wait(w, "[...document.querySelectorAll('#glTestOut div')].map(d => d.textContent).join(' | ')", 15)
+        r["layout_overflow"] = js("(()=>{const f=document.querySelector('#gitlabDlg .dlg'); return f.scrollWidth > f.clientWidth + 1})()")
+        js("document.getElementById('glClose').click()")
+        r["closed"] = js("!document.getElementById('gitlabDlg').open")
+        r["pass"] = bool(r["dialog_open"] and r["conn_visible"] and r["token_is_password"] and r["bad_token_error"]
+                         and r["still_conn_after_bad"] and r["list_visible"] and r["rows"] == 50
+                         and r["rows_search"] and r["rows_search"] < 50 and r["rows_cleared"] == 50
+                         and r["rows_more"] and r["rows_more"] > 50 and r["settings_conn"]
+                         and not r["layout_overflow"] and r["closed"])
+    except Exception as e:  # noqa: BLE001
+        r["error"] = f"{type(e).__name__}: {e}"
+    finally:
+        try:
+            js("(()=>{const d=document.getElementById('gitlabDlg'); if(d.open) d.close()})()")
+        except Exception:  # noqa: BLE001
+            pass
+        api.gitlab_disconnect()
+        base, _ = gitlab.base_url(api._store.settings)
+        r["keyring_cleaned"] = bool(base) and gitlab.get_token(base) is None
+    return r
+
+
 def _edit_flow(api, w) -> dict:
     """建立測試檔跑編輯流程；不論成功或中途失敗，結束時都刪掉測試檔（與自測建立的資料夾），專案還原成原狀。"""
     project = Path(api._store.projects[0]["path"])
@@ -175,6 +235,11 @@ def run(api, out: str) -> None:
                   "window.confirm=m=>(__dialogs.push('confirm: '+m),false)")
     try:
         w.evaluate_js(_HOOKS)
+        gl_url = os.environ.get("ADF_DESKTOP_SELFTEST_GITLAB")
+        if gl_url:
+            result["steps"]["gitlab"] = _gitlab_flow(api, w, gl_url)
+            if not api._store.projects:
+                raise _NoProject
         result["steps"]["projects"] = _wait(w, "document.querySelectorAll('.proj').length")
         result["steps"]["modules"] = _wait(w, "document.querySelectorAll('.mod').length", 120)
         result["steps"]["issues"] = w.evaluate_js("document.querySelectorAll('.issue').length")
@@ -256,6 +321,8 @@ def run(api, out: str) -> None:
             " chat: document.querySelector('.chat.on').innerText,"
             " panel: document.getElementById('tab-status').innerText.slice(0, 1500),"
             " issues: document.getElementById('tab-issues').innerText.slice(0, 1500)})"))
+    except _NoProject:
+        result["steps"]["rest"] = "skip：沒有專案，只跑了 GitLab 流程"
     except Exception as e:  # noqa: BLE001
         result["error"] = f"{type(e).__name__}: {e}"
     try:

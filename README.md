@@ -126,6 +126,26 @@ ADF_FRAMEWORK_REPO=file:///tmp/adf-fw ADF_DESKTOP_SELFTEST_UPDATE=1 ADF_DESKTOP_
 
 版本來源固定是 `https://github.com/chungtsai/adf-framework`；`ADF_FRAMEWORK_REPO` 只供測試使用（指向假 repo），不是使用者設定。
 
+### GitLab 取得專案
+
+`tests/test_gitlab.py` 測試 GitLab 連線、專案清單、git 帶 token、clone、推送與 App 對畫面的介面：以 `tests/fake_gitlab.py`（本機假 GitLab）與記憶體鑰匙圈進行，不連真的 GitLab、不動系統鑰匙圈。
+
+相關環境參數：
+
+- `ADF_DESKTOP_GITLAB_URL`：GitLab 位址（例如 `https://gitlab.example.com`），優先於設定畫面；設定後位址在畫面上唯讀。
+- `ADF_DESKTOP_CA_FILE`：公司 CA 憑證（PEM）。macOS 內嵌的 Python 連內網 GitLab 需要；Windows 通常不需要，Git 的 schannel 也不會用它。
+- `ADF_DESKTOP_TEST_ALLOW_HTTP=1`：只給測試用，讓 GitLab 位址可以是 `http://127.0.0.1` 或 `http://localhost`。
+
+畫面自測（不需要專案）：先啟動假 GitLab，再設 `ADF_DESKTOP_SELFTEST_GITLAB=<假 GitLab 網址>` 執行。流程是開啟對話框 → 連線區塊 → 填 token 連線 → 清單 50 列 → 搜尋 → 載入更多 → 連線設定與測試連線 → 關閉，結果在 JSON 的 `steps.gitlab`；結束時中斷連線並刪除鑰匙圈項目。沒有專案時其餘步驟會略過。
+
+```bash
+.venv/bin/python tests/fake_gitlab.py        # 印出網址，Ctrl+C 結束；token 是 glpat-good
+ADF_DESKTOP_TEST_ALLOW_HTTP=1 ADF_DESKTOP_GITLAB_URL=<網址> ADF_DESKTOP_SELFTEST_GITLAB=<網址> \
+  ADF_DESKTOP_HOME=/tmp/adf-home ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop --agent mock
+```
+
+請務必用暫存的 `ADF_DESKTOP_HOME`，避免動到自己的設定。
+
 自測會實際送出一筆待確認事項的回應（寫入專案的 `.adf-desktop/responses.jsonl`），請用 sample 的暫存 clone，並以 `ADF_DESKTOP_HOME` 指到暫存資料夾。
 
 ## 資料位置

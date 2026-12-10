@@ -102,3 +102,14 @@ class FakeGitLab:
             self._httpd.shutdown()
             self._httpd.server_close()
             self._httpd = None
+
+
+if __name__ == "__main__":  # 單獨啟動給畫面自測或手動檢查用：印出網址（token 為 glpat-good），Ctrl+C 結束
+    import time
+    srv = FakeGitLab().start()
+    print(srv.url, flush=True)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        srv.stop()

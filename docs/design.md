@@ -1305,3 +1305,23 @@ PoC 期間的發現：
 
 6. 內網 GitLab 版本是否支援 token 建立頁的預填網址（`/-/user_settings/personal_access_tokens?name=…&scopes=…`）。
 7. PM、SA 的電腦上 git 的版本（是否 2.31 以上），以及 Windows 的 Git 以 schannel 能否直接驗證內網憑證。
+
+#### 13.10.7 實作狀態
+
+**已實作**：13.10.1 至 13.10.4 的全部項目（`gitlab.py`、`gitops.py` 帶 token 與推送、`app.py` 的 `gitlab_*`／`git_push*`、`ui/` 的「從 GitLab 取得」對話框、連線設定、側欄到期與失效提醒、「推送到 GitLab」確認對話框、`prompts.py` 的情境說明）。
+
+**已驗證**：
+
+- 單元測試（`tests/test_gitlab.py`，假 GitLab 加記憶體鑰匙圈）：連線、位址來源、帶 token 的環境變數、專案清單與已加入比對、clone 與取消、App 對畫面的介面共 65 項通過（`GitLabConnectTest`、`GitAuthEnvTest`、`ProjectsTest`、`CloneTest`、`ApiGitLabTest`）；推送的測試（`PushTest`）另外撰寫，本次畫面階段沒有重跑。
+- `tests/test_core.py`：與本功能前相同，有 6 項既有的 ERROR（其中 3 項是 Windows 建立符號連結需要權限；其餘 3 項是 ACP 假 agent、變更清單與對話方式的測試，原因未查），與 GitLab 無關。
+- 畫面自測（Windows 11、WebView2、`--agent mock`、假 GitLab、暫存的 `ADF_DESKTOP_HOME`）：連線區塊、錯誤 token 的錯誤訊息、連線後清單 50 列、搜尋 `p11` 剩 11 列、清除搜尋回到 50 列、載入更多到 100 列、連線設定與測試連線四項、對話框沒有橫向捲動、沒有 console 錯誤；結束時鑰匙圈項目已刪除。
+
+**沒有驗證**（實作者沒有環境，上線前需要實測）：
+
+- 內網 GitLab 的實際測試（13.10.5 最後一項）：建立 token、列出專案、取得專案、拉取、推送。
+- 預填的 token 建立網址在 GitLab 19.5.8 開的是不是傳統 token 表單且已預填 `api`（13.10.6 第 6 項）。
+- macOS 打包後的 `keyring`（只在 Windows 以原始碼執行過；打包版的鑰匙圈存取與簽章尚未確認）。
+- macOS 取消 clone 時以行程群組結束 git 的路徑（`killpg`）；Windows 的路徑有測。
+- Windows 的 Git（schannel）以公司 CA 驗證內網憑證（13.10.6 第 7 項）。
+- 自測沒有涵蓋 clone 進度與取消、「已加入」列、以及推送對話框的畫面操作（需要專案與真正的 git 遠端；這幾項只有 Python 端的單元測試）。
+
