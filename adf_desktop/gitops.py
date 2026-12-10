@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import threading
 import time
@@ -85,10 +87,17 @@ _clone_lock = threading.Lock()
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
-    if os.name == "nt":  # git 會再啟動 git-remote-https，要連子程序一起結束
+    """結束 git 與它啟動的 git-remote-https 等子程序（Windows 用 taskkill /T，POSIX 用行程群組）。"""
+    if os.name == "nt":
         try:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30, **NO_WINDOW)
         except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            return
+        except OSError:
             pass
     try:
         proc.kill()
@@ -96,10 +105,19 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _force_writable(func, path, *_):
+    """git 的 pack／idx 檔是唯讀的；Windows 刪除前要先改成可寫。"""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
 def _rmtree_retry(path: Path) -> None:
     for i in range(3):
         try:
-            shutil.rmtree(path)
+            if "onexc" in shutil.rmtree.__code__.co_varnames:
+                shutil.rmtree(path, onexc=_force_writable)
+            else:
+                shutil.rmtree(path, onerror=_force_writable)
             return
         except FileNotFoundError:
             return
@@ -107,6 +125,20 @@ def _rmtree_retry(path: Path) -> None:
             if i < 2:
                 time.sleep(0.5)
     shutil.rmtree(path, ignore_errors=True)
+
+
+def _drain(proc: subprocess.Popen) -> str:
+    """結束程序後讀完輸出；子程序若還握著 pipe，最多等 10 秒就放棄。"""
+    try:
+        _, err = proc.communicate(timeout=10)
+        return err or ""
+    except subprocess.TimeoutExpired:
+        for f in (proc.stdout, proc.stderr):
+            try:
+                f.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return ""
 
 
 def _run_clone(job_id: str, url: str, target: str, env: dict | None) -> None:
@@ -123,18 +155,20 @@ def _run_clone(job_id: str, url: str, target: str, env: dict | None) -> None:
         else:
             proc = subprocess.Popen(["git", "clone", "--", url, str(tpath)], stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                                    env={**os.environ, **_ENV, **(env or {})}, **NO_WINDOW)
+                                    env={**os.environ, **_ENV, **(env or {})},
+                                    **({"start_new_session": True} if os.name != "nt" else {}), **NO_WINDOW)
             with _clone_lock:
                 _clone_procs[job_id] = proc
-                if job_id in _clone_cancelled:
-                    _kill_tree(proc)
+                cancelled = job_id in _clone_cancelled
+            if cancelled:
+                _kill_tree(proc)
             timed_out = False
             try:
                 _, err = proc.communicate(timeout=_CLONE_TIMEOUT)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 _kill_tree(proc)
-                _, err = proc.communicate()
+                err = _drain(proc)
             err = (err or "").strip()
             with _clone_lock:
                 cancelled = job_id in _clone_cancelled
@@ -148,8 +182,10 @@ def _run_clone(job_id: str, url: str, target: str, env: dict | None) -> None:
                 result["error"] = err[-1500:]
             else:
                 result.update(ok=True, path=str(tpath.resolve()), log=err[-800:])
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001  確保作業一定會結束
         result["error"] = str(e)
+        if proc is not None and proc.poll() is None:
+            _kill_tree(proc)
     if not result["ok"] and created:
         _rmtree_retry(tpath)
     with _clone_lock:
@@ -174,8 +210,8 @@ def clone_cancel(job_id: str) -> None:
     with _clone_lock:
         _clone_cancelled.add(job_id)
         proc = _clone_procs.get(job_id)
-        if proc is not None:
-            _kill_tree(proc)
+    if proc is not None:
+        _kill_tree(proc)
 
 
 def clone(url: str, parent: str, name: str | None = None) -> dict:

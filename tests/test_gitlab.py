@@ -345,6 +345,15 @@ class CloneTest(unittest.TestCase):
         self.assertFalse(job["ok"])
         self.assertFalse(Path(t).exists())
 
+    def test_rmtree_removes_readonly_files(self):
+        d = Path(self.tmp) / "ro"
+        (d / "objects").mkdir(parents=True)
+        f = d / "objects" / "pack.idx"
+        f.write_text("x")
+        os.chmod(f, 0o444)
+        gitops._rmtree_retry(d)
+        self.assertFalse(d.exists())
+
     def test_preexisting_dir_not_removed(self):
         t = Path(self.tmp) / "pre"
         t.mkdir()
