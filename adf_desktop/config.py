@@ -160,6 +160,7 @@ DEFAULT_SETTINGS = {
     "chat_styles": [],      # 自訂策略
     "workspace": str(Path.home() / "ADF-projects"),
     "show_prerelease": False,  # ADF 版本檢查是否列入測試版（-beta／-rc）
+    "gitlab_url": "",  # GitLab 位址（環境變數 ADF_DESKTOP_GITLAB_URL 優先），見 gitlab.py
 }
 
 

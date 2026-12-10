@@ -303,3 +303,8 @@ def project_files(path: str, limit: int = 50_000) -> list[str]:
             if len(out) >= limit:
                 return out
     return out
+
+
+def git_version_ok() -> bool:
+    """git 版本是否足夠（暫為佔位，Task 2 實作）。"""
+    return True
