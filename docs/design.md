@@ -1318,7 +1318,7 @@ PoC 期間的發現：
 
 **已驗證**：
 
-- 單元測試（`tests/test_gitlab.py`，假 GitLab 加記憶體鑰匙圈）：連線、位址來源、帶 token 的環境變數、專案清單與已加入比對、clone 與取消、App 對畫面的介面共 65 項通過（`GitLabConnectTest`、`GitAuthEnvTest`、`ProjectsTest`、`CloneTest`、`ApiGitLabTest`）；推送的測試（`PushTest`）另外撰寫，本次畫面階段沒有重跑。
+- 單元測試（`tests/test_gitlab.py`，假 GitLab 加記憶體鑰匙圈）：連線、位址來源、帶 token 的環境變數、專案清單與已加入比對、clone 與取消、App 對畫面的介面共 75 項通過（`GitLabConnectTest`、`GitAuthEnvTest`、`ProjectsTest`、`CloneTest`、`ApiGitLabTest`）；推送的測試 `PushTest` 在 c6e0adb 時完整執行過，當時 `tests.test_gitlab` 全部 117 項通過，`tests.test_core` 只有 6 項既有 ERROR；最終審查修正後再執行：`PushTest` 14 項（含 upstream 不符、`--no-verify`）、新增的 `HooksTest` 3 項（推送與 fetch 不執行專案 hooks）、上述 75 項，皆通過。
 - `tests/test_core.py`：與本功能前相同，有 6 項既有的 ERROR（其中 3 項是 Windows 建立符號連結需要權限；其餘 3 項是 ACP 假 agent、變更清單與對話方式的測試，原因未查），與 GitLab 無關。
 - 畫面自測（Windows 11、WebView2、`--agent mock`、假 GitLab、暫存的 `ADF_DESKTOP_HOME`）：連線區塊、錯誤 token 的錯誤訊息、連線後清單 50 列、搜尋 `p11` 剩 11 列、清除搜尋回到 50 列、載入更多到 100 列、連線設定與測試連線四項、對話框沒有橫向捲動、沒有 console 錯誤；結束時鑰匙圈項目已刪除。
 
