@@ -1,11 +1,14 @@
-"""測試用假 GitLab：只實作 token 驗證、專案清單與會回 401 的 git info/refs。"""
+"""測試用假 GitLab：token 驗證、專案清單、會回 401 的 git info/refs，以及議題單用的
+labels／uploads／issues／notes／boards（狀態在記憶體）。"""
 from __future__ import annotations
 
+import itertools
 import json
+import re
 import threading
 from typing import NamedTuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 
 class Request(NamedTuple):
@@ -24,6 +27,16 @@ class FakeGitLab:
         self.requests: list[Request] = []  # (method, path, query, PRIVATE-TOKEN, Authorization)
         self.projects: list[dict] = []
         self.redirect_to: str | None = None  # 設定後 /api/v4/user 回 302 到此網址
+        # 議題單用的狀態
+        self.labels: list[dict] = []        # {id, name, color}
+        self.issues: list[dict] = []        # iid、title、description、labels(list)、state、author、assignees、web_url、created_at、updated_at
+        self.notes: dict[int, list[dict]] = {}  # iid -> [{id, body, system, author, created_at}]
+        self.uploads: list[dict] = []       # {filename, data, markdown}
+        self.boards: list[dict] = []        # {id, name, lists:[{id, label, position}]}
+        self.forbid: set[str] = set()       # 其中的動作 POST 時回 403："labels"、"boards"、"lists"、"issues"、"uploads"
+        self.upload_fail: dict[str, int] = {}  # 檔名 -> 回應的 HTTP 狀態（302 帶 Location）
+        self.now = "2026-12-10T00:00:00Z"   # 新建 Issue 的 created_at／updated_at
+        self._ids = itertools.count(1)
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.url = ""
@@ -56,6 +69,141 @@ class FakeGitLab:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _paged(self, items, q, headers=None):
+                page = int((q.get("page") or ["1"])[0])
+                per = int((q.get("per_page") or ["20"])[0])
+                nxt = str(page + 1) if page * per < len(items) else ""
+                h = dict(headers or {})
+                h["x-next-page"] = nxt
+                return self._send(200, items[(page - 1) * per: page * per], h)
+
+            def _project(self, ident):
+                for p in fake.projects:
+                    if p["path_with_namespace"] == ident or str(p["id"]) == ident:
+                        return p
+                return None
+
+            def _project_api(self, method, u, q, body, tok):
+                """/api/v4/projects/:id[/...]；回傳 True 表示已處理。"""
+                parts = u.path[len("/api/v4/projects/"):].split("/")
+                proj = self._project(unquote(parts[0]))
+                if proj is None:
+                    self._send(404, {"message": "404 Project Not Found"})
+                    return True
+                rest = parts[1:]
+                if method == "POST" and rest and rest[0] in fake.forbid:
+                    self._send(403, {"message": "403 Forbidden"})
+                    return True
+                if not rest:
+                    return self._send(200, proj) or True
+                res = rest[0]
+                if res == "labels" and len(rest) == 1:
+                    if method == "GET":
+                        return self._paged(fake.labels, q) or True
+                    name = (body or {}).get("name")
+                    if any(x["name"] == name for x in fake.labels):
+                        return self._send(409, {"message": "Label already exists"}) or True
+                    lab = {"id": next(fake._ids), "name": name, "color": (body or {}).get("color")}
+                    fake.labels.append(lab)
+                    return self._send(201, lab) or True
+                if res == "issues":
+                    if len(rest) == 1 and method == "GET":
+                        items = list(fake.issues)
+                        st = (q.get("state") or ["all"])[0]
+                        if st == "opened":
+                            items = [i for i in items if i["state"] == "opened"]
+                        elif st == "closed":
+                            items = [i for i in items if i["state"] == "closed"]
+                        want = [x for x in (q.get("labels") or [""])[0].split(",") if x]
+                        items = [i for i in items if all(w in i["labels"] for w in want)]
+                        ua = (q.get("updated_after") or [""])[0]
+                        if ua:
+                            items = [i for i in items if i["updated_at"] > ua]
+                        items.sort(key=lambda i: i["updated_at"], reverse=(q.get("sort") or ["desc"])[0] != "asc")
+                        return self._paged(items, q) or True
+                    if len(rest) == 1 and method == "POST":
+                        labels = (body or {}).get("labels") or []
+                        if isinstance(labels, str):
+                            labels = [x for x in labels.split(",") if x]
+                        iid = len(fake.issues) + 1
+                        issue = {"id": 1000 + iid, "iid": iid, "title": (body or {}).get("title", ""),
+                                 "description": (body or {}).get("description", ""), "labels": labels,
+                                 "state": "opened", "author": {"username": "wang.xm", "name": "王小明"},
+                                 "assignees": [], "created_at": fake.now, "updated_at": fake.now,
+                                 "web_url": f"{fake.url}/{proj['path_with_namespace']}/-/issues/{iid}"}
+                        fake.issues.append(issue)
+                        return self._send(201, issue) or True
+                    if len(rest) >= 2 and rest[1].isdigit() and method == "GET":
+                        iid = int(rest[1])
+                        issue = next((i for i in fake.issues if i["iid"] == iid), None)
+                        if issue is None:
+                            return self._send(404, {"message": "404 Not found"}) or True
+                        if len(rest) == 2:
+                            return self._send(200, issue) or True
+                        if len(rest) == 3 and rest[2] == "notes":
+                            notes = list(fake.notes.get(iid, []))
+                            if (q.get("sort") or ["desc"])[0] == "desc":
+                                notes.reverse()
+                            return self._paged(notes, q) or True
+                if res == "boards":
+                    if len(rest) == 1 and method == "GET":
+                        return self._paged(fake.boards, q) or True
+                    if len(rest) == 1 and method == "POST":
+                        b = {"id": next(fake._ids), "name": (body or {}).get("name", ""), "lists": []}
+                        fake.boards.append(b)
+                        return self._send(201, b) or True
+                    if len(rest) == 3 and rest[2] == "lists" and method == "POST":
+                        b = next((x for x in fake.boards if str(x["id"]) == rest[1]), None)
+                        lab = next((x for x in fake.labels if x["id"] == (body or {}).get("label_id")), None)
+                        if b is None or lab is None:
+                            return self._send(404, {"message": "404 Not found"}) or True
+                        lst = {"id": next(fake._ids), "label": lab, "position": len(b["lists"])}
+                        b["lists"].append(lst)
+                        return self._send(201, lst) or True
+                if res == "uploads" and len(rest) == 1 and method == "POST":
+                    return self._upload(proj)
+                self._send(404, {"message": "404 Not Found"})
+                return True
+
+            def _upload(self, proj):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n)
+                ctype = self.headers.get("Content-Type") or ""
+                m = re.search(r"boundary=(\S+)", ctype)
+                part = raw.split(b"--" + m.group(1).encode())[1] if m else b""
+                head, _, data = part.partition(b"\r\n\r\n")
+                data = data[:-2] if data.endswith(b"\r\n") else data
+                fm = re.search(r'filename="((?:\\.|[^"\\])*)"', head.decode("utf-8", "replace"))
+                name = re.sub(r"\\(.)", r"\1", fm.group(1)) if fm else ""
+                st = fake.upload_fail.get(name)
+                if st:
+                    return self._send(st, {"message": f"{st}"}, {"Location": "http://127.0.0.1:9/x"} if st == 302 else None) or True
+                md = f"![{name}](/uploads/{next(fake._ids):032x}/{name})"
+                fake.uploads.append({"filename": name, "data": data, "markdown": md})
+                self._send(201, {"alt": name, "url": f"/uploads/x/{name}", "full_path": f"/{proj['path_with_namespace']}/uploads/x/{name}",
+                                 "markdown": md})
+                return True
+
+            def do_POST(self):
+                u = urlparse(self.path)
+                q = parse_qs(u.query)
+                tok = self.headers.get("PRIVATE-TOKEN")
+                fake.requests.append(Request("POST", u.path, u.query, tok, self.headers.get("Authorization")))
+                if tok != fake.token:
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    return self._send(401, {"message": "401 Unauthorized"})
+                if not u.path.startswith("/api/v4/projects/"):
+                    return self._send(404, {"message": "404 Not Found"})
+                if u.path.endswith("/uploads"):
+                    self._project_api("POST", u, q, None, tok)  # 上傳自己讀 multipart 本文
+                    return
+                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except ValueError:
+                    body = {}
+                self._project_api("POST", u, q, body, tok)
+
             def do_GET(self):
                 u = urlparse(self.path)
                 q = parse_qs(u.query)
@@ -86,6 +234,9 @@ class FakeGitLab:
                     chunk = items[(page - 1) * per: page * per]
                     nxt = str(page + 1) if page * per < len(items) else ""
                     return self._send(200, chunk, {"x-next-page": nxt})
+                if u.path.startswith("/api/v4/projects/"):
+                    self._project_api("GET", u, q, None, tok)
+                    return
                 return self._send(404, {"message": "404 Not Found"})
 
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)

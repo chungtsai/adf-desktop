@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import socket
 import ssl
 import urllib.error
@@ -124,6 +125,21 @@ def _opener(base: str) -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(*handlers)
 
 
+def _http_error(e: urllib.error.HTTPError) -> GitLabError:
+    """HTTP 錯誤碼對應成 GitLabError（api() 與 upload() 共用）。"""
+    if e.code == 401:
+        return GitLabError("unauthorized", "GitLab 不接受這組 token（可能已過期或被撤銷），請重新連線。")
+    if e.code == 403:
+        return GitLabError("forbidden", "這組 token 沒有權限執行此操作。")
+    if e.code == 404:
+        return GitLabError("not_found", "GitLab 上找不到指定的資源。")
+    if e.code == 413:
+        return GitLabError("too_large", "檔案太大，GitLab 不接受。")
+    if 300 <= e.code < 400:
+        return GitLabError("http", "GitLab 位址發生轉址，為保護 token 已中止，請改填最終的 GitLab 位址。")
+    return GitLabError("http", f"GitLab 回應錯誤（HTTP {e.code}）。")
+
+
 def api(base: str, token: str, method: str, path: str, params: dict | None = None,
         body: dict | None = None, timeout: float = 20) -> tuple[object, dict]:
     url = f"{base}/api/v4{path}"
@@ -140,15 +156,7 @@ def api(base: str, token: str, method: str, path: str, params: dict | None = Non
             raw = resp.read()
             headers = {k.lower(): v for k, v in resp.headers.items()}
     except urllib.error.HTTPError as e:
-        if e.code == 401:
-            raise GitLabError("unauthorized", "GitLab 不接受這組 token（可能已過期或被撤銷），請重新連線。") from None
-        if e.code == 403:
-            raise GitLabError("forbidden", "這組 token 沒有權限執行此操作。") from None
-        if e.code == 404:
-            raise GitLabError("not_found", "GitLab 上找不到指定的資源。") from None
-        if 300 <= e.code < 400:
-            raise GitLabError("http", "GitLab 位址發生轉址，為保護 token 已中止，請改填最終的 GitLab 位址。") from None
-        raise GitLabError("http", f"GitLab 回應錯誤（HTTP {e.code}）。") from None
+        raise _http_error(e) from None
     except urllib.error.URLError as e:
         raise _classify_url_error(e) from None
     except (socket.timeout, TimeoutError):
@@ -159,6 +167,39 @@ def api(base: str, token: str, method: str, path: str, params: dict | None = Non
         return (json.loads(raw) if raw else None), headers
     except ValueError:
         raise GitLabError("http", "GitLab 回應的內容無法解析，請確認位址是否正確。") from None
+
+
+def upload(base: str, token: str, project_path: str, filename: str, data: bytes,
+           timeout: float = 60) -> dict:
+    """POST /projects/:id/uploads（multipart）；回 GitLab 的 JSON（含 markdown）。"""
+    boundary = "----adf-desktop-" + os.urandom(12).hex()
+    safe = filename.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+    body = head + data + f"\r\n--{boundary}--\r\n".encode()
+    pid = urllib.parse.quote(project_path, safe="")
+    req = urllib.request.Request(f"{base}/api/v4/projects/{pid}/uploads", data=body, method="POST")
+    req.add_header("PRIVATE-TOKEN", token)
+    req.add_header("Accept", "application/json")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+    try:
+        with _opener(base).open(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as e:
+        raise _http_error(e) from None
+    except urllib.error.URLError as e:
+        raise _classify_url_error(e) from None
+    except (socket.timeout, TimeoutError):
+        raise GitLabError("network", "連線 GitLab 逾時，請確認網路或 VPN。") from None
+    except (OSError, ValueError):
+        raise GitLabError("network", "無法連線到 GitLab，請確認位址、網路或 VPN。") from None
+    try:
+        out = json.loads(raw) if raw else None
+    except ValueError:
+        out = None
+    if not isinstance(out, dict):
+        raise GitLabError("http", "GitLab 回應的內容無法解析，請確認位址是否正確。")
+    return out
 
 
 # ── 連線狀態 ──────────────────────────────────────────
@@ -240,6 +281,17 @@ def status(settings: dict) -> dict:
         st["expires_soon"] = _expires_soon(cache.get("expires_at"))
         st["expired"] = _expired(cache.get("expires_at"))
     return st
+
+
+def connected(settings: dict) -> tuple[str, str]:
+    """已連線時回 (位址, token)；未連線或 token 已失效時 raise GitLabError。"""
+    base, _ = base_url(settings)
+    token = get_token(base) if base else None
+    if not base or not token:
+        raise GitLabError("config", "尚未連線 GitLab，請先設定位址並貼上 token。")
+    if base in _invalid:
+        raise GitLabError("unauthorized", INVALID_MSG)
+    return base, token
 
 
 def disconnect(settings: dict) -> None:
@@ -381,6 +433,45 @@ def matches(base: str, remote: str) -> bool:
         return False
     prefix = b.path.rstrip("/") + "/"
     return r.path.startswith(prefix)
+
+
+_SCP = re.compile(r"^(?:[^@/\\:]+@)?([^:/\\]{2,}):(?!//)(.+)$")  # git@host:group/proj.git
+
+
+def project_path(base: str, remote: str) -> str | None:
+    """origin 網址推得 GitLab 的 path_with_namespace；不屬於 base 時回 None（議題單只呼叫 API，不帶 token 給 git）。"""
+    remote = (remote or "").strip()
+    try:
+        b = urllib.parse.urlsplit(base)
+        bh = (b.hostname or "").lower()
+        if "://" in remote:
+            r = urllib.parse.urlsplit(remote)
+            rh, rport, scheme, path = (r.hostname or "").lower(), r.port, r.scheme, r.path
+        else:
+            m = _SCP.match(remote)
+            if not m:
+                return None
+            rh, rport, scheme, path = m.group(1).lower(), None, "ssh", m.group(2)
+    except ValueError:
+        return None
+    if not bh or rh != bh:
+        return None
+    if scheme == "ssh":
+        rel = path
+    elif scheme == b.scheme and (scheme == "https" or (ALLOW_HTTP_LOOPBACK and bh in _LOOPBACK)):
+        if rport != b.port:
+            return None
+        prefix = b.path.rstrip("/") + "/"
+        if not path.startswith(prefix):
+            return None
+        rel = path[len(prefix):]
+    else:
+        return None
+    rel = rel.strip("/")
+    if rel.endswith(".git"):
+        rel = rel[:-4]
+    rel = rel.strip("/")
+    return rel if rel and "/" in rel else None
 
 
 def _basic(token: str) -> str:
