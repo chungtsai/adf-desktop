@@ -24,7 +24,8 @@ import keyring  # noqa: E402
 import keyring.backend  # noqa: E402
 import keyring.errors  # noqa: E402
 
-from adf_desktop import config, gitlab, gitops  # noqa: E402
+from adf_desktop import config, gitlab, gitops, prompts  # noqa: E402
+from adf_desktop.app import Api  # noqa: E402
 from fake_gitlab import FakeGitLab  # noqa: E402
 
 
@@ -485,6 +486,239 @@ class PushTest(unittest.TestCase):
         self.assertEqual(e("! [remote rejected] feat -> feat (hook declined)")["reason"], "other")
         self.assertEqual(e("! [rejected] main -> main (fetch first)")["reason"], "diverged")
         self.assertEqual(e("! [rejected] main -> main (stale info)")["reason"], "diverged")
+
+
+
+BASIC_GOOD = base64.b64encode(b"adf-desktop:glpat-good").decode()
+INVALID = "GitLab token 已失效或被撤銷，請重新設定"
+
+
+class ApiGitLabTest(GitLabBase):
+    def setUp(self):
+        super().setUp()
+        self.api = Api(config.Store())
+        self.api._store.update_settings({"gitlab_url": self.fake.url})
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.work = Path(td.name)
+
+    def _clone_with_origin(self, url, name="repo"):
+        d = self.work / name
+        subprocess.run(["git", "init", "-q", "--initial-branch=main", str(d)], check=True)
+        (d / "a.txt").write_text("x")
+        g = ["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*g, "add", "."], check=True)
+        subprocess.run([*g, "commit", "-q", "-m", "init"], check=True)
+        subprocess.run([*g, "remote", "add", "origin", url], check=True)
+        return str(d)
+
+    def _no_token(self, r):
+        self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))
+        self.assertNotIn(BASIC_GOOD, json.dumps(r, ensure_ascii=False))
+
+    def test_git_401_marks_invalid(self):
+        proj = self._clone_with_origin(f"{self.fake.url}/g/p1.git")
+        r = self.api.git_fetch(proj)
+        self.assertIn(INVALID, r["error"])
+        self.assertEqual(r["kind"], "unauthorized")
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self._no_token(r)
+
+    def test_pull_401_marks_invalid(self):
+        proj = self._clone_with_origin(f"{self.fake.url}/g/p1.git")
+        r = self.api.git_pull(proj)
+        self.assertIn(INVALID, r["error"])
+        self.assertEqual(r["kind"], "unauthorized")
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self._no_token(r)
+
+    def test_push_preview_fetch_401_marks_invalid(self):
+        proj = self._clone_with_origin(f"{self.fake.url}/g/p1.git")
+        r = self.api.git_push_preview(proj)
+        self.assertEqual(r["kind"], "unauthorized")
+        self.assertIn(INVALID, r["error"])
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self._no_token(r)
+
+    def test_push_auth_marks_invalid(self):
+        proj = self._clone_with_origin(f"{self.fake.url}/g/p1.git")
+        bad = {"ok": False, "reason": "auth", "error": gitops.AUTH_MSG, "detail": "x glpat-good " + BASIC_GOOD}
+        with mock.patch.object(gitops, "push", return_value=bad):
+            r = self.api.git_push(proj)
+        self.assertEqual(r["kind"], "unauthorized")
+        self.assertIn(INVALID, r["error"])
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self._no_token(r)
+
+    def test_push_when_invalid_reports_unauthorized(self):
+        proj = self._clone_with_origin(f"{self.fake.url}/g/p1.git")
+        gitlab.mark_invalid(self.fake.url)
+        r = self.api.git_push(proj)
+        self.assertEqual(r["kind"], "unauthorized")
+
+    def test_non_auth_git_error_is_redacted_and_not_invalid(self):
+        proj = self._clone_with_origin(f"{self.fake.url}/g/p1.git")
+        bad = {"ok": False, "error": "boom glpat-good " + BASIC_GOOD}
+        with mock.patch.object(gitops, "fetch", return_value=bad), mock.patch.object(gitops, "pull", return_value=bad):
+            for r in (self.api.git_fetch(proj), self.api.git_pull(proj)):
+                self.assertIn("boom", r["error"])
+                self._no_token(r)
+        self.assertFalse(self.api.gitlab_status()["invalid"])
+
+    def test_auth_text_on_other_remote_does_not_mark_invalid(self):
+        proj = self._clone_with_origin("https://github.com/x/y.git")
+        with mock.patch.object(gitops, "fetch", return_value={"ok": False, "error": "fatal: Authentication failed"}):
+            r = self.api.git_fetch(proj)
+        self.assertNotIn("kind", r)
+        self.assertFalse(self.api.gitlab_status()["invalid"])
+
+    def test_is_auth_error_keywords(self):
+        for k in ("HTTP Basic: Access denied", "Authentication failed", "could not read Username",
+                  "HTTP 401", "error: 401", "401 Unauthorized"):
+            self.assertTrue(gitops.is_auth_error(f"fatal: {k} for x"))
+        self.assertFalse(gitops.is_auth_error("fatal: repository not found"))
+
+    def test_clone_403_message(self):
+        r = self.api._clone_error("remote: The project you were looking for could not be found or you don't have permission to view it.\nfatal: repository '...' not found")
+        self.assertIn("沒有這個專案的程式碼讀取權限", r["error"])
+
+    def test_clone_error_auth_and_redact(self):
+        r = self.api._clone_error("fatal: Authentication failed for glpat-good")
+        self.assertEqual(r["kind"], "unauthorized")
+        self.assertIn(INVALID, r["error"])
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self._no_token(r)
+
+    def test_clone_error_other_is_redacted_tail(self):
+        r = self.api._clone_error("x" * 3000 + " glpat-good")
+        self.assertLessEqual(len(r["error"]), 1500)
+        self._no_token(r)
+        self.assertFalse(self.api.gitlab_status()["invalid"])
+
+    def test_push_refused_for_non_gitlab(self):
+        proj = self._clone_with_origin("https://github.com/x/y.git")
+        self.assertEqual(self.api.git_push(proj)["reason"], "not_gitlab")
+        self.assertEqual(self.api.git_push_preview(proj)["reason"], "not_gitlab")
+
+    def test_set_url_readonly_under_env(self):
+        with mock.patch.dict(os.environ, {"ADF_DESKTOP_GITLAB_URL": "https://a.example.com"}):
+            self.assertIn("error", self.api.gitlab_set_url("https://b.example.com"))
+
+    def test_set_url_validates_saves_and_clears(self):
+        self.assertIn("error", self.api.gitlab_set_url("http://evil.example.com"))
+        self.assertTrue(self.api.gitlab_set_url("https://g.example.com/").get("ok"))
+        self.assertEqual(self.api._store.settings["gitlab_url"], "https://g.example.com")
+        self.assertTrue(self.api.gitlab_set_url("").get("ok"))
+        self.assertEqual(self.api._store.settings["gitlab_url"], "")
+
+    def test_prompt_line(self):
+        txt = prompts.context({"gitlab_push": True, "modules": []}, {"role": "pm"}, {}, "claude")
+        self.assertIn("這個專案的推送由 App 處理：需要推送時，不要執行 git push，請使用者按提醒列的『推送到 GitLab』。", txt)
+        self.assertNotIn("推送到 GitLab", prompts.context({"modules": []}, {"role": "pm"}, {}, "claude"))
+
+    def test_context_sets_gitlab_push(self):
+        gl = self._clone_with_origin(f"{self.fake.url}/g/p1.git", "gl")
+        gh = self._clone_with_origin("https://github.com/x/y.git", "gh")
+        s = self.api._store.settings
+        self.assertIn("推送到 GitLab", self.api._context(gl, s, "claude"))
+        self.assertNotIn("推送到 GitLab", self.api._context(gh, s, "claude"))
+
+    def test_git_changes_gitlab_flag(self):
+        gl = self._clone_with_origin(f"{self.fake.url}/g/p1.git", "gl")
+        gh = self._clone_with_origin("https://github.com/x/y.git", "gh")
+        self.assertTrue(self.api.git_changes(gl)["gitlab"])
+        self.assertFalse(self.api.git_changes(gh)["gitlab"])
+        gitlab.mark_invalid(self.fake.url)
+        self.assertFalse(self.api.git_changes(gl)["gitlab"])
+
+    def test_token_not_in_files(self):
+        self.api.gitlab_connect("glpat-good")
+        for f in Path(os.environ["ADF_DESKTOP_HOME"]).rglob("*"):
+            if f.is_file():
+                self.assertNotIn("glpat-good", f.read_text(errors="ignore"))
+
+    def test_status_connect_disconnect_test(self):
+        st = self.api.gitlab_status()
+        self.assertTrue(st["connected"])
+        self.assertIn("/-/user_settings/personal_access_tokens", st["token_page"])
+        self.assertEqual(self.api.gitlab_connect("glpat-bad")["kind"], "unauthorized")
+        self.assertTrue(self.api.gitlab_connect("glpat-good")["ok"])
+        self.assertEqual(self.api.gitlab_test()["steps"][0]["step"], "host")
+        self.api.gitlab_disconnect()
+        self.assertFalse(self.api.gitlab_status()["connected"])
+
+    def test_projects_local_and_401(self):
+        d = self._clone_with_origin(f"{self.fake.url}/g/p3.git", "p3")
+        self.api._store.add_project(d)
+        items = self.api.gitlab_projects()["items"]
+        self.assertEqual(next(x for x in items if x["name"] == "p3")["local_path"], str(Path(d).resolve()))
+        self.fake.token = "rotated"
+        r = self.api.gitlab_projects()
+        self.assertEqual(r["kind"], "unauthorized")
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self.assertEqual(self.api.gitlab_projects(search="x")["kind"], "unauthorized")
+
+    def _poll(self, job):
+        end = time.time() + 20
+        while time.time() < end:
+            r = self.api.gitlab_clone_poll(job)
+            if r.get("done"):
+                return r
+            time.sleep(0.1)
+        self.fail("clone 沒有結束")
+
+    def test_clone_success_adds_project(self):
+        bare = make_bare(self.work)
+        url = f"file://{bare.as_posix()}"
+        parent = str(self.work / "ws")
+        with mock.patch.object(gitlab, "git_env", return_value={}):
+            r = self.api.gitlab_clone(url, parent, "proj")
+        self.assertIn("job", r)
+        done = self._poll(r["job"])
+        self.assertTrue(done["ok"], done)
+        path = str((Path(parent) / "proj").resolve())
+        self.assertEqual(done["project"]["path"], path)
+        self.assertIn(path, [p["path"] for p in self.api._store.projects])
+        self.assertEqual(self.api._store.settings["workspace"], str(Path(path).parent))
+
+    def test_clone_401_poll_unauthorized(self):
+        parent = str(self.work / "ws")
+        r = self.api.gitlab_clone(f"{self.fake.url}/g/p1.git", parent, "p1")
+        done = self._poll(r["job"])
+        self.assertFalse(done["ok"])
+        self.assertEqual(done["kind"], "unauthorized")
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self._no_token(done)
+
+    def test_clone_bad_name_and_exists(self):
+        parent = str(self.work)
+        self.assertIn("error", self.api.gitlab_clone(f"{self.fake.url}/g/p1.git", parent, "a/b"))
+        self._clone_with_origin(f"{self.fake.url}/g/p1.git", "p1")
+        r = self.api.gitlab_clone(f"{self.fake.url}/g/p1.git", parent, "p1")
+        self.assertEqual(r["exists"], "same")
+        self.assertEqual(self.api.gitlab_clone(f"{self.fake.url}/g/other.git", parent, "p1")["exists"], "other")
+
+    def test_clone_requires_connection(self):
+        self.api.gitlab_disconnect()
+        r = self.api.gitlab_clone(f"{self.fake.url}/g/p1.git", str(self.work / "w"), "p1")
+        self.assertIn("error", r)
+        self.assertNotIn("job", r)
+
+    def test_add_existing(self):
+        d = self._clone_with_origin(f"{self.fake.url}/g/p1.git", "p1")
+        r = self.api.gitlab_add_existing(d)
+        self.assertEqual(r["path"], str(Path(d).resolve()))
+        self.assertIn(str(Path(d).resolve()), [p["path"] for p in self.api._store.projects])
+        self.assertIn("error", self.api.gitlab_add_existing(str(self.work / "nope")))
+
+    def test_cancel(self):
+        self.assertTrue(self.api.gitlab_clone_cancel("nojob")["ok"])
+
+    def test_test_allow_http_env(self):
+        out = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]);"
+                              "from adf_desktop import gitlab; print(gitlab.ALLOW_HTTP_LOOPBACK)", str(ROOT)],
+                             env={**os.environ, "ADF_DESKTOP_TEST_ALLOW_HTTP": "1"}, capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "True", out.stderr)
 
 
 if __name__ == "__main__":

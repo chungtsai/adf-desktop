@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import webview
 
-from . import auth, clips, files, gitops, project as proj, prompts, responses, updater, versions
+from . import auth, clips, files, gitlab, gitops, project as proj, prompts, responses, updater, versions
 from .agents import AgentRunner, make_agent
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from .config import ROLES, Store, agents
@@ -354,12 +355,18 @@ class Api:
         return gitops.status(path)
 
     def git_changes(self, path: str) -> dict:
-        """本次異動：未提交的檔案（含未追蹤與刪除）以及還沒推送的提交數。"""
+        """本次異動：未提交的檔案（含未追蹤與刪除）以及還沒推送的提交數。gitlab：推送可由 App 帶 token 處理。"""
         st = gitops.status(path)
         if not st.get("git") or st.get("error"):
             return st
         st["files"] = gitops.changed_files(path) or []
+        st["gitlab"] = self._gitlab_push(path)
         return st
+
+    def _gitlab_push(self, path: str, settings: dict | None = None) -> bool:
+        """遠端屬於已連線且未失效的 GitLab（不連網）。"""
+        s = settings or self._store.settings
+        return gitlab.git_env(s, gitops.remote_url(path)) is not None
 
     def git_diff(self, path: str, rel: str) -> dict:
         """單一檔案與最後一次提交的差異。只接受專案內的檔案或變更清單中的檔案（刪除的檔案已不在磁碟上）。"""
@@ -372,11 +379,156 @@ class Api:
                 return {"error": str(e)}
         return gitops.diff_file(path, rel)
 
+    def _redact_obj(self, obj):
+        """遮掉回傳內容中所有字串裡的 token。"""
+        s = self._store.settings
+        if isinstance(obj, str):
+            return gitlab.redact(obj, s)
+        if isinstance(obj, dict):
+            return {k: self._redact_obj(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self._redact_obj(v) for v in obj]
+        return obj
+
+    def _gitlab_base_of(self, remote: str) -> str:
+        try:
+            base, _ = gitlab.base_url(self._store.settings)
+        except gitlab.GitLabError:
+            return ""
+        return base if base and gitlab.matches(base, remote) else ""
+
+    @staticmethod
+    def _unauthorized(extra: dict | None = None) -> dict:
+        return {"ok": False, **(extra or {}), "error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+
+    def _guard(self, remote: str, r: dict) -> dict:
+        """git 結果：遮掉 token；遠端是 GitLab 且為認證失敗時標記失效並回固定訊息。"""
+        r = self._redact_obj(r)
+        if r.get("ok") is not False or r.get("reason") not in (None, "fetch", "auth"):
+            return r
+        text = f"{r.get('error') or ''}\n{r.get('detail') or ''}"
+        if r.get("reason") == "auth" or gitops.is_auth_error(text):
+            base = self._gitlab_base_of(remote)
+            if base:
+                gitlab.mark_invalid(base)
+                return self._unauthorized({"reason": r["reason"]} if r.get("reason") else None)
+        return r
+
+    def _git_call(self, path: str, fn) -> dict:
+        remote = gitops.remote_url(path)
+        return self._guard(remote, fn(path, env=gitlab.git_env(self._store.settings, remote)))
+
     def git_fetch(self, path: str) -> dict:
-        return gitops.fetch(path)
+        return self._git_call(path, gitops.fetch)
 
     def git_pull(self, path: str) -> dict:
-        return gitops.pull(path)
+        return self._git_call(path, gitops.pull)
+
+    def _push_call(self, path: str, fn) -> dict:
+        remote = gitops.remote_url(path)
+        env = gitlab.git_env(self._store.settings, remote)
+        if env is None:
+            if self._gitlab_base_of(remote):  # 位址相符但 token 已失效或不存在
+                return self._unauthorized({"reason": "auth"})
+            return {"ok": False, "reason": "not_gitlab"}
+        return self._guard(remote, fn(path, env=env))
+
+    def git_push_preview(self, path: str) -> dict:
+        return self._push_call(path, gitops.push_preview)
+
+    def git_push(self, path: str) -> dict:
+        return self._push_call(path, gitops.push)
+
+    # ---- GitLab（設計 13.10）----
+    def _gl(self, fn) -> dict:
+        try:
+            return self._redact_obj(fn())
+        except gitlab.GitLabError as e:
+            return {"error": self._redact_obj(e.message), "kind": e.kind}
+
+    def gitlab_status(self) -> dict:
+        st = gitlab.status(self._store.settings)
+        st["token_page"] = gitlab.token_page_url(st["url"]) if st.get("url") else ""
+        return st
+
+    def gitlab_set_url(self, url: str) -> dict:
+        if (os.environ.get("ADF_DESKTOP_GITLAB_URL") or "").strip():
+            return {"error": "由環境參數指定，不能修改"}
+        try:
+            url = gitlab.validate_url(url) if (url or "").strip() else ""
+        except gitlab.GitLabError as e:
+            return {"error": e.message, "kind": e.kind}
+        self._store.update_settings({"gitlab_url": url})
+        return {"ok": True, "status": self.gitlab_status()}
+
+    def gitlab_connect(self, token: str) -> dict:
+        return self._gl(lambda: gitlab.connect(self._store.settings, token))
+
+    def gitlab_disconnect(self) -> dict:
+        gitlab.disconnect(self._store.settings)
+        return {"ok": True}
+
+    def gitlab_test(self) -> dict:
+        return {"steps": self._redact_obj(gitlab.test_connection(self._store.settings))}
+
+    def gitlab_projects(self, search: str = "", page: int = 1) -> dict:
+        local = {}
+        for p in self._store.projects:
+            r = gitops.remote_url(p["path"])
+            if r:
+                local[gitops.normalize_remote(r)] = p["path"]
+        return self._gl(lambda: gitlab.projects(self._store.settings, search, page, local))
+
+    def gitlab_clone(self, http_url: str, parent: str, name: str = "") -> dict:
+        parent = parent or self._store.settings["workspace"]
+        t = gitops.clone_target(parent, name, http_url)
+        if not t.get("ok"):
+            return t
+        env = gitlab.git_env(self._store.settings, http_url)
+        if env is None:
+            if self._gitlab_base_of(http_url):
+                return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+            return {"error": "尚未連線 GitLab，或這個專案不在已設定的 GitLab 上", "kind": "config"}
+        job = uuid.uuid4().hex
+        gitops.clone_start(job, http_url, t["target"], env=env)
+        return {"job": job}
+
+    def _clone_error(self, stderr: str) -> dict:
+        text = gitlab.redact(stderr or "", self._store.settings).strip()
+        if gitops.is_auth_error(text):
+            try:
+                base, _ = gitlab.base_url(self._store.settings)
+            except gitlab.GitLabError:
+                base = ""
+            if base:
+                gitlab.mark_invalid(base)
+            return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+        if (re.search(r"error:\s*40[34]\b|HTTP 40[34]\b", text)
+                or any(k in text for k in ("not found", "could not be found", "don't have permission"))):
+            return {"error": "你沒有這個專案的程式碼讀取權限，請專案的 Maintainer 確認你的成員角色", "kind": "forbidden"}
+        return {"error": text[-1500:] or "clone 失敗"}
+
+    def gitlab_clone_poll(self, job: str) -> dict:
+        r = gitops.clone_job(job)
+        if not r.get("done"):
+            return {"done": False}
+        if not r.get("ok"):
+            return {"done": True, "ok": False, **self._clone_error(r.get("error") or "")}
+        path = r["path"]
+        self._store.update_settings({"workspace": str(Path(path).parent)})
+        self._store.add_project(path)
+        return {"done": True, "ok": True, "project": self._project(path)}
+
+    def gitlab_clone_cancel(self, job: str) -> dict:
+        gitops.clone_cancel(job)
+        return {"ok": True}
+
+    def gitlab_add_existing(self, path: str) -> dict:
+        if not path or not Path(path).is_dir() or not gitops.is_repo(path):
+            return {"error": f"找不到專案資料夾：{path}"}
+        entry = self._store.add_project(path)
+        self._store.update_settings({"workspace": str(Path(entry["path"]).parent)})
+        return self._project(entry["path"])
 
     # ---- 補充詞（個人，設計 12.3）----
     def _modules(self, path: str) -> list[str]:
@@ -457,11 +609,14 @@ class Api:
         key = (path, defn["id"], model or "")
         with self._lock:
             if key not in self._agents:
-                info = self._info.get(path) or self._project(path)
-                ctx = lambda settings, _i=info, _p=path, _k=defn["kind"]: prompts.context(  # noqa: E731
-                    _i, settings, self._gloss(_p), _k)
+                ctx = lambda settings, _p=path, _k=defn["kind"]: self._context(_p, settings, _k)  # noqa: E731
                 self._agents[key] = make_agent(defn, path, model, ctx)
         return self._agents[key]
+
+    def _context(self, path: str, settings: dict, kind: str) -> str:
+        info = dict(self._info.get(path) or self._project(path))
+        info["gitlab_push"] = self._gitlab_push(path, settings)
+        return prompts.context(info, settings, self._gloss(path), kind)
 
     def send(self, path: str, text: str) -> dict:
         if path in self._updating:

@@ -298,13 +298,21 @@ DIVERGED_MSG = "GitLab 上有別人的新提交，和你的提交需要合併，
 AUTH_MSG = "GitLab 登入失敗，請到設定重新連線（token 可能已過期或權限不足）"
 
 
+_AUTH_KEYS = ("HTTP Basic: Access denied", "Authentication failed", "could not read Username",
+              "HTTP 401", "error: 401", "401 Unauthorized")
+
+
+def is_auth_error(text: str) -> bool:
+    """git 輸出是否為認證失敗（token 無效、被撤銷或沒有帶）。"""
+    return any(k in (text or "") for k in _AUTH_KEYS)
+
+
 def _push_error(stderr: str) -> dict:
     """把 git push 的錯誤分類成 protected／auth／diverged／other，error 為白話說明，detail 為原始訊息。"""
     raw = (stderr or "").strip()
     if "pre-receive hook declined" in raw or "protected branch" in raw:
         reason, msg = "protected", PROTECTED_MSG
-    elif (any(k in raw for k in ("HTTP Basic: Access denied", "Authentication failed", "could not read Username",
-                                 "HTTP 401", "error: 401", "401 Unauthorized"))):
+    elif is_auth_error(raw):
         reason, msg = "auth", AUTH_MSG
     elif ("non-fast-forward" in raw or "fetch first" in raw
           or ("[rejected]" in raw and "remote rejected" not in raw)):

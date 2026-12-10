@@ -116,6 +116,9 @@ ROLE_GUIDE = {
 }
 
 
+GITLAB_PUSH_LINE = "- 這個專案的推送由 App 處理：需要推送時，不要執行 git push，請使用者按提醒列的『推送到 GitLab』。\n"
+
+
 def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
     role = settings.get("role", "pm")
     allow_write = settings.get("allow_write")
@@ -151,7 +154,7 @@ def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
 - 不得把任何 Review 或 Stage 改成 APPROVED，也不得代替人核准；核准只能由 Human 在 ADF 流程中進行。
 - 不得強制推送（git push --force）、刪除 .adf/、修改 skills-lock.json。
 - git commit 與 git push 只在使用者要求時進行：先說明要提交或推送的內容（檔案、差異重點、提交訊息、目標分支），等使用者確認後再執行；App 會在畫面上再詢問一次。
-- 目前{'允許' if allow_write else '不允許'}修改專案檔案。{'修改前先說明要改哪些檔案與原因。' if allow_write else '若需要修改，請說明要改什麼並請使用者在畫面上開啟「允許修改檔案」，或交給工程師。'}
+{GITLAB_PUSH_LINE if info.get('gitlab_push') else ''}- 目前{'允許' if allow_write else '不允許'}修改專案檔案。{'修改前先說明要改哪些檔案與原因。' if allow_write else '若需要修改，請說明要改什麼並請使用者在畫面上開啟「允許修改檔案」，或交給工程師。'}
 - 只處理此專案的 ADF 工作；其他問題簡短婉拒。
 
 {style_section(settings)}

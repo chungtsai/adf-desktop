@@ -33,7 +33,7 @@ fail() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
 [ "$(uname -m)" = "arm64" ] || fail "目前只支援 Apple Silicon（arm64）"
 SITE_SRC="$VENV/lib/python$PY_VER/site-packages"
 [ -d "$SITE_SRC" ] || fail "找不到 $SITE_SRC；請先建立 .venv 並安裝 requirements.txt"
-for pkg in webview claude_agent_sdk objc; do
+for pkg in webview claude_agent_sdk objc keyring; do
   [ -d "$SITE_SRC/$pkg" ] || fail ".venv 中沒有 $pkg；請先執行 .venv/bin/pip install -r requirements.txt"
 done
 
@@ -99,11 +99,15 @@ HOME_DIR="${ADF_DESKTOP_HOME:-$HOME/.adf-desktop}"
 mkdir -p "$HOME_DIR/logs"
 LOG="$HOME_DIR/logs/app.log"
 # 從 Finder 開啟時 PATH 只有系統路徑：讀登入 shell 的 PATH（node、git、AI CLI 通常裝在這裡），最多等 5 秒
+# 同一次也讀 GitLab 相關環境變數（ADF_DESKTOP_GITLAB_URL／CA_FILE／QUICK_URL），有值才匯出
 if [ -z "${ADF_DESKTOP_KEEP_PATH:-}" ]; then
   SH="${SHELL:-/bin/zsh}"
-  P="$(/usr/bin/perl -e 'alarm 5; exec @ARGV' "$SH" -ilc 'printf "\n__ADF_PATH__=%s\n" "$PATH"' </dev/null 2>/dev/null \
-       | /usr/bin/sed -n 's/^__ADF_PATH__=//p' | /usr/bin/tail -1)"
+  OUT="$(/usr/bin/perl -e 'alarm 5; exec @ARGV' "$SH" -ilc 'printf "\n__ADF_PATH__=%s\n__ADF_GITLAB_URL__=%s\n__ADF_CA_FILE__=%s\n__ADF_QUICK_URL__=%s\n" "$PATH" "$ADF_DESKTOP_GITLAB_URL" "$ADF_DESKTOP_CA_FILE" "$ADF_DESKTOP_QUICK_URL"' </dev/null 2>/dev/null)"
+  P="$(printf '%s\n' "$OUT" | /usr/bin/sed -n 's/^__ADF_PATH__=//p' | /usr/bin/tail -1)"
   export PATH="${P:+$P:}$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  V="$(printf '%s\n' "$OUT" | /usr/bin/sed -n 's/^__ADF_GITLAB_URL__=//p' | /usr/bin/tail -1)"; [ -n "$V" ] && export ADF_DESKTOP_GITLAB_URL="$V"
+  V="$(printf '%s\n' "$OUT" | /usr/bin/sed -n 's/^__ADF_CA_FILE__=//p' | /usr/bin/tail -1)"; [ -n "$V" ] && export ADF_DESKTOP_CA_FILE="$V"
+  V="$(printf '%s\n' "$OUT" | /usr/bin/sed -n 's/^__ADF_QUICK_URL__=//p' | /usr/bin/tail -1)"; [ -n "$V" ] && export ADF_DESKTOP_QUICK_URL="$V"
 fi
 export PYTHONHOME="$APP/Resources/python" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 ADF_DESKTOP_BUNDLED=1
 unset PYTHONPATH PYTHONSTARTUP

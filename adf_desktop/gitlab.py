@@ -18,7 +18,8 @@ import keyring
 
 from . import config, gitops
 
-ALLOW_HTTP_LOOPBACK = False  # 只給測試用：True 時接受 http://127.0.0.1／localhost
+ALLOW_HTTP_LOOPBACK = os.environ.get("ADF_DESKTOP_TEST_ALLOW_HTTP") == "1"  # 只給測試用：True 時接受 http://127.0.0.1／localhost
+INVALID_MSG = "GitLab token 已失效或被撤銷，請重新設定"
 _SERVICE = "adf-desktop"  # service 固定，account 為 GitLab 位址
 _LOOPBACK = ("127.0.0.1", "localhost")
 _invalid: set[str] = set()  # 已確認失效（401）的位址
@@ -332,7 +333,7 @@ def projects(settings: dict, search: str = "", page: int = 1,
     except GitLabError as e:
         if e.kind == "unauthorized":
             mark_invalid(base)
-            raise GitLabError("unauthorized", "GitLab token 已失效或被撤銷，請重新設定") from None
+            raise GitLabError("unauthorized", INVALID_MSG) from None
         raise
     local = local or {}
     items = []
