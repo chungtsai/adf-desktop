@@ -137,7 +137,10 @@ def _gitlab_flow(api, w, url: str) -> dict:
             pass
         api.gitlab_disconnect()
         shutil.rmtree(clone_parent, ignore_errors=True)
-        base, _ = gitlab.base_url(api._store.settings)
+        try:
+            base, _ = gitlab.base_url(api._store.settings)
+        except gitlab.GitLabError:
+            base = ""
         r["keyring_cleaned"] = bool(base) and gitlab.get_token(base) is None
     return r
 

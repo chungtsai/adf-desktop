@@ -775,7 +775,7 @@ function renderGitNag(path, g, box, inGitTab) {
   if (!inGitTab) btn('查看變更', () => { showTab('git'); loadGit(); });
   const busy = () => chats[path]?.busy ? (alert('AI 正在處理其他訊息，請稍後再試'), true) : false;
   if (g.change_count) btn('請 AI 協助提交', () => { if (!busy()) send(COMMIT_PROMPT); }, true);
-  if (g.remote && (g.ahead || (!g.upstream && !g.change_count)))
+  if (g.remote && !(g.gitlab && g.detached) && (g.ahead || (!g.upstream && !g.change_count)))
     g.gitlab ? btn('推送到 GitLab', () => openPush(path), !g.change_count) : btn('請 AI 協助推送', () => { if (!busy()) send(PUSH_PROMPT); }, !g.change_count);
   if (!inGitTab) btn('稍後', () => { nagSnooze[path] = nagKey(g); box.hidden = true; });
 }
@@ -1583,7 +1583,7 @@ async function glStatus() {
   $('btnGitlab').disabled = st.git_ok === false;
   $('btnGitlab').title = st.git_ok === false ? '需要 git 2.31 以上，請 IT 更新 git' : '從公司的 GitLab 選專案下載';
   const box = $('glSide'); box.innerHTML = '';
-  const text = st.invalid ? 'GitLab token 已失效或被撤銷，請重新設定' : st.expires_soon ? `GitLab token 將在 ${st.expires_at} 到期，請重新建立` : '';
+  const text = st.invalid ? 'GitLab token 已失效或被撤銷，請重新設定' : st.expired ? `GitLab token 已在 ${st.expires_at} 到期，請重新建立` : st.expires_soon ? `GitLab token 將在 ${st.expires_at} 到期，請重新建立` : '';
   box.hidden = !text;
   if (text) {
     box.append(text); const b = document.createElement('button'); b.textContent = '重新設定'; b.onclick = () => openGitlab(true);
@@ -1705,10 +1705,15 @@ $('glTokenPage').onclick = async () => { if (await glApplyUrl()) api().open_exte
 $('glConnect').onclick = async () => {
   if (!await glApplyUrl()) return;
   const b = $('glConnect'); b.disabled = true;
-  const r = await api().gitlab_connect($('glToken').value);
-  b.disabled = false;
-  if (r.error) { $('glToken').value = ''; return glErr(r.error); }
-  $('glToken').value = ''; await glStatus(); glShow(false);
+  try {
+    const r = await api().gitlab_connect($('glToken').value);
+    if (r.error) { $('glToken').value = ''; return glErr(r.error); }
+    $('glToken').value = ''; await glStatus(); glShow(false);
+  } catch (e) {
+    $('glToken').value = ''; glErr(`連線失敗：${e?.message || e}`);
+  } finally {
+    b.disabled = false;
+  }
 };
 $('glTest').onclick = async () => {
   if (!await glApplyUrl()) return;
