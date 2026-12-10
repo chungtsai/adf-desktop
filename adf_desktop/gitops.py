@@ -337,7 +337,7 @@ def git_version_ok() -> bool:
     if _git_ok is None:
         try:
             m = re.search(r"(\d+)\.(\d+)", _git(["--version"], timeout=15).stdout)
-            _git_ok = bool(m) and (int(m.group(1)), int(m.group(2))) >= (2, 31)
         except (OSError, subprocess.SubprocessError):
-            _git_ok = False
+            return False  # 暫時性失敗不快取，下次再試
+        _git_ok = bool(m) and (int(m.group(1)), int(m.group(2))) >= (2, 31)
     return _git_ok

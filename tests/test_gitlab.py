@@ -191,6 +191,15 @@ class GitAuthEnvTest(GitLabBase):
         self.assertTrue(auth.startswith("Basic "))
         self.assertEqual(dict(os.environ), before)                 # App 的環境沒被改
 
+    def test_header_not_sent_to_other_host(self):
+        other = FakeGitLab().start()
+        self.addCleanup(other.stop)
+        env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
+        gitops._git(["ls-remote", f"{other.url}/g/p1.git"], env=env)
+        reqs = [r for r in other.requests if r.path.endswith("/info/refs")]
+        self.assertTrue(reqs)
+        self.assertTrue(all(r.authorization is None for r in reqs))
+
     def test_redact_in_git_error(self):
         env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
         p = gitops._git(["ls-remote", f"{self.fake.url}/g/p1.git"], env=env)
@@ -210,6 +219,13 @@ class GitAuthEnvTest(GitLabBase):
     def test_old_git_gives_no_env(self):
         with mock.patch.object(gitops, "git_version_ok", return_value=False):
             self.assertIsNone(gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git"))
+
+    def test_git_version_transient_failure_not_cached(self):
+        gitops._git_ok = None
+        self.addCleanup(setattr, gitops, "_git_ok", None)
+        with mock.patch.object(gitops, "_git", side_effect=OSError("x")):
+            self.assertFalse(gitops.git_version_ok())
+        self.assertIsNone(gitops._git_ok)
 
     def test_git_version_parse(self):
         gitops._git_ok = None
