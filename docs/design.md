@@ -152,7 +152,7 @@ ACP 是開放協定，新增 agent 通常只要設定啟動指令，所以**長�
 | 舊版痕跡 | 有 `.adf`／`modules` 但沒有 `migration.json` | 只顯示 SOP 連結，不提供一鍵動作 |
 
 - 顯示：目前版本（`skills-lock.json` 的 `ref`）、最新版本（`git ls-remote --tags` 取 tag）、Module 數、阻擋中的 Module 數。
-- 專案登錄存在 `%APPDATA%/adf-desktop/app.db`（只存路徑與顯示名稱，不複製專案內容）。
+- 專案登錄存在 `~/.adf-desktop/projects.json`（只存路徑與顯示名稱，不複製專案內容；初版規劃的 `app.db` 未採用）。
 
 ### 5.2 安裝與更新（工具面板）
 
@@ -268,7 +268,8 @@ GUI 以表格編輯 `rules`（新增、停用、排序、分類），其他欄�
 
 | 位置 | 內容 | 提交 git |
 |---|---|---|
-| `%APPDATA%/adf-desktop/app.db` | 專案登錄、對話 session 索引、設定 | — |
+| `~/.adf-desktop/projects.json`、`settings.json` | 專案登錄、設定（初版規劃的 `app.db` 未採用） | — |
+| 系統鑰匙圈（`keyring`） | GitLab 個人 token（13.10） | — |
 | `%APPDATA%/adf-desktop/cache/<tag>/` | 下載的官方腳本 | — |
 | `%APPDATA%/adf-desktop/logs/` | 工具執行記錄 | — |
 | `<專案>/.adf-desktop/rules.yaml` | 專案規則表 | 是 |
@@ -1048,7 +1049,7 @@ PoC 期間的發現：
 | 分組 | 內容 | 誰看得到 |
 |---|---|---|
 | 指派給我 | 我是 assignee 的未關閉議題單 | 所有人 |
-| 提到我 | 留言中 `@我` 的 | 所有人 |
+| 提到我 | 留言中 `@我` 的（GitLab 待辦 `GET /todos?action=mentioned`，再過濾帶 `adf::ticket` 的 Issue） | 所有人 |
 | 我提出的 | 我建立（含代填）的單有新留言或狀態改變 | 所有人 |
 | 待確認 | `adf-status::new`／`need-info` | PM、SA |
 | 待分派 | `adf-status::confirmed` 且沒有 assignee | PM |
@@ -1059,7 +1060,7 @@ PoC 期間的發現：
 - 指派與改狀態前重新讀取一次，已經被別人改過就提示，不覆蓋。
 - 所有異動（指派、狀態、留言、標籤）都直接寫回 GitLab，App 不另存一份狀態；本機只記已讀位置（`~/.adf-desktop/inbox.json`，以 GitLab 的 `updated_at` 判斷新消息），左側顯示未讀數。
 - **查詢方式與頻率**（減少對 GitLab 的負擔）：
-  - 「指派給我」「提到我」「我提出的」用全站的 `GET /issues`（`scope`、`labels=adf::ticket`、`updated_after=上次查詢時間`），一次查完所有專案，不必逐專案查。
+  - 「指派給我」「我提出的」用全站的 `GET /issues`（`scope=assigned_to_me`／`created_by_me`、`labels=adf::ticket`、`updated_after=上次查詢時間`），一次查完所有專案，不必逐專案查。`GET /issues` 沒有「被提到」的條件，「提到我」改用 `GET /todos?action=mentioned&type=Issue`（2026-12-10 修正）。
   - 「待確認」「待分派」「異常關閉」只查 PM、SA 加入 App 的專案，同樣帶 `updated_after`。
   - 每 3 分鐘查一次，App 在背景（視窗沒有焦點）時改成 10 分鐘；切回 App 時立即查一次。
   - 查到的單快取在 `~/.adf-desktop/gitlab-cache/<主機>/<專案>.json`，只更新有變動的單。
@@ -1081,7 +1082,7 @@ PoC 期間的發現：
 - 回填的文字由 App 依範本產生，**不經 AI**，所以不會把對話內容或程式碼寫上去；個人設定可以關閉回填或改成「每次先給我看」。
 - **誰的 App 回填**：不限 assignee。任何開著該專案的內部成員 App 都可以回填，避免工程師只用 CLI 或 IDE 工作時單就停住。條件與去重：
   - 只在本機 clone 已與遠端同步時回填（`git fetch` 後不落後），避免用舊資料把進度寫倒退；階段只往前寫，不往回寫。
-  - 每則回填留言最後帶事件標記 `<!-- adf-desktop:event {"id":"stage:WI-003:design>development"} -->`。寫之前先讀這張單的留言，已有同一個事件 `id` 就不寫；兩個 App 同時寫入造成重複時，後寫的一方發現重複就刪掉自己那則。
+  - 每則回填留言最後帶事件標記 `<!-- adf-desktop:event {"id":"stage:WI-003:design>development"} -->`。寫之前先讀這張單的留言，已有同一個事件 `id` 就不寫；兩個 App 同時寫入造成重複時，寫完後再讀一次留言，同一事件 `id` 有多則時只保留留言 `id` 最小的一則，其他由寫入者刪掉自己那則（雙方規則相同，所以不會兩則都刪；2026-12-10 修正）。
   - 單上顯示「最後同步」：最近一則回填留言的時間與回填者。
 
 **AI 工作循環觸發（loop engine 入口）**：
@@ -1132,7 +1133,7 @@ PoC 期間的發現：
 | `adf_desktop/remote_quick.py`（新） | 讀環境參數與設定、https 取得（CA 檔）、格式檢查（含 `ticket_forms`）、快取、依 `id` 合併與 `disabled`；`check` 子指令給維護者驗證檔案 |
 | `packaging/` 啟動器 | 從登入 shell 一併讀 `ADF_DESKTOP_QUICK_URL`、`ADF_DESKTOP_GITLAB_URL`、`ADF_DESKTOP_CA_FILE` |
 | `requirements.txt` | 加 `keyring` |
-| `adf_desktop/gitlab.py`（新） | GitLab REST v4（urllib、CA 檔、代理）：Issue（含全站 `/issues`）、標籤、留言、成員、上傳、label events、token 資訊；401／403 處理；token 以 `keyring` 讀取 |
+| `adf_desktop/gitlab.py`（新；連線與 token 部分在 13.10 先做） | GitLab REST v4（urllib、CA 檔、代理）：Issue（含全站 `/issues`）、標籤、留言、成員、上傳、label events、token 資訊；401／403 處理；token 以 `keyring` 讀取 |
 | `adf_desktop/tickets.py`（新） | 表單（`ticket_forms`）→ Issue 說明與結構區塊、互斥群組、類型與 ADF 對應、Work Item 對應偵測、異常關閉、設定用 Issue、草稿 |
 | `adf_desktop/inbox.py`（新） | 收件匣分組、已讀位置、增量查詢與快取、指派前重新讀取 |
 | `adf_desktop/ticket_sync.py`（新） | 自動回填：同步檢查、只往前、事件標記去重、heartbeat 與逾時 |
@@ -1173,8 +1174,134 @@ PoC 期間的發現：
 
 **實作前驗證**（在公司內網 GitLab 實際操作確認，結果寫回本節）：
 
-1. GitLab 版本，以及 `GET /personal_access_tokens/self` 是否可用（不可用時改以 `GET /user` 確認 token 有效，有效期改由使用者輸入）。
+1. ~~GitLab 版本，以及 `GET /personal_access_tokens/self` 是否可用~~ **已確認（2026-12-10）**：內網 GitLab 19.5.8，`enterprise: false`（免費版，與第 8 項的決定一致）；`/personal_access_tokens/self`（15.5 起）可用，不需要 `GET /user` 的備用路線。
 2. 建立專案標籤所需的最低角色。
 3. 修改別人建立的 Issue 說明（設定用 Issue、補充內容）所需的最低角色；PM、SA 的帳號是否足夠。
 4. 機密 Issue 對各角色的實際可見範圍。
 5. 公司 CA 檔的取得方式，以及 IT 能否在啟動器或系統環境設定 `ADF_DESKTOP_*` 參數。
+6. 內網 GitLab 是否支援 token 建立頁的預填網址（13.10.1）：版本 19.5.8 應已支援；19 版的「Generate token」有傳統與細部權限兩種，實測時確認預填網址開的是傳統 token 表單，且預填了 `api`。
+7. PM、SA 電腦上的 git 版本是否 2.31 以上，以及 Windows 的 Git（schannel）能否直接驗證內網憑證（13.10.3）。
+
+### 13.10 從 GitLab 取得專案（2026-12-10，DRAFT）
+
+**目的**：PM、SA 不會 git，也不知道 repository 網址。現在的「從 Git Clone 專案」要貼網址，私有專案還要先在終端機登入，這兩步他們都做不到。改成：在 App 設定一次 GitLab 連線，之後從「我是成員的專案」清單點選，App 就完成 clone、加入專案；之後的拉取更新也不用再登入。
+
+這也是 13.7 議題單的第一步：GitLab 位址、CA、token 與 `gitlab.py` 在這裡先做好，議題單直接沿用。
+
+**範圍**
+
+- ✅ GitLab 連線設定（位址、建立與貼上 token、測試連線）；token 存系統鑰匙圈。
+- ✅ 列出自己是成員的專案（可搜尋），選了就 clone 到工作資料夾並加入 App；已在本機的專案標示「已加入」。
+- ✅ App 自己執行的 git 連網動作（clone、fetch、`pull --ff-only`、13.5 的跨專案 `git fetch`），對象是這個 GitLab 時自動帶入 token。
+- ✅ GitLab 專案的「推送到 GitLab」：使用者確認後由 App 推送（13.10.4）。
+- ❌ 不做：瀏覽非成員的公開專案、建立 GitLab 專案、選分支（一律預設分支）、SSH 金鑰、其他 git 主機（GitHub 等仍用原本的「貼網址 clone」）。
+- ❌ 不做：多個 GitLab 主機。本版只有一個 GitLab 位址。
+
+**決定（2026-12-10）**
+
+1. 給 PM、SA 用，只列自己是成員的專案。
+2. clone 與之後的 git 連網動作採「方案 A」：token 只存在系統鑰匙圈，App 執行 git 時以環境變數交給 git，不放命令列參數、不寫進 repo 的 `origin` 網址、不交給 git 的登入管理程式。
+3. 內網 GitLab 是 https，沿用 13.6 的 `ADF_DESKTOP_CA_FILE` 規則。
+4. GitLab 專案的推送由 App 在使用者確認後執行，AI 不拿 token（13.10.4）。
+
+**考慮過的方案**
+
+| 方案 | 做法 | 取捨 | 結果 |
+|---|---|---|---|
+| A | token 存鑰匙圈；App 的 git 動作以環境變數帶入 | token 只有一份、撤銷即全部失效、符合 13.7.2「不經命令列」；但 App 以外（終端機、IDE、AI 執行的 git）不會自動登入 | ✅ 採用 |
+| B | `git credential approve` 交給 Git Credential Manager／macOS 鑰匙圈 | 終端機也能用；但 token 存兩份，撤銷與更換要兩邊處理，各電腦的登入管理程式不一定相同 | ❌ |
+| C | App 產生 SSH 金鑰並以 API 登錄 | 多一套金鑰管理，公司網路可能擋 SSH，對不會 git 的人最難排除問題 | ❌ |
+
+參考：`D:\chrome Extension\gitlab-timer-extension` 以 `PRIVATE-TOKEN` 呼叫 `/api/v4`，沒有 token 時靠瀏覽器的登入 cookie。App 拿不到瀏覽器的登入狀態，所以一定要有個人 token。
+
+#### 13.10.1 GitLab 連線設定
+
+- **平台**（實作者的決定）：macOS（已有打包）與 Windows（以原始碼執行）都要能用；本節不新增 Windows 打包。Windows 上的 Python 會讀系統憑證存放區，所以通常不需要 `ADF_DESKTOP_CA_FILE`；macOS 內嵌的 Python 一定要（13.6）。
+- **位址**（依序取第一個有值的，與 13.6 相同模式）：環境參數 `ADF_DESKTOP_GITLAB_URL` ＞ 設定 `settings.json` 的 `gitlab_url`（新增欄位；有環境參數時唯讀並顯示「由環境參數指定」）。只接受 `https://`，不可含帳密；結尾的 `/` 去掉；GitLab 不在網站根目錄時可以含路徑。13.7.2「沒有設定時從專案 `origin` 推得」保留給議題單；取得專案時還沒有專案，所以一定要有位址。
+- **建立 token**：設定畫面的「在 GitLab 建立 token」按鈕，以系統瀏覽器開啟 `<位址>/-/user_settings/personal_access_tokens?name=ADF+Desktop&scopes=api`（GitLab 官方文件提供的預填網址：名稱與權限已填好，使用者選有效期後按建立）。畫面同時用三行說明步驟，並建議有效期 90 天以內。預填網址在較舊的 GitLab 無效時，說明文字照樣可以手動完成（實作前驗證第 6 項）。建立 token 前還沒有 token，查不到 GitLab 版本，所以一律開新路徑；說明文字同時寫「頭像 → 編輯個人資料 → Access tokens」的手動步驟，舊版 GitLab 的使用者照著做。
+- **權限**：`api`。GitLab 文件：個人 token 的 `api` 權限也包含以 Git-over-HTTP clone、pull、push；議題單（13.7.2）本來就要 `api`，所以只要一把 token。
+- **貼上與檢查**：與 13.7.2 相同——`GET /personal_access_tokens/self` 讀有效期與權限，不含 `api` 不收（內網 GitLab 19.5.8，這個 API 可用，不做舊版的備用路線；實作前驗證第 1 項）。另外呼叫 `GET /user` 取得 `username` 與名稱，顯示「已連線：王小明（wang.xm）」。
+- **存放**：`keyring`，服務名稱 `adf-desktop`，帳號為 GitLab 位址（例如 `https://gitlab.example.com`）。不寫進 `settings.json`、不進記錄、不給 AI。「中斷連線」會刪除鑰匙圈中的 token。
+- **測試連線**：逐項顯示「連得到主機」「憑證有效」「token 有效（到期日）」「權限含 api」；失敗時說明原因與處理方式（例如憑證失敗：請 IT 設定 `ADF_DESKTOP_CA_FILE`，13.6）。
+- **失效**：任何 GitLab API 或 git 動作收到 401（git 的錯誤訊息是 `HTTP Basic: Access denied` 或 `Authentication failed`），停止所有 GitLab 動作，顯示「GitLab token 已失效或被撤銷，請重新設定」，不重試（13.7.2）。到期前 14 天在左側提醒。
+
+#### 13.10.2 從 GitLab 取得專案（畫面）
+
+左側「新增專案」選單從兩項變三項：「從 GitLab 取得」（設定了 GitLab 連線時放第一個）、「選擇本機資料夾」、「從網址 Clone」（原本的對話框，說明文字改成「GitLab 的專案請用『從 GitLab 取得』」）。
+
+```
+┌ 從 GitLab 取得專案 ──────────────────────────────────┐
+│ 已連線：王小明（gitlab.example.com）      [重新整理] │
+│ 🔍 搜尋專案名稱或群組                                 │
+│ ─────────────────────────────────────────────────── │
+│ 訂單系統   業務群組 / order-system    3 天前 更新  [取得] │
+│ 會員中心   業務群組 / member-center   今天 更新   ✓ 已加入 │
+│ 報表平台   資訊部 / report            2 週前 更新  [取得] │
+│                        [載入更多]                     │
+│ 放在哪個資料夾：~/ADF-projects            [選擇…]       │
+└──────────────────────────────────────────────────────┘
+```
+
+- **沒有連線時**：對話框直接顯示 13.10.1 的連線設定（位址、建立 token、貼上），完成後接著顯示清單，不必先跑到設定頁。
+- **清單**：`GET /projects?membership=true&archived=false&simple=true&order_by=last_activity_at&sort=desc&per_page=50`，「載入更多」取下一頁；搜尋框輸入停止 400 毫秒後以 `search=` 重新查詢（由 GitLab 搜尋，不在本機篩選，成員專案多時也正確）。每列顯示 `name`、`name_with_namespace`、`last_activity_at`（白話相對時間）、`description`（滑過提示）。
+- **已加入**：比對 App 已加入的專案的 `origin`（https 與 ssh 兩種網址都正規化成「主機＋路徑」，去掉 `.git` 與大小寫差異）與清單的 `http_url_to_repo`／`ssh_url_to_repo`。已加入的列顯示「✓ 已加入」，按下直接切到該專案。
+- **取得**：clone `http_url_to_repo` 到「放在哪個資料夾」/`path`（GitLab 的專案路徑名稱；與原本 `gitops.clone` 相同的資料夾名稱檢查）。資料夾已存在時：
+  - 是 git repo 且 `origin` 指向同一個專案 →「這個專案已經在 〈路徑〉，直接加入 App？」
+  - 其他 →「資料夾已存在」，讓使用者改名或換位置（不覆蓋、不刪除）。
+- **進度**：clone 期間顯示「取得中…」與經過時間，可以「取消」（結束 git 程序，並刪除這次新建、還沒完成的資料夾）。完成後加入專案、切過去，通知「已從 GitLab 取得〈專案名稱〉」。沿用原本 clone 的 15 分鐘上限。
+- **錯誤**：401 → 13.10.1 的失效處理；403／404 →「你沒有這個專案的程式碼讀取權限，請專案的 Maintainer 確認你的成員角色」（Guest 看得到專案但不能 clone）；憑證錯誤 → CA 說明；其他 → git 錯誤訊息最後 1500 字。
+
+#### 13.10.3 git 連網動作自動帶入 token
+
+- **判斷**：只有遠端網址是 `https://` 且主機與路徑前綴等於 GitLab 位址時才帶 token。其他遠端（GitHub、ssh）照舊，不帶任何東西，避免把 token 送到別的主機。
+- **方式**：git 2.31 以上以環境變數設定只對這個位址生效的 header，不出現在命令列、不寫進 `.git/config`：
+  - `GIT_CONFIG_COUNT=1`、`GIT_CONFIG_KEY_0=http.<GitLab 位址>/.extraHeader`、`GIT_CONFIG_VALUE_0=Authorization: Basic <base64("adf-desktop:<token>")>`。GitLab 文件：以個人 token 走 Git-over-HTTP 時，帳號是任何非空字串，密碼是 token。
+  - 同一組環境變數再加一項 `credential.helper=`（空值），讓這些 git 呼叫不經過 Git Credential Manager：避免 Windows 在 401 時跳出登入視窗，或把舊帳密帶進來。
+  - **只做 `GIT_CONFIG_*` 這一種**（實作者的決定）：git 2.31 是 2021 年的版本。App 啟動時檢查 `git --version`，低於 2.31 時，「從 GitLab 取得」與 GitLab 專案的拉取更新停用，並顯示「需要 git 2.31 以上，請 IT 更新 git」。不做 `GIT_ASKPASS`，因為還要另外打包兩個平台的小程式。
+  - 有 `ADF_DESKTOP_CA_FILE` 時一併設 `GIT_SSL_CAINFO`。Windows 的 Git 預設用 schannel（讀 Windows 憑證存放區，公司 CA 通常已在其中），這個參數不會生效；只有 schannel 驗證失敗時才提示 IT。
+  - 這些環境變數只放在該次 git 子程序，不改 App 本身的 `os.environ`，所以 AI 的子程序不會繼承到 token。
+- **套用的動作**：`gitops` 中連網的動作——`clone`、`fetch`、`pull`、`push`（13.10.4），以及 13.5 的跨專案 `git fetch`／fast-forward 更新。版本查詢（`versions.ls_remote`）的對象是 GitHub，不套用。
+- **AI 執行的 git**：AI 以 Bash 執行的 `git push`／`pull` **拿不到 token**，依 13.7.6「AI 不拿 token」的原則，這是刻意的。GitLab 專案的推送改由 App 執行（13.10.4，決定 4）。
+- **`origin` 網址保持乾淨**：clone 時不把 token 寫進網址，所以 `.git/config` 裡只有 `https://gitlab.example.com/group/proj.git`。
+
+#### 13.10.4 GitLab 專案的推送由 App 執行
+
+**決定 4（2026-12-10）**：採「推送改由 App 執行」。AI 照樣說明變更、擬提交訊息並提交（12.11 不變）；**推送**對 GitLab https 專案改由 App 在使用者確認後執行，token 不給 AI。其他遠端（GitHub、ssh）維持 12.11 的「請 AI 協助推送」。12.11「App 本身不推送」對 GitLab https 專案改為「App 只在使用者按下確認後推送」；`gitops.py` 開頭的說明一併修改。
+
+- **誰適用**：專案 `origin` 符合 13.10.3 的判斷（GitLab 位址的 https 網址）且已連線。不論專案是不是從「從 GitLab 取得」來的。
+- **提醒列與 Git 分頁**：有未推送的提交時，「請 AI 協助推送」換成「推送到 GitLab」。按下後顯示確認對話框：分支名稱、要推送的提交清單（簡短訊息、作者、時間，最多 50 筆，超過顯示「還有 N 筆」）、遠端網址；按「推送」才執行。
+- **只做一般推送**：目前分支推到它的 upstream（`git push`）；沒有 upstream 時 `git push -u origin <目前分支>`，對話框註明「第一次推送這個分支」。不提供強制推送、不推其他分支、不推 tag、不刪遠端分支。detached HEAD 時不提供按鈕。
+- **推送前檢查**：先 `fetch`；遠端有本機沒有的提交時（本機也有要推的提交，就是分歧）不推，說明「GitLab 上有別人的新提交，和你的提交需要合併，請工程師協助」；不自動 rebase 或 merge（`pull --ff-only` 在分歧時本來就會失敗）。工作區有未提交的變更不影響推送，對話框註明「未提交的變更不會推送」。
+- **受保護分支**：GitLab 拒絕（`pre-receive hook declined`、`protected branch`）時，說明「這個分支只有 Maintainer 能推送，請改用 Merge Request 或請工程師處理」，原始訊息放在「詳細」。本版不自動建立 MR。
+- **結果**：成功後通知「已推送 N 個提交到 GitLab」，提醒列消失；失敗依 13.10.2 的錯誤分類。記錄寫進 App 記錄（不含 token）。
+- **AI 端**：情境說明中，GitLab 專案要推送時，AI 不自己執行 `git push`，改說「請按提醒列的『推送到 GitLab』」。`runner.gate` 的推送規則不變（仍是危險操作，每次詢問）；AI 真的執行了也只會因為沒有登入而失敗，不會洩漏 token。
+
+#### 13.10.5 程式異動與驗證
+
+| 檔案 | 異動 |
+|---|---|
+| `adf_desktop/gitlab.py`（新，13.8 已規劃） | 本節先做：位址解析（環境參數＞設定）、https 與 CA、代理、token 的 `keyring` 存取、`personal_access_tokens/self`／`user`、`projects` 清單與搜尋、401／403 分類、測試連線 |
+| `adf_desktop/gitops.py` | `_git` 加上選用的 `env` 參數；新增依遠端網址決定是否帶 token 的輔助函式（`auth_env(url)`）；`clone` 支援取消；`fetch`／`pull` 讀 `origin` 網址後帶入；新增 `push`（只做一般推送、推送前檢查、錯誤分類）；開頭說明改成「GitLab 專案在使用者確認後推送」 |
+| `adf_desktop/app.py` | `gitlab_status`、`gitlab_connect`（貼上 token）、`gitlab_disconnect`、`gitlab_test`、`gitlab_projects(search, page)`、`gitlab_clone(project_id, parent)`、`gitlab_clone_cancel`、`git_push_preview(path)`、`git_push(path)` |
+| `prompts.py` | GitLab 專案的情境說明：推送請使用者按「推送到 GitLab」 |
+| `config.py` | `DEFAULT_SETTINGS` 加 `gitlab_url` |
+| `ui/` | 新增專案選單、「從 GitLab 取得」對話框、設定中的「GitLab 連線」區塊 |
+| `requirements.txt`、`packaging/` | 加 `keyring`；啟動器讀 `ADF_DESKTOP_GITLAB_URL`、`ADF_DESKTOP_CA_FILE`（13.8 已規劃） |
+
+**驗證**：
+
+- 單元測試（假 GitLab：本機 https 伺服器＋測試產生的自簽 CA，模擬 `/api/v4/user`、`/personal_access_tokens/self`、`/projects` 分頁與搜尋）：位址來源優先順序、拒絕 `http://` 與帶帳密的網址、沒有 CA 時的錯誤說明、token 權限不含 `api` 時拒收、`/personal_access_tokens/self` 不可用時改用 `/user`、401 停止、403／404 的說明、已加入比對（https／ssh／大小寫／`.git`）、資料夾已存在的兩種情況、取消後刪除未完成的資料夾。
+- git 帶 token：用同一個假伺服器回應 git 的 `info/refs` 請求並檢查 `Authorization` header——對 GitLab 位址的 `ls-remote`／`clone` 有帶、對其他主機沒有帶；`ps`／程序參數中看不到 token；clone 後 `.git/config` 沒有 token；App 的 `os.environ` 沒有被改動。
+- token 不出現在 `settings.json`、記錄檔與錯誤訊息（錯誤訊息輸出前把 token 字串遮掉）。`keyring` 在測試中以記憶體後端替代。
+- 推送（假伺服器以本機 bare repo 搭配 git 的 http-backend，或以 `file://` bare repo 測流程、以假伺服器測 header）：一般推送、第一次推送設 upstream、落後時不推、分歧時不推、受保護分支的訊息、不接受強制推送、非 GitLab 專案仍顯示「請 AI 協助推送」。
+- 畫面自測（`--agent mock`＋假 GitLab）：沒有連線時的引導、清單、搜尋、載入更多、已加入、取得與取消、錯誤顯示、「推送到 GitLab」確認對話框。
+- 內網實測（實作後）：在公司 GitLab 以 PM 帳號建立 token、列出專案、取得一個專案、按「拉取更新」、在測試分支改一個文件後提交並「推送到 GitLab」。
+
+#### 13.10.6 待決與實作前驗證
+
+**已決定**：AI 協助推送的問題採 (a)，見 13.10.4。考慮過 (b) 讓 AI 執行的 git 也帶 token（違反 13.7.6，不採用）與 (c) 只提示請工程師推送（PM、SA 無法自己完成，不採用）。
+
+**實作前驗證**（加到 13.9 的清單）：
+
+6. 內網 GitLab 版本是否支援 token 建立頁的預填網址（`/-/user_settings/personal_access_tokens?name=…&scopes=…`）。
+7. PM、SA 的電腦上 git 的版本（是否 2.31 以上），以及 Windows 的 Git 以 schannel 能否直接驗證內網憑證。
