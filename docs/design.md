@@ -1331,3 +1331,78 @@ PoC 期間的發現：
 - Windows 的 Git（schannel）以公司 CA 驗證內網憑證（13.10.6 第 7 項）。
 - 自測沒有涵蓋 clone 進度與取消、「已加入」列、以及推送對話框的畫面操作（需要專案與真正的 git 遠端；這幾項只有 Python 端的單元測試）。
 
+
+### 13.11 議題單（第一段）、安裝 ADF、對話可選取（2026-12-10，DRAFT）
+
+**目的**：PM、SA 在 App 對自己的專案提出需求（文字＋附件），拿到單號；所有人都能在 App 依處理狀態看這個專案的議題單，不必進 GitLab 網頁。工程師可以對還沒有 ADF 的專案一鍵安裝。本節是 13.7 的第一段實作，13.7 的其餘部分（收件匣、指派與改狀態、退回補充、自動回填、AI 工作循環、統計、代外部建立、議題單設定 Issue、本機草稿）**本版不做**，設計保留。
+
+**已決定（2026-12-10，使用者）**：
+
+1. 議題單放在**各專案自己的 GitLab 專案**的 Issue（同 13.7.2）。
+2. 一律以 `adf::` 系列標籤判斷：只處理帶 `adf::ticket` 的 Issue，依 `adf-status::` 分欄；**不從 GitLab 看板的 Open 欄抓**，沒有 `adf::ticket` 的 Issue 不出現。
+3. 看板採做法 A：App 自己依 `adf-status::` 分欄，不依賴 GitLab 上的看板設定；另提供「在 GitLab 建立 ADF 看板」按鈕，讓網頁上也有同樣分欄（選用）。
+4. 看板本版**唯讀**（不能拖曳改狀態），點卡片看內容與留言。
+5. 安裝 ADF 一律 `claude-code` + copy 模式（13.11.4）。
+
+**不做（本版）**：改狀態、指派、留言、編輯說明、關閉；代外部建立（`requester`）；機密 Issue；`adf-module:` 標籤與 Work Item 關聯；「整理成 ADF 說法」；離線草稿；自動輪詢；跨專案看板。
+
+#### 13.11.1 前提：專案對應的 GitLab 專案
+
+- 沿用 13.10 的 GitLab 連線（位址、token、`api` 權限）。沒有連線時「議題」分頁顯示「尚未連線 GitLab」與「連線設定」按鈕。
+- 專案的 GitLab 專案由 `origin` 的網址推得（同 13.7.2，https 與 ssh 都可以：`https://host/group/proj.git`、`git@host:group/proj.git`、`ssh://git@host:port/group/proj.git`）：主機與 GitLab 位址相同（https 另比對位址中的路徑前綴；ssh 不比 port）時，取 `group/sub/proj`（去掉 `.git`）當作 `path_with_namespace`，以 URL 編碼呼叫 `/projects/:id`。議題單只呼叫 API、git 不帶 token，所以不需要 13.10 `gitlab.matches` 只接受 https 的限制；另寫一個函式，不改 `matches`（實作者的決定）。`origin` 不是這個 GitLab 時顯示「這個專案的 origin 不在已設定的 GitLab 上，無法使用議題單」。
+- 呼叫 API 一律用使用者本人 token（13.10），401 → `mark_invalid`，403 → 「你在這個 GitLab 專案沒有需要的權限（建立議題需要 Reporter 以上，建立標籤或看板需要的權限見 13.11.6）」，404 → 「GitLab 上找不到這個專案，或你不是成員」。
+
+#### 13.11.2 提出需求
+
+- 入口：專案頁的「議題」分頁上方「＋ 提出需求」（所有角色都有；PM、SA 為主要使用者）。
+- 表單：
+  - 類型（必選）：需求（`feature`）／問題（`bug`）／其他（`other`）。本版不分子類。
+  - 標題（必填，最多 255 字）、說明（多行文字，可空白）。
+  - 附件：「加入附件」開檔案選擇視窗（可多選），每檔 10 MB 以內、最多 10 個；清單可移除。選到這個專案資料夾內的檔案時，在該檔旁標示「這是專案內的檔案（可能是程式碼），確定要附上嗎？」並需要勾選確認（13.7.6）。
+- 送出流程（App 執行，AI 不參與）：
+  1. 確認標籤存在：`adf::ticket`、`adf-type::<類型>`、`adf-status::new`、`adf-from::<角色>`（角色 `pm`／`sa`／`qa`／`dev` 對應同名；`other` 不加 `adf-from`）。缺少的以 `POST /projects/:id/labels` 建立（顏色固定一組，`adf-status::` 各值不同色）；沒有權限建立時停止，顯示「這個專案還沒有議題單標籤，請專案的 Maintainer 在『議題』分頁按『建立議題單標籤』」，表單內容保留。
+  2. 依序上傳附件：`POST /projects/:id/uploads`（multipart，`gitlab.api` 目前只送 JSON，需新增上傳用的函式，同樣不跟隨轉址、使用相同憑證設定），取回應的 `markdown`。任一檔失敗就停止，不建立 Issue，顯示哪一檔失敗；已上傳的檔案留在 GitLab（不會出現在任何 Issue，無法由 API 刪除，接受）。
+  3. `POST /projects/:id/issues`：標題；說明 = 使用者的說明 + 「附件」小節（每個附件一行 markdown）+ 結構區塊 `<!-- adf-desktop:ticket {"format":1,"type":"feature","from":"pm","app":"<App 版本>"} -->`；`labels` 為上面四個（或三個）標籤。
+  4. 成功：表單關閉，顯示「已送出，單號 #128」與「在 GitLab 開啟」連結，看板重新讀取。
+- 送出中停用按鈕、防止重複送出（同 13.10 的 `GL.starting` 作法）；失敗時表單內容保留、可以再送。
+- 「建立議題單標籤」按鈕：在「議題」分頁的設定選單，一次建立全部 `adf::ticket`、`adf-type::*`、`adf-status::*`、`adf-from::*` 標籤，已存在的略過，結果逐項列出。
+
+#### 13.11.3 看板
+
+- 「議題」分頁顯示這個專案的看板。讀取 `GET /projects/:id/issues?labels=adf::ticket&state=all&order_by=updated_at&per_page=100`，跟隨 `x-next-page`，最多 5 頁（500 張；超過時顯示「只顯示最近更新的 500 張」）。已關閉的只取最近 90 天更新的（`updated_after`）。
+- 欄位（固定順序）：待確認 `new`、退回補充 `need-info`、已確認 `confirmed`、處理中 `in-progress`、等待 `waiting`、待驗收 `done`、已結案 `closed`（含已關閉的 `done`）、不處理 `rejected`。沒有卡片的欄位仍顯示（空欄）。
+- 例外：
+  - 沒有 `adf-status::` 標籤，或有兩個以上：放在最前面的「狀態不明」欄，卡片註明原因（本版不自動修正，13.7.2 的修正規則留到改狀態功能）。
+  - Issue 已關閉、但狀態不是 `done`／`closed`／`rejected`：放在「已結案」欄並標示「異常關閉」。
+- 卡片：`#單號`、標題、類型、提出人（GitLab 的 author）、負責人（assignee，沒有則「未指派」）、最後更新時間。欄內依更新時間新到舊。
+- 上方：重新整理按鈕、最後讀取時間、類型篩選與文字搜尋（在已讀取的資料中過濾，不再呼叫 API）。本版不自動輪詢；切換到「議題」分頁時讀取一次。
+- 點卡片開詳細視窗：標題、狀態、標籤、說明、附件連結、留言（`GET .../issues/:iid/notes?sort=asc`，只顯示非系統留言）、「在 GitLab 開啟」。說明與留言是別人寫的內容：以 App 現有的 markdown 顯示方式呈現，但**不執行任何 HTML**（全部跳脫）；圖片與附件連結以外部瀏覽器開啟（需要登入 GitLab），App 不代為下載。結構區塊不顯示。
+- 「在 GitLab 建立 ADF 看板」（設定選單，選用）：`POST /projects/:id/boards` 建立名為「ADF 議題單」的看板，再依上面欄位順序以 `adf-status::` 標籤建立清單（`POST /projects/:id/boards/:board_id/lists`）。已有同名看板時只補缺少的清單。無法新增看板（免費版限制或權限不足）時**停止並說明**，不改專案既有的看板（那是團隊現用的；實作者的決定）。
+
+#### 13.11.4 安裝 ADF（工程師）
+
+- 條件：專案狀態為 `not_installed`（5.1）且使用者角色為 `dev`；其他角色看到「這個專案還沒有安裝 ADF，請通知專案的工程師安裝」。`legacy` 狀態照舊只顯示 SOP 說明，不提供安裝。
+- **新增狀態 `partial`（安裝未完成）**：`project.detect` 目前只看 `.adf`、`modules`、`standards`，但官方 `install.sh`（第 77–89 行）只要看到任何 Skill 資料夾中的 `adf-*`、`skills-lock.json` 含 ADF 紀錄、或 `CLAUDE.md`／`AGENTS.md` 含舊版引用就拒絕安裝。安裝中途失敗時（`npx skills add` 之後 PLAN／VERIFY／比對失敗，腳本**不會自動還原**）會留下 `adf-*` Skill 而沒有 `.adf/migration.json`。`detect` 加上這些條件：有 `adf-*` Skill 或 `skills-lock.json` 的 ADF 紀錄、但不是 `installed` 時為 `partial`。畫面顯示「ADF 安裝未完成，需要工程師先還原」，工程師看到可複製的 `git status`、`git clean -fd -- <Skill 目錄>` 與 `git checkout -- skills-lock.json` 說明，不提供安裝按鈕，App 不自動清除。`CLAUDE.md`／`AGENTS.md` 含舊版引用的判斷交給腳本（App 不抄規則），腳本拒絕時顯示它的訊息。
+- 比照 12.8.3 的更新流程；`updater.precheck`（第 69 行）與 `versions.check`（第 242 行）目前只接受 `installed`，要擴充或另寫安裝用的版本（實作者決定共用方式）：
+  - 版本：最新正式版（`versions.remote_tags`，不含測試版；勾「顯示測試版」時可選最新測試版）；只接受畫面提供的目標版本。
+  - 前置檢查（`adf_install_check`，不寫入）：角色、AI 沒有在處理、`node`（18 以上）、`npx`、`git`，macOS 另需 `bash`、`curl`、`tar`（`install.sh` 第 45–47、108–109 行），Windows 為 `powershell`（`install.ps1` 對應的需求實作前確認）；專案是 git repo 且工作區沒有未提交修改（安裝會新增大量檔案，從乾淨狀態開始才看得清楚、也方便還原）。不通過的原因一次列出。
+  - 確認對話框：目標版本、會寫入的範圍（`.claude/skills/`、`skills-lock.json`、`.adf/`；不寫 `standards/`、`modules/`、`CLAUDE.md`、`AGENTS.md`）、提醒「安裝結果要提交進版控，全團隊共用」。
+  - 執行（`adf_install`，再檢查一次）：下載目標 tag 的 `scripts/install.sh`（Windows `install.ps1`）到 `~/.adf-desktop/cache/<tag>/`，以 `--project <dir> --version <tag> --agent <agent> --yes`（PowerShell 為 `-Project`／`-Version`／`-Agent`／`-Yes`）加上模式參數執行；環境、輸出串流、記錄（`adf-install-<時間>-<專案>-<tag>.log`）、專案鎖、沒有取消，都與更新相同。
+  - `--agent` 與模式（2026-12-10 使用者決定）：一律 `--agent claude-code --copy`（PowerShell `-Agent claude-code -Copy`），只寫 `.claude/skills/` 實體檔，不建符號連結；Windows、macOS 都不需要特別權限，團隊成員 clone 後即可用。使用讀 `.agents/skills/` 的 AI（例如 Codex）時需另外加裝，不在本版。
+  - 結果說明另外設計（安裝腳本沒有自動還原，`updater.outcome` 的分類不適用）：成功；無法開始（下載或啟動失敗、腳本在寫入前拒絕，沒有寫入）；寫入後失敗（重新偵測為 `partial`，顯示上面的還原說明，請先不要提交）。判斷以結束碼與重新偵測的狀態為準，不解析腳本文字。
+  - 成功後重新偵測專案，Git 分頁提示建議提交訊息 `chore: 安裝 ADF <tag>`；起始規範（5.2）不在本版，畫面提示「可以接著安裝起始規範（之後提供）」。
+
+#### 13.11.5 對話內容可選取（已完成 `ea58850`）
+
+pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl+C／⌘C 複製。按鈕等介面維持不可選取。App 關閉了右鍵選單，所以複製以快捷鍵為主。
+
+#### 13.11.6 安全、程式與驗證
+
+- 安全沿用 13.10：token 只在鑰匙圈、AI 不拿 token、App 所有寫入 GitLab 的動作都由使用者按鈕觸發；錯誤訊息經 `_redact_obj`；GitLab 來的文字一律 `textContent` 或跳脫後的 markdown。
+- 程式：`gitlab.py` 新增 `upload(base, token, project, path)`；新模組 `tickets.py`（專案對應、標籤、建立、看板分欄、看板建立）；`app.py` 新增 `ticket_*` API；`updater.py` 擴充安裝（或新 `installer.py` 共用其函式）；`ui` 新增「議題」分頁、提出需求表單、詳細視窗、安裝按鈕與對話框。
+- 測試：`tests/fake_gitlab.py` 擴充 labels、uploads（multipart）、issues 建立與列表、notes、boards；`tests/test_tickets.py`（分欄規則含狀態不明與異常關閉、標籤補建與無權限、附件大小與數量、上傳失敗不建立 Issue、401／403／404、origin 不在 GitLab）；安裝沿用 `test_update.py` 的假 repo 方式（角色、前置檢查、下載 tag 而非 main、成功與失敗）；畫面自測加入「議題」分頁（提出需求、看板、詳細視窗）。
+- **實作前驗證（內網 GitLab 19.5.8，免費版）**：
+  1. 建立專案標籤需要的成員角色（Reporter／Planner／Developer）。
+  2. `POST /projects/:id/uploads` 的回應欄位（`markdown`、`full_path`）與 Reporter 是否可以上傳。
+  3. 免費版是否允許同一專案有多個看板，以及建立看板、清單需要的角色。
+  4. `install.ps1` 的參數名稱與 `install.sh` 一致（`-Project`／`-Version`／`-Agent`／`-Yes`），以及目標 tag 的腳本在 Windows 實際可執行。
