@@ -424,12 +424,24 @@ class Api:
     def git_pull(self, path: str) -> dict:
         return self._git_call(path, gitops.pull)
 
+    def _no_env(self, remote: str) -> dict | None:
+        """git_env 為 None 的原因（遠端是 GitLab 時）；遠端不是 GitLab 回 None。"""
+        base = self._gitlab_base_of(remote)
+        if not base:
+            return None
+        if not gitops.git_version_ok():
+            return {"error": "需要 git 2.31 以上，請 IT 更新 git", "kind": "git_version"}
+        if base in gitlab._invalid:
+            return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+        return {"error": "尚未連線 GitLab，請先完成 GitLab 連線設定", "kind": "not_connected"}
+
     def _push_call(self, path: str, fn) -> dict:
         remote = gitops.remote_url(path)
         env = gitlab.git_env(self._store.settings, remote)
         if env is None:
-            if self._gitlab_base_of(remote):  # 位址相符但 token 已失效或不存在
-                return self._unauthorized({"reason": "auth"})
+            why = self._no_env(remote)
+            if why:
+                return {"ok": False, "reason": "auth" if why["kind"] != "git_version" else "git_version", **why}
             return {"ok": False, "reason": "not_gitlab"}
         return self._guard(remote, fn(path, env=env))
 
@@ -486,8 +498,9 @@ class Api:
             return t
         env = gitlab.git_env(self._store.settings, http_url)
         if env is None:
-            if self._gitlab_base_of(http_url):
-                return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+            why = self._no_env(http_url)
+            if why:
+                return why
             return {"error": "尚未連線 GitLab，或這個專案不在已設定的 GitLab 上", "kind": "config"}
         job = uuid.uuid4().hex
         gitops.clone_start(job, http_url, t["target"], env=env)
@@ -503,8 +516,8 @@ class Api:
             if base:
                 gitlab.mark_invalid(base)
             return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
-        if (re.search(r"error:\s*40[34]\b|HTTP 40[34]\b", text)
-                or any(k in text for k in ("not found", "could not be found", "don't have permission"))):
+        if (re.search(r"error:\s*40[34]\b|HTTP 40[34]\b|repository '.*' not found", text)
+                or "could not be found or you don't have permission" in text):
             return {"error": "你沒有這個專案的程式碼讀取權限，請專案的 Maintainer 確認你的成員角色", "kind": "forbidden"}
         return {"error": text[-1500:] or "clone 失敗"}
 

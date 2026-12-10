@@ -701,8 +701,39 @@ class ApiGitLabTest(GitLabBase):
     def test_clone_requires_connection(self):
         self.api.gitlab_disconnect()
         r = self.api.gitlab_clone(f"{self.fake.url}/g/p1.git", str(self.work / "w"), "p1")
-        self.assertIn("error", r)
+        self.assertEqual(r["error"], "尚未連線 GitLab，請先完成 GitLab 連線設定")
+        self.assertEqual(r["kind"], "not_connected")
         self.assertNotIn("job", r)
+
+    def test_no_env_reasons_for_push_and_clone(self):
+        proj = self._clone_with_origin(f"{self.fake.url}/g/p1.git")
+        url = f"{self.fake.url}/g/p1.git"
+        with mock.patch.object(gitops, "git_version_ok", return_value=False):
+            for r in (self.api.git_push(proj), self.api.git_push_preview(proj),
+                      self.api.gitlab_clone(url, str(self.work / "w"), "p1")):
+                self.assertEqual(r["error"], "需要 git 2.31 以上，請 IT 更新 git")
+                self.assertEqual(r["kind"], "git_version")
+        self.api.gitlab_disconnect()
+        for r in (self.api.git_push(proj), self.api.git_push_preview(proj)):
+            self.assertEqual(r["error"], "尚未連線 GitLab，請先完成 GitLab 連線設定")
+            self.assertEqual(r["kind"], "not_connected")
+        self.api.gitlab_connect("glpat-good")
+        gitlab.mark_invalid(self.fake.url)
+        self.assertEqual(self.api.git_push(proj)["kind"], "unauthorized")
+        self.assertEqual(self.api.gitlab_clone(url, str(self.work / "w"), "p1")["error"], INVALID)
+
+    def test_prompt_commit_push_rule_variants(self):
+        on = prompts.context({"gitlab_push": True, "modules": []}, {"role": "pm"}, {}, "claude")
+        off = prompts.context({"modules": []}, {"role": "pm"}, {}, "claude")
+        self.assertNotIn("git commit 與 git push 只在", on)
+        self.assertIn("git commit 只在使用者要求時進行", on)
+        self.assertIn("git commit 與 git push 只在", off)
+
+    def test_clone_error_not_found_is_loose_no_more(self):
+        r = self.api._clone_error("git: 'remote-https' is not a git command... 'remote-https' not found")
+        self.assertNotIn("沒有這個專案", r["error"])
+        for t in ("fatal: repository 'http://x/g/p.git/' not found", "error: 403", "HTTP 404"):
+            self.assertIn("沒有這個專案", self.api._clone_error(t)["error"])
 
     def test_add_existing(self):
         d = self._clone_with_origin(f"{self.fake.url}/g/p1.git", "p1")
