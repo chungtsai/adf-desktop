@@ -47,7 +47,7 @@ main { display:flex; flex-direction:column; border-right:1px solid var(--line); 
 #chats { flex:1; min-height:0; position:relative; }
 .chat { position:absolute; inset:0; overflow-y:auto; padding:18px; display:none; flex-direction:column; gap:10px; }
 .chat.on { display:flex; }
-.msg { max-width:84%; padding:9px 13px; border-radius:12px; word-break:break-word; }
+.msg { max-width:84%; padding:9px 13px; border-radius:12px; word-break:break-word; -webkit-user-select:text; user-select:text; cursor:auto; }  /* pywebview 預設整頁不可選取；對話內容要能選取複製 */
 .msg.user { align-self:flex-end; background:var(--accent); color:#fff; border-bottom-right-radius:3px; white-space:pre-wrap; }
 .msg.bot { align-self:flex-start; background:var(--panel); border:1px solid var(--line); border-bottom-left-radius:3px; }
 .msg.bot p { margin:.3em 0; }
