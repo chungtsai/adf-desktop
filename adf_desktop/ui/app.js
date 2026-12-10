@@ -29,7 +29,7 @@ async function init() {
   }
   renderProjects();
   if (S.projects.length) selectProject(S.projects[0].path);
-  checkAllAgents(); checkVersions();
+  checkAllAgents(); checkVersions(); glStatus();
 }
 
 async function saveSettings(changes) { S.settings = await api().save_settings(changes); }
@@ -775,7 +775,8 @@ function renderGitNag(path, g, box, inGitTab) {
   if (!inGitTab) btn('查看變更', () => { showTab('git'); loadGit(); });
   const busy = () => chats[path]?.busy ? (alert('AI 正在處理其他訊息，請稍後再試'), true) : false;
   if (g.change_count) btn('請 AI 協助提交', () => { if (!busy()) send(COMMIT_PROMPT); }, true);
-  if (g.remote && (g.ahead || (!g.upstream && !g.change_count))) btn('請 AI 協助推送', () => { if (!busy()) send(PUSH_PROMPT); }, !g.change_count);
+  if (g.remote && (g.ahead || (!g.upstream && !g.change_count)))
+    g.gitlab ? btn('推送到 GitLab', () => openPush(path), !g.change_count) : btn('請 AI 協助推送', () => { if (!busy()) send(PUSH_PROMPT); }, !g.change_count);
   if (!inGitTab) btn('稍後', () => { nagSnooze[path] = nagKey(g); box.hidden = true; });
 }
 async function refreshGitNag(path) {
@@ -1567,6 +1568,180 @@ $('cloneForm').onsubmit = async ev => {
   $('cloneDlg').close(); S.projects.push(r.project); S.settings.workspace = r.path.replace(/[/\\][^/\\]+$/, '');
   selectProject(r.path); notice(r.path, `已從 ${$('cloneUrl').value} clone 到 ${r.path}`);
 };
+// ---------- GitLab：取得專案、連線設定、推送（設計 13.10）----------
+const GL = {st: null, items: [], page: 1, next: false, seq: 0, clone: null, timer: null, deb: null};
+const glAuthKind = k => k === 'unauthorized' || k === 'not_connected';
+const glErr = t => { $('glErr').hidden = !t; $('glErr').textContent = t ? '⚠ ' + t : ''; };
+const glHost = u => { try { return new URL(u).host; } catch { return u || ''; } };
+function ago(iso) {
+  const d = Math.floor((Date.now() - new Date(iso).getTime()) / 864e5);
+  if (!(d >= 0)) return '';
+  return (d < 1 ? '今天' : d < 7 ? `${d} 天前` : d < 30 ? `${Math.floor(d / 7)} 週前` : d < 365 ? `${Math.floor(d / 30)} 個月前` : `${Math.floor(d / 365)} 年前`) + ' 更新';
+}
+async function glStatus() {
+  const st = GL.st = await api().gitlab_status();
+  $('btnGitlab').disabled = st.git_ok === false;
+  $('btnGitlab').title = st.git_ok === false ? '需要 git 2.31 以上，請 IT 更新 git' : '從公司的 GitLab 選專案下載';
+  const box = $('glSide'); box.innerHTML = '';
+  const text = st.invalid ? 'GitLab token 已失效或被撤銷，請重新設定' : st.expires_soon ? `GitLab token 將在 ${st.expires_at} 到期，請重新建立` : '';
+  box.hidden = !text;
+  if (text) {
+    box.append(text); const b = document.createElement('button'); b.textContent = '重新設定'; b.onclick = () => openGitlab(true);
+    box.append(document.createElement('br'), b);
+  }
+  return st;
+}
+function glShow(conn) {
+  $('glConn').hidden = !conn; $('glList').hidden = conn;
+  if (conn) {
+    const st = GL.st;
+    $('glUrl').value = st.url || ''; $('glUrl').readOnly = st.source === 'env'; $('glUrlNote').hidden = st.source !== 'env';
+    $('glToken').value = ''; $('glTestOut').hidden = true; $('glDisconnect').disabled = !st.connected;
+  } else {
+    const u = GL.st.user || {};
+    $('glWho').textContent = `已連線：${u.name || u.username || ''}（${glHost(GL.st.url)}）`;
+    $('glParent').value = S.settings.workspace || ''; $('glSearch').value = ''; glLoad(true);
+  }
+}
+async function openGitlab(forceConn, err) {
+  await glStatus(); glErr(err || '');
+  if (!$('gitlabDlg').open) $('gitlabDlg').showModal();
+  glShow(forceConn || !GL.st.connected || GL.st.invalid);
+}
+async function glApplyUrl() {  // 位址有改才儲存；回傳是否可以繼續
+  glErr('');
+  if (GL.st.source !== 'env' && $('glUrl').value.trim() !== (GL.st.url || '')) {
+    const r = await api().gitlab_set_url($('glUrl').value.trim());
+    if (r.error) { glErr(r.error); return false; }
+    GL.st = r.status;
+  }
+  if (!GL.st.url) { glErr('請先填入 GitLab 位址'); return false; }
+  return true;
+}
+function glAuthLost(r) {  // 失效或尚未連線：切到連線區塊
+  if (!glAuthKind(r.kind)) return false;
+  glStatus().then(() => { glShow(true); glErr(r.error); });
+  return true;
+}
+async function glLoad(reset) {
+  const seq = ++GL.seq, page = reset ? 1 : GL.page + 1;
+  if (reset) { GL.items = []; $('glRows').textContent = '讀取中…'; $('glMore').hidden = true; }
+  glErr('');
+  const r = await api().gitlab_projects($('glSearch').value.trim(), page);
+  if (seq !== GL.seq) return;
+  if (r.error) { if (reset) $('glRows').textContent = ''; if (!glAuthLost(r)) glErr(r.error); return; }
+  GL.page = page; GL.next = !!r.next_page; GL.items.push(...r.items); glRows();
+}
+function glRows() {
+  const box = $('glRows'); box.innerHTML = '';
+  if (!GL.items.length) box.textContent = '沒有符合的專案';
+  for (const it of GL.items) {
+    const row = document.createElement('div'); row.className = 'gl-row'; row.dataset.id = it.id; row.title = it.description || '';
+    row.innerHTML = '<span class="nm"><b></b><small></small></span><span class="when"></span><span class="act"></span>';
+    row.querySelector('b').textContent = it.name; row.querySelector('small').textContent = it.namespace;
+    row.querySelector('.when').textContent = ago(it.last_activity_at);
+    const act = row.querySelector('.act'), b = document.createElement('button');
+    if (GL.clone && GL.clone.id === it.id) {
+      row.querySelector('.when').innerHTML = '取得中… <span class="sec"></span> 秒'; glSec();
+      b.textContent = '取消'; b.onclick = () => { GL.clone.cancelled = true; b.disabled = true; api().gitlab_clone_cancel(GL.clone.job); };
+    } else if (it.local_path) {
+      b.className = 'added'; b.textContent = '✓ 已加入'; b.onclick = () => glOpen(it.local_path);
+    } else { b.textContent = '取得'; b.disabled = !!GL.clone; b.onclick = () => glGet(it); }
+    act.appendChild(b); box.appendChild(row);
+  }
+  $('glMore').hidden = !GL.next;
+}
+function glSec() { const e = document.querySelector('#glRows .sec'); if (e && GL.clone) e.textContent = Math.floor((Date.now() - GL.clone.t0) / 1000); }
+async function glOpen(path, proj) {
+  let p = proj || S.projects.find(x => x.path === path);
+  if (!p) { p = await api().gitlab_add_existing(path); if (p.error) return glErr(p.error); }
+  if (!S.projects.find(x => x.path === p.path)) S.projects.push(p);
+  if ($('gitlabDlg').open) $('gitlabDlg').close();
+  selectProject(p.path); return p;
+}
+async function glGet(it) {
+  if (GL.clone) return;
+  glErr('');
+  const r = await api().gitlab_clone(it.http_url, $('glParent').value.trim(), '');
+  if (r.error) { if (!glAuthLost(r)) glErr(r.error); return; }
+  if (r.exists === 'same') {
+    if (confirm(`這個專案已經在 ${r.path}，直接加入 App？`)) await glOpen(r.path);
+    return;
+  }
+  if (r.exists) return glErr(`資料夾已存在：${r.path}，請換資料夾或位置`);
+  GL.clone = {id: it.id, job: r.job, t0: Date.now(), name: it.name, busy: false}; glRows();
+  GL.timer = setInterval(glPoll, 1000);
+}
+async function glPoll() {
+  const c = GL.clone; if (!c) return clearInterval(GL.timer);
+  glSec(); if (c.busy) return; c.busy = true;
+  const r = await api().gitlab_clone_poll(c.job); c.busy = false;
+  if (!r.done) return;
+  clearInterval(GL.timer); GL.clone = null; glRows();
+  if (r.ok) { const p = await glOpen(r.project.path, r.project); if (p) notice(p.path, `已從 GitLab 取得${c.name}`); return; }
+  if (!c.cancelled && !glAuthLost(r)) glErr(r.error || '取得失敗');
+}
+$('btnGitlab').onclick = () => openGitlab(false);
+$('glClose').onclick = () => $('gitlabDlg').close();
+$('gitlabDlg').onclose = () => glStatus();
+$('glRefresh').onclick = () => glLoad(true);
+$('glMore').onclick = () => glLoad(false);
+$('glSettings').onclick = () => { glErr(''); glShow(true); };
+$('glBrowse').onclick = async () => { const f = await api().choose_folder(); if (f) $('glParent').value = f; };
+$('glSearch').oninput = () => { clearTimeout(GL.deb); GL.deb = setTimeout(() => glLoad(true), 400); };
+$('glTokenPage').onclick = async () => { if (await glApplyUrl()) api().open_external(GL.st.token_page); };
+$('glConnect').onclick = async () => {
+  if (!await glApplyUrl()) return;
+  const b = $('glConnect'); b.disabled = true;
+  const r = await api().gitlab_connect($('glToken').value);
+  b.disabled = false;
+  if (r.error) return glErr(r.error);
+  $('glToken').value = ''; await glStatus(); glShow(false);
+};
+$('glTest').onclick = async () => {
+  if (!await glApplyUrl()) return;
+  const out = $('glTestOut'); out.hidden = false; out.textContent = '測試中…';
+  const r = await api().gitlab_test(); out.innerHTML = '';
+  for (const s of r.steps || []) {
+    const d = document.createElement('div'); d.className = s.ok ? 'ok' : 'bad';
+    d.textContent = `${s.ok ? '✓' : '✗'} ${s.step}${s.detail ? '：' + s.detail : ''}`; out.appendChild(d);
+  }
+};
+$('glDisconnect').onclick = async () => { await api().gitlab_disconnect(); await glStatus(); glErr(''); glShow(true); };
+
+let pushPath = null;
+async function openPush(path) {
+  pushPath = path; const body = $('pushBody'), go = $('pushGo');
+  body.textContent = '檢查中…'; go.hidden = true; go.disabled = false; go.textContent = '推送'; $('pushDlg').showModal();
+  const r = await api().git_push_preview(path);
+  if (!r.ok) return pushFail(r);
+  body.innerHTML = '';
+  const line = (label, text) => { const d = document.createElement('div'); d.textContent = label + text; body.appendChild(d); return d; };
+  line('分支：', r.branch);
+  line('遠端：', r.remote).className = 'rm';
+  if (r.first_push) line('', '第一次推送這個分支，GitLab 上會建立同名的新分支。');
+  const ul = document.createElement('ul');
+  for (const c of r.commits || []) {
+    const li = document.createElement('li'); li.textContent = c.subject + ' ';
+    const sm = document.createElement('small'); sm.textContent = `${c.hash}・${c.author}・${(c.time || '').slice(0, 10)}`; li.appendChild(sm); ul.appendChild(li);
+  }
+  body.appendChild(ul);
+  if (r.more) line('', `還有 ${r.more} 筆`);
+  if (r.dirty) line('', '未提交的變更不會推送');
+  go.hidden = false;
+  go.onclick = async () => {
+    go.disabled = true; go.textContent = '推送中…';
+    const x = await api().git_push(path);
+    if (!x.ok) return pushFail(x);
+    $('pushDlg').close(); notice(path, `已推送 ${x.count} 個提交到 GitLab`); refreshGitNag(path); if (path === current) loadGit();
+  };
+}
+function pushFail(r) {
+  if (glAuthKind(r.kind)) { $('pushDlg').close(); openGitlab(true, r.error); return; }
+  $('pushGo').hidden = true; const body = $('pushBody'); body.textContent = '⚠ ' + (r.error || '無法推送');
+  if (r.detail) { const d = document.createElement('details'), pre = document.createElement('pre'); d.innerHTML = '<summary>詳細</summary>'; pre.textContent = r.detail; d.appendChild(pre); body.appendChild(d); }
+}
+$('pushCancel').onclick = () => $('pushDlg').close();
 // ---------- AI 登入狀態與引導 ----------
 const agentStatus = {};
 let loginCtx = null;  // {id, pending: {text, project}}

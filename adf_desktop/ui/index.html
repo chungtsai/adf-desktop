@@ -10,6 +10,7 @@
 <aside id="side">
   <div class="brand"><b>ADF Desktop</b><small>專案助手：看進度、問問題、做決定</small></div>
   <div class="side-actions">
+    <button id="btnGitlab" title="從公司的 GitLab 選專案下載">＋ 從 GitLab 取得</button>
     <button id="btnClone" title="從 Git repository 下載專案">＋ Clone 專案</button>
     <button id="btnAdd" title="加入電腦上已有的專案資料夾">＋ 加入資料夾</button>
   </div>
@@ -19,6 +20,7 @@
     <label>我的角色<select id="role"></select></label>
     <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交、安裝套件、送資料到網路、讀帳密等）一律會問；git push、刪除整個資料夾等一律拒絕。">AI 操作授權<select id="approval"></select></label>
     <div class="mute small" id="approvalHint"></div>
+    <div class="gl-side" id="glSide" hidden></div>
     <div class="env" id="env"></div>
   </div>
 </aside>
@@ -120,13 +122,44 @@
   </div>
 </dialog>
 
+<dialog id="gitlabDlg">
+  <div class="dlg">
+    <h3>從 GitLab 取得專案</h3>
+    <div id="glConn" hidden>
+      <label>GitLab 位址<input id="glUrl" placeholder="https://gitlab.example.com" spellcheck="false"><span id="glUrlNote" class="mute" hidden>由環境參數指定</span></label>
+      <div class="row"><button type="button" id="glTokenPage">在 GitLab 建立 token</button></div>
+      <p class="mute gl-steps">1. 在打開的頁面選有效期（建議 90 天內）並按建立　2. 複製產生的 token　3. 貼到下面按『連線』<br>頁面打不開時：GitLab 頭像 → 編輯個人資料 → Access tokens</p>
+      <label>Token<input id="glToken" type="password" autocomplete="off" spellcheck="false" placeholder="貼上 token"></label>
+      <div class="actions"><button type="button" id="glDisconnect">中斷連線</button><button type="button" id="glTest">測試連線</button><button type="button" class="primary" id="glConnect">連線</button></div>
+      <div id="glTestOut" class="gl-test" hidden></div>
+    </div>
+    <div id="glList" hidden>
+      <div class="gl-top"><span id="glWho">已連線</span><span class="acts"><button type="button" id="glRefresh">重新整理</button><button type="button" id="glSettings">連線設定</button></span></div>
+      <input id="glSearch" placeholder="搜尋專案名稱或群組" autocomplete="off">
+      <div id="glRows" class="gl-rows"></div>
+      <div class="gl-more"><button type="button" id="glMore" hidden>載入更多</button></div>
+      <label>放在哪個資料夾<span class="row"><input id="glParent"><button type="button" id="glBrowse">選擇…</button></span></label>
+    </div>
+    <div id="glErr" class="gl-err" hidden></div>
+    <div class="actions"><button type="button" id="glClose">關閉</button></div>
+  </div>
+</dialog>
+
+<dialog id="pushDlg">
+  <div class="dlg">
+    <h3>推送到 GitLab</h3>
+    <div id="pushBody" class="push-body"></div>
+    <div class="actions"><button type="button" id="pushCancel">取消</button><button type="button" class="primary" id="pushGo" hidden>推送</button></div>
+  </div>
+</dialog>
+
 <dialog id="cloneDlg">
   <form method="dialog" id="cloneForm">
     <h3>從 Git Clone 專案</h3>
     <label>Repository 網址<input id="cloneUrl" required placeholder="https://github.com/組織/專案.git"></label>
     <label>放在哪個資料夾<span class="row"><input id="cloneParent"><button type="button" id="cloneBrowse">選擇…</button></span></label>
     <label>專案資料夾名稱<input id="cloneName" placeholder="預設取 repository 名稱"></label>
-    <p class="mute">私有 repository 需要先在終端機完成一次 git 登入（或設定 SSH 金鑰）。</p>
+    <p class="mute">GitLab 的專案請用『從 GitLab 取得』；其他私有 repository 需要先在終端機完成一次 git 登入（或設定 SSH 金鑰）。</p>
     <pre id="cloneLog" hidden></pre>
     <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" id="cloneGo" value="go">開始 Clone</button></div>
   </form>

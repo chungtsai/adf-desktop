@@ -380,3 +380,31 @@ blockquote p { margin:.2em 0; }
 .diffv .add { background: #e6ffec; }
 .diffv .del { background: #ffebe9; }
 .diffv .hunk { color: #6b7280; background: #f3f4f6; margin-top: 6px; }
+
+#gitlabDlg .dlg, #pushDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:10px; max-height:88vh; overflow-y:auto; }
+#gitlabDlg { width:min(620px,92vw); }
+#glConn, #glList { display:flex; flex-direction:column; gap:10px; }
+#glConn[hidden], #glList[hidden] { display:none; }
+.gl-steps { margin:0; }
+.gl-top { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+.gl-top .acts { display:flex; gap:6px; }
+.gl-rows { border:1px solid var(--line); border-radius:8px; max-height:300px; overflow-y:auto; min-height:48px; }
+.gl-row { display:flex; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid var(--line); }
+.gl-row:last-child { border-bottom:none; }
+.gl-row .nm { flex:1; min-width:0; }
+.gl-row .nm b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gl-row .nm small { color:var(--mute); }
+.gl-row .when { color:var(--mute); font-size:12px; white-space:nowrap; }
+.gl-row .added { color:var(--ok); cursor:pointer; white-space:nowrap; background:none; border:none; padding:0 4px; }
+.gl-row .gl-msg { color:var(--warn); font-size:12px; flex-basis:100%; }
+.gl-more { text-align:center; }
+.gl-more[hidden], #glErr[hidden], #glTestOut[hidden], #glUrlNote[hidden] { display:none; }
+.gl-err { color:var(--bad); font-size:13px; white-space:pre-wrap; }
+.gl-test { font-size:13px; display:flex; flex-direction:column; gap:2px; }
+.gl-test .ok { color:var(--ok); } .gl-test .bad { color:var(--bad); }
+.push-body { display:flex; flex-direction:column; gap:6px; font-size:13px; }
+.push-body ul { margin:0; padding-left:18px; max-height:240px; overflow-y:auto; }
+.push-body li small { color:var(--mute); }
+.push-body .rm { word-break:break-all; color:var(--mute); }
+.side-actions { flex-wrap:wrap; } #btnGitlab { flex-basis:100%; }
+.gl-side { font-size:12px; color:#f5c26b; margin:6px 0; } .gl-side[hidden] { display:none; } .gl-side button { font-size:12px; padding:2px 8px; margin-top:4px; }
