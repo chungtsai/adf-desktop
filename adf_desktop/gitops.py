@@ -6,6 +6,7 @@ import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 URL_RE = re.compile(r"^(https://|ssh://|git@[\w.-]+:|file://|/|~)")
 # Windows 以 pythonw 啟動時，子程序不要彈出主控台視窗
@@ -13,15 +14,17 @@ NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" el
 _ENV = {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}  # 不讓 git 在背景卡在輸入帳密
 
 
-def _git(args: list[str], cwd: str | Path | None = None, timeout: int = 120) -> subprocess.CompletedProcess:
+def _git(args: list[str], cwd: str | Path | None = None, timeout: int = 120,
+         env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout, env={**os.environ, **_ENV}, **NO_WINDOW)
+                          errors="replace", timeout=timeout, env={**os.environ, **_ENV, **(env or {})}, **NO_WINDOW)
 
 
-def _git_bytes(args: list[str], cwd: str | Path | None = None, timeout: int = 120) -> subprocess.CompletedProcess:
+def _git_bytes(args: list[str], cwd: str | Path | None = None, timeout: int = 120,
+               env: dict | None = None) -> subprocess.CompletedProcess:
     """輸出為 bytes（讀檔內容時不做編碼轉換）。"""
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=timeout,
-                          env={**os.environ, **_ENV}, **NO_WINDOW)
+                          env={**os.environ, **_ENV, **(env or {})}, **NO_WINDOW)
 
 
 def repo_info(path: str | Path) -> dict | None:
@@ -104,14 +107,34 @@ def status(path: str) -> dict:
             "changes": changes[:200], "change_count": len(changes), "commits": commits, "remote": remote}
 
 
-def fetch(path: str) -> dict:
-    p = _git(["fetch", "--prune"], cwd=path, timeout=300)
+def normalize_remote(url: str) -> str:
+    """https、git@host:path、ssh:// 都轉成 host/path（小寫、無 .git、無帳密與連接埠）。"""
+    u = (url or "").strip()
+    m = re.match(r"^[\w.-]+@([\w.-]+):(?!//)(.*)$", u)
+    if m:
+        host, path = m.group(1), m.group(2)
+    else:
+        p = urlsplit(u)
+        host, path = p.hostname or "", p.path
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    return f"{host}/{path.strip('/')}".lower()
+
+
+def remote_url(path: str) -> str:
+    p = _git(["remote", "get-url", "origin"], cwd=path, timeout=30)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def fetch(path: str, env: dict | None = None) -> dict:
+    p = _git(["fetch", "--prune"], cwd=path, timeout=300, env=env)
     return {"ok": p.returncode == 0, "error": p.stderr.strip()[-800:] if p.returncode else None}
 
 
-def pull(path: str) -> dict:
+def pull(path: str, env: dict | None = None) -> dict:
     """只做 fast-forward：本機有未提交修改或與遠端分岔時，交給工程師處理，不自動合併。"""
-    p = _git(["pull", "--ff-only"], cwd=path, timeout=300)
+    p = _git(["pull", "--ff-only"], cwd=path, timeout=300, env=env)
     if p.returncode != 0:
         msg = (p.stderr or p.stdout).strip()
         hint = "本機有修改或與遠端分岔，無法自動更新；請工程師協助合併。" if (
@@ -305,6 +328,16 @@ def project_files(path: str, limit: int = 50_000) -> list[str]:
     return out
 
 
+_git_ok: bool | None = None
+
+
 def git_version_ok() -> bool:
-    """git 版本是否足夠（暫為佔位，Task 2 實作）。"""
-    return True
+    """git 是否 >= 2.31（GIT_CONFIG_COUNT 環境變數需要）；結果快取。"""
+    global _git_ok
+    if _git_ok is None:
+        try:
+            m = re.search(r"(\d+)\.(\d+)", _git(["--version"], timeout=15).stdout)
+            _git_ok = bool(m) and (int(m.group(1)), int(m.group(2))) >= (2, 31)
+        except (OSError, subprocess.SubprocessError):
+            _git_ok = False
+    return _git_ok

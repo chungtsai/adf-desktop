@@ -3,8 +3,17 @@ from __future__ import annotations
 
 import json
 import threading
+from typing import NamedTuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+
+class Request(NamedTuple):
+    method: str
+    path: str
+    query: str
+    private_token: str | None
+    authorization: str | None
 
 
 class FakeGitLab:
@@ -12,7 +21,7 @@ class FakeGitLab:
         self.token = "glpat-good"
         self.scopes = ["api"]
         self.expires_at = "2027-03-01"
-        self.requests: list[tuple] = []  # (method, path, query, PRIVATE-TOKEN, Authorization)
+        self.requests: list[Request] = []  # (method, path, query, PRIVATE-TOKEN, Authorization)
         self.projects: list[dict] = []
         self.redirect_to: str | None = None  # 設定後 /api/v4/user 回 302 到此網址
         self._httpd: ThreadingHTTPServer | None = None
@@ -49,7 +58,7 @@ class FakeGitLab:
                 u = urlparse(self.path)
                 q = parse_qs(u.query)
                 tok = self.headers.get("PRIVATE-TOKEN")
-                fake.requests.append(("GET", u.path, u.query, tok, self.headers.get("Authorization")))
+                fake.requests.append(Request("GET", u.path, u.query, tok, self.headers.get("Authorization")))
                 if u.path.endswith(".git/info/refs"):
                     return self._send(401, {"message": "401 Unauthorized"}, {"WWW-Authenticate": 'Basic realm="GitLab"'})
                 if not u.path.startswith("/api/v4/"):

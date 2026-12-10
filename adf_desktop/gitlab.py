@@ -4,6 +4,7 @@ token 只存在 keyring；settings.json、gitlab.json、日誌與例外訊息都
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import socket
@@ -311,3 +312,64 @@ def test_connection(settings: dict) -> list[dict]:
     except GitLabError as e:
         add("scope", False, e.message)
     return steps
+
+
+# ── git 帶 token ──────────────────────────────────────
+
+def matches(base: str, remote: str) -> bool:
+    """remote 是否屬於這個 GitLab：https（測試時可為 loopback http）、主機相同、路徑以 base 路徑加 / 為前綴。"""
+    try:
+        b, r = urllib.parse.urlsplit(base), urllib.parse.urlsplit((remote or "").strip())
+        bh, rh = b.hostname, r.hostname
+        bp, rp = b.port, r.port
+    except ValueError:
+        return False
+    loopback = ALLOW_HTTP_LOOPBACK and r.scheme == "http" and rh in _LOOPBACK
+    if r.scheme != "https" and not loopback:
+        return False
+    if not bh or not rh or bh.lower() != rh.lower() or bp != rp or r.scheme != b.scheme:
+        return False
+    prefix = b.path.rstrip("/") + "/"
+    return r.path.startswith(prefix)
+
+
+def _basic(token: str) -> str:
+    return base64.b64encode(f"adf-desktop:{token}".encode()).decode()
+
+
+def git_env(settings: dict, remote: str) -> dict | None:
+    """符合條件時回傳讓 git 帶 token 的環境變數（只對 GitLab 位址生效），否則 None。"""
+    try:
+        base, _ = base_url(settings)
+    except GitLabError:
+        return None
+    if not base or base in _invalid or not matches(base, remote) or not gitops.git_version_ok():
+        return None
+    token = get_token(base)
+    if not token:
+        return None
+    env = {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": f"http.{base}/.extraHeader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {_basic(token)}",
+        "GIT_CONFIG_KEY_1": "credential.helper",
+        "GIT_CONFIG_VALUE_1": "",
+    }
+    ca = os.environ.get("ADF_DESKTOP_CA_FILE")
+    if ca:
+        env["GIT_SSL_CAINFO"] = ca
+    return env
+
+
+def redact(text: str, settings: dict) -> str:
+    """把 token 與其 Basic 認證的 base64 形式換成 ***。"""
+    try:
+        base, _ = base_url(settings)
+    except GitLabError:
+        return text
+    token = get_token(base) if base else None
+    if not token:
+        return text
+    for secret in (_basic(token), token):
+        text = text.replace(secret, "***")
+    return text

@@ -1,6 +1,7 @@
 """GitLab 連線測試（假 GitLab + 記憶體鑰匙圈）。"""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import ssl
@@ -20,7 +21,7 @@ import keyring  # noqa: E402
 import keyring.backend  # noqa: E402
 import keyring.errors  # noqa: E402
 
-from adf_desktop import config, gitlab  # noqa: E402
+from adf_desktop import config, gitlab, gitops  # noqa: E402
 from fake_gitlab import FakeGitLab  # noqa: E402
 
 
@@ -40,6 +41,28 @@ class MemoryKeyring(keyring.backend.KeyringBackend):
         if (service, username) not in self.d:
             raise keyring.errors.PasswordDeleteError("not found")
         del self.d[(service, username)]
+
+
+class GitLabBase(unittest.TestCase):
+    """已連線（token glpat-good）的假 GitLab 環境。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        p = mock.patch.dict(os.environ, {"ADF_DESKTOP_HOME": self._tmp.name})
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop("ADF_DESKTOP_GITLAB_URL", None)
+        self._old_kr = keyring.get_keyring()
+        keyring.set_keyring(MemoryKeyring())
+        self.addCleanup(keyring.set_keyring, self._old_kr)
+        gitlab.ALLOW_HTTP_LOOPBACK = True
+        self.addCleanup(setattr, gitlab, "ALLOW_HTTP_LOOPBACK", False)
+        gitlab._invalid.clear()
+        self.fake = FakeGitLab().start()
+        self.addCleanup(self.fake.stop)
+        self.settings = {"gitlab_url": self.fake.url}
+        gitlab.connect(self.settings, "glpat-good")
 
 
 class GitLabConnectTest(unittest.TestCase):
@@ -142,6 +165,61 @@ class GitLabConnectTest(unittest.TestCase):
         e = gitlab._classify_url_error(urllib.error.URLError(ssl.SSLCertVerificationError("x")))
         self.assertEqual(e.kind, "cert")
         self.assertIn("ADF_DESKTOP_CA_FILE", e.message)
+
+class GitAuthEnvTest(GitLabBase):
+    def test_auth_env_prefix_boundary(self):
+        b = "https://g.example.com/gl"
+        self.assertTrue(gitlab.matches(b, "https://G.EXAMPLE.com/gl/grp/p.git"))
+        self.assertFalse(gitlab.matches(b, "https://g.example.com/gl2/grp/p.git"))
+        self.assertFalse(gitlab.matches(b, "git@g.example.com:gl/grp/p.git"))
+        self.assertFalse(gitlab.matches(b, "https://github.com/x/y.git"))
+
+    def test_env_shape(self):
+        env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "2")
+        keys = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(2)}
+        self.assertEqual(keys["credential.helper"], "")
+        self.assertEqual(keys[f"http.{self.fake.url}/.extraHeader"],
+                         "Authorization: Basic " + base64.b64encode(b"adf-desktop:glpat-good").decode())
+        self.assertIsNone(gitlab.git_env(self.settings, "https://github.com/x/y.git"))
+
+    def test_header_reaches_gitlab_only(self):
+        before = dict(os.environ)
+        env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
+        gitops._git(["ls-remote", f"{self.fake.url}/g/p1.git"], env=env)
+        auth = [r for r in self.fake.requests if r.path.endswith("/info/refs")][-1].authorization
+        self.assertTrue(auth.startswith("Basic "))
+        self.assertEqual(dict(os.environ), before)                 # App 的環境沒被改
+
+    def test_redact_in_git_error(self):
+        env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
+        p = gitops._git(["ls-remote", f"{self.fake.url}/g/p1.git"], env=env)
+        out = gitlab.redact(p.stderr + " glpat-good " + env["GIT_CONFIG_VALUE_0"] + env.get("GIT_CONFIG_VALUE_1", ""), self.settings)
+        self.assertNotIn("glpat-good", out)
+        self.assertNotIn(base64.b64encode(b"adf-desktop:glpat-good").decode(), out)
+
+    def test_normalize_remote(self):
+        for u in ("https://G.example.com/grp/P.git", "git@g.example.com:grp/p.git",
+                  "ssh://git@g.example.com:2222/grp/p", "https://user@g.example.com/grp/p/"):
+            self.assertEqual(gitops.normalize_remote(u), "g.example.com/grp/p")
+
+    def test_invalid_token_gives_no_env(self):
+        gitlab.mark_invalid(self.fake.url)
+        self.assertIsNone(gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git"))
+
+    def test_old_git_gives_no_env(self):
+        with mock.patch.object(gitops, "git_version_ok", return_value=False):
+            self.assertIsNone(gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git"))
+
+    def test_git_version_parse(self):
+        gitops._git_ok = None
+        self.addCleanup(setattr, gitops, "_git_ok", None)
+        with mock.patch.object(gitops, "_git") as g:
+            g.return_value.stdout = "git version 2.30.1.windows.1\n"
+            self.assertFalse(gitops.git_version_ok())
+            gitops._git_ok = None
+            g.return_value.stdout = "git version 2.43.0.windows.1\n"
+            self.assertTrue(gitops.git_version_ok())
 
 
 if __name__ == "__main__":
