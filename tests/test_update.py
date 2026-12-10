@@ -530,6 +530,14 @@ class InstallTest(HomeMixin, unittest.TestCase):
             r = updater.precheck_install(proj.detect(self.empty("clean2")), "v5.9.0", False)
             self.assertEqual([x["code"] for x in r], ["missing_tool"])
             self.assertIn("18", r[0]["text"])
+        # 經 Api 也要看到狀態原因（不是 not_offered），且沒有事件、沒有寫入
+        for q, word in ((self.project("api_inst"), "更新"), (str(self.tmp / "part"), "還原"), (str(self.tmp / "leg"), "SOP")):
+            for fn in (self.api.adf_install_check, self.api.adf_install):
+                r = fn(q, "v5.9.0")
+                self.assertEqual((r["ok"], [x["code"] for x in r["reasons"]]), (False, ["state"]), q)
+                self.assertIn(word, r["reasons"][0]["text"])
+        self.assertFalse([e for e in self.api._events if e.get("type") == "job"])
+        self.assertEqual(self.api._updating, {})
         # tag 必須是畫面提供的
         clean = self.empty("clean3")
         for tag in ("v5.8.0", "v6.0.0-beta.1", "v5.9.0-rc.1"):

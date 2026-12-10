@@ -302,6 +302,8 @@ class Api:
     def _offered_install(self, path: str, tag: str) -> tuple[dict, dict | None]:
         """只接受畫面目前提供的安裝版本（最新正式版；顯示測試版時為最新版）。"""
         info = self._project(path)
+        if info.get("state") != "not_installed":  # 已安裝／安裝未完成／舊版：直接說明原因，不說「不能安裝」
+            return info, updater.precheck_install(info, tag, False)[0]
         v = versions.check(info, False, bool(self._store.settings.get("show_prerelease")))
         if not v.get("install_target") or v["install_target"] != tag:
             return info, {"code": "not_offered", "text": f"{tag} 目前不能一鍵安裝，請按「重新檢查」後再試"}
