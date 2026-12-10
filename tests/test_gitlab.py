@@ -119,6 +119,25 @@ class GitLabConnectTest(unittest.TestCase):
         self.fake.token = "rotated"
         self.assertFalse(next(s for s in gitlab.test_connection({"gitlab_url": self.fake.url}) if s["step"] == "token")["ok"])
 
+    def test_keyring_service_and_account(self):
+        gitlab.connect({"gitlab_url": self.fake.url}, "glpat-good")
+        self.assertEqual(keyring.get_password("adf-desktop", self.fake.url), "glpat-good")
+
+    def test_redirect_does_not_leak_token(self):
+        other = FakeGitLab().start()
+        self.addCleanup(other.stop)
+        self.fake.redirect_to = other.url + "/api/v4/user"
+        with self.assertRaises(gitlab.GitLabError) as c:
+            gitlab.api(self.fake.url, "glpat-good", "GET", "/user")
+        self.assertEqual(c.exception.kind, "http")
+        self.assertEqual(other.requests, [])
+
+    def test_test_connection_uses_opener(self):
+        with mock.patch.object(gitlab, "_opener", wraps=gitlab._opener) as op:
+            steps = gitlab.test_connection({"gitlab_url": self.fake.url})
+        self.assertTrue(op.called)  # 走與 api() 相同的 opener（含代理設定）
+        self.assertTrue(steps[0]["ok"] and steps[1]["ok"])
+
     def test_cert_error_message_mentions_ca_env(self):
         e = gitlab._classify_url_error(urllib.error.URLError(ssl.SSLCertVerificationError("x")))
         self.assertEqual(e.kind, "cert")

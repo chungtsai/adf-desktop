@@ -18,7 +18,7 @@ import keyring
 from . import config, gitops
 
 ALLOW_HTTP_LOOPBACK = False  # 只給測試用：True 時接受 http://127.0.0.1／localhost
-_SERVICE = "adf-desktop-gitlab"
+_SERVICE = "adf-desktop"  # service 固定，account 為 GitLab 位址
 _LOOPBACK = ("127.0.0.1", "localhost")
 _invalid: set[str] = set()  # 已確認失效（401）的位址
 
@@ -104,9 +104,16 @@ def _classify_url_error(e: urllib.error.URLError) -> GitLabError:
     return GitLabError("network", "無法連線到 GitLab，請確認位址、網路或 VPN。")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """不跟隨轉址，避免 PRIVATE-TOKEN 被送到其他主機。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _opener(base: str) -> urllib.request.OpenerDirector:
     host = urllib.parse.urlsplit(base).hostname
-    handlers: list = [urllib.request.HTTPSHandler(context=_ssl_context())]
+    handlers: list = [urllib.request.HTTPSHandler(context=_ssl_context()), _NoRedirect()]
     if host in _LOOPBACK:
         handlers.append(urllib.request.ProxyHandler({}))
     else:
@@ -136,6 +143,8 @@ def api(base: str, token: str, method: str, path: str, params: dict | None = Non
             raise GitLabError("forbidden", "這組 token 沒有權限執行此操作。") from None
         if e.code == 404:
             raise GitLabError("not_found", "GitLab 上找不到指定的資源。") from None
+        if 300 <= e.code < 400:
+            raise GitLabError("http", "GitLab 位址發生轉址，為保護 token 已中止，請改填最終的 GitLab 位址。") from None
         raise GitLabError("http", f"GitLab 回應錯誤（HTTP {e.code}）。") from None
     except urllib.error.URLError as e:
         raise _classify_url_error(e) from None
@@ -184,8 +193,11 @@ def connect(settings: dict, token: str) -> dict:
     u = u if isinstance(u, dict) else {}
     user = {"username": u.get("username", ""), "name": u.get("name", "")}
     expires_at = info.get("expires_at")
+    try:
+        _save_cache({"url": base, "user": user, "expires_at": expires_at, "scopes": scopes})
+    except OSError:
+        raise GitLabError("config", "無法寫入本機設定資料夾。") from None
     set_token(base, token)
-    _save_cache({"url": base, "user": user, "expires_at": expires_at, "scopes": scopes})
     _invalid.discard(base)
     return {"ok": True, "user": user, "expires_at": expires_at, "scopes": scopes}
 
@@ -247,33 +259,33 @@ def test_connection(settings: dict) -> list[dict]:
     except GitLabError as e:
         base = ""
         add("host", False, e.message)
+        add("cert", False, "前一步未通過，略過。")
     else:
         if not base:
             add("host", False, "尚未設定 GitLab 位址。")
-    if not steps:
-        p = urllib.parse.urlsplit(base)
-        try:
-            with socket.create_connection((p.hostname, p.port or (443 if p.scheme == "https" else 80)), timeout=10):
-                pass
-            add("host", True, f"可連線到 {p.hostname}")
-        except OSError:
-            add("host", False, f"無法連線到 {p.hostname}，請確認網路或 VPN。")
+            add("cert", False, "前一步未通過，略過。")
     skip = "前一步未通過，略過。"
-    if steps[0]["ok"] and base.startswith("https://"):
-        p = urllib.parse.urlsplit(base)
+    if not steps:
+        # 以同一個 opener（含代理、CA）送一個不帶 token 的請求，任何 HTTP 回應都代表主機與憑證沒問題
+        host = urllib.parse.urlsplit(base).hostname
+        err: GitLabError | None = None
         try:
-            with socket.create_connection((p.hostname, p.port or 443), timeout=10) as s:
-                with _ssl_context().wrap_socket(s, server_hostname=p.hostname):
-                    pass
-            add("cert", True, "憑證驗證通過")
-        except ssl.SSLError:
-            add("cert", False, _classify_url_error(urllib.error.URLError(ssl.SSLCertVerificationError())).message)
-        except OSError:
-            add("cert", False, "憑證檢查時連線失敗。")
-    elif steps[0]["ok"]:
-        add("cert", True, "非 https（測試環境），略過憑證檢查")
-    else:
-        add("cert", False, skip)
+            _opener(base).open(urllib.request.Request(f"{base}/api/v4/version"), timeout=10).close()
+        except urllib.error.HTTPError:
+            pass
+        except urllib.error.URLError as e:
+            err = _classify_url_error(e)
+        except (OSError, ValueError):
+            err = GitLabError("network", "無法連線到 GitLab，請確認位址、網路或 VPN。")
+        if err is None:
+            add("host", True, f"可連線到 {host}")
+            add("cert", True, "憑證驗證通過" if base.startswith("https://") else "非 https（測試環境），略過憑證檢查")
+        elif err.kind == "cert":
+            add("host", True, f"可連線到 {host}")
+            add("cert", False, err.message)
+        else:
+            add("host", False, err.message)
+            add("cert", False, skip)
     token = get_token(base) if base else None
     if not steps[1]["ok"]:
         add("token", False, skip)

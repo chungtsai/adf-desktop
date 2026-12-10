@@ -14,6 +14,7 @@ class FakeGitLab:
         self.expires_at = "2027-03-01"
         self.requests: list[tuple] = []  # (method, path, query, PRIVATE-TOKEN, Authorization)
         self.projects: list[dict] = []
+        self.redirect_to: str | None = None  # 設定後 /api/v4/user 回 302 到此網址
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.url = ""
@@ -53,6 +54,8 @@ class FakeGitLab:
                     return self._send(401, {"message": "401 Unauthorized"}, {"WWW-Authenticate": 'Basic realm="GitLab"'})
                 if not u.path.startswith("/api/v4/"):
                     return self._send(404, {"message": "404 Not Found"})
+                if fake.redirect_to and u.path == "/api/v4/user":
+                    return self._send(302, {}, {"Location": fake.redirect_to})
                 if tok != fake.token:
                     return self._send(401, {"message": "401 Unauthorized"})
                 if u.path == "/api/v4/personal_access_tokens/self":
