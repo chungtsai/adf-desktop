@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -81,6 +83,7 @@ def _gitlab_flow(api, w, url: str) -> dict:
     from . import gitlab
     js = w.evaluate_js
     rows = "document.querySelectorAll('#glRows .gl-row').length"
+    clone_parent = tempfile.mkdtemp(prefix="adf-selftest-clone-")
     r: dict = {}
     try:
         js("document.getElementById('btnGitlab').click()")
@@ -109,12 +112,21 @@ def _gitlab_flow(api, w, url: str) -> dict:
         js("document.getElementById('glTest').click()")
         r["test_steps"] = _wait(w, "[...document.querySelectorAll('#glTestOut div')].map(d => d.textContent).join(' | ')", 15)
         r["layout_overflow"] = js("(()=>{const f=document.querySelector('#gitlabDlg .dlg'); return f.scrollWidth > f.clientWidth + 1})()")
+        # 取得：假 GitLab 的 git info/refs 一律回 401，所以 clone 失敗；檢查走完輪詢、顯示錯誤、按鈕恢復
+        js("document.getElementById('glConnect').click()")  # 沒有填 token：只確認不會出錯，回到清單要重新連線
+        js("document.getElementById('glToken').value='glpat-good'; document.getElementById('glConnect').click()")
+        _wait(w, f"{rows} === 50 && 50", 15)
+        js(f"document.getElementById('glParent').value={json.dumps(clone_parent)}")
+        js("document.querySelector('#glRows .gl-row button').click(); document.querySelector('#glRows .gl-row button')?.click()")
+        r["clone_error"] = _wait(w, "!document.getElementById('glErr').hidden && document.getElementById('glErr').textContent", 30)
+        r["clone_state_cleared"] = js("!GL.clone && !GL.starting")
         js("document.getElementById('glClose').click()")
         r["closed"] = js("!document.getElementById('gitlabDlg').open")
         r["pass"] = bool(r["dialog_open"] and r["conn_visible"] and r["token_is_password"] and r["bad_token_error"]
                          and r["still_conn_after_bad"] and r["list_visible"] and r["rows"] == 50
                          and r["rows_search"] and r["rows_search"] < 50 and r["rows_cleared"] == 50
                          and r["rows_more"] and r["rows_more"] > 50 and r["settings_conn"]
+                         and r["clone_error"] and r["clone_state_cleared"]
                          and not r["layout_overflow"] and r["closed"])
     except Exception as e:  # noqa: BLE001
         r["error"] = f"{type(e).__name__}: {e}"
@@ -124,6 +136,7 @@ def _gitlab_flow(api, w, url: str) -> dict:
         except Exception:  # noqa: BLE001
             pass
         api.gitlab_disconnect()
+        shutil.rmtree(clone_parent, ignore_errors=True)
         base, _ = gitlab.base_url(api._store.settings)
         r["keyring_cleaned"] = bool(base) and gitlab.get_token(base) is None
     return r

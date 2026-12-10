@@ -1625,11 +1625,12 @@ function glAuthLost(r) {  // 失效或尚未連線：切到連線區塊
 }
 async function glLoad(reset) {
   const seq = ++GL.seq, page = reset ? 1 : GL.page + 1;
-  if (reset) { GL.items = []; $('glRows').textContent = '讀取中…'; $('glMore').hidden = true; }
-  glErr('');
-  const r = await api().gitlab_projects($('glSearch').value.trim(), page);
+  if (reset) { GL.items = []; $('glRows').textContent = '讀取中…'; }
+  $('glMore').hidden = true; glErr('');
+  let r;
+  try { r = await api().gitlab_projects($('glSearch').value.trim(), page); } catch (e) { r = {error: `讀取失敗：${e}`}; }
   if (seq !== GL.seq) return;
-  if (r.error) { if (reset) $('glRows').textContent = ''; if (!glAuthLost(r)) glErr(r.error); return; }
+  if (r.error) { if (reset) $('glRows').textContent = ''; else $('glMore').hidden = !GL.next; if (!glAuthLost(r)) glErr(r.error); return; }
   GL.page = page; GL.next = !!r.next_page; GL.items.push(...r.items); glRows();
 }
 function glRows() {
@@ -1646,7 +1647,7 @@ function glRows() {
       b.textContent = '取消'; b.onclick = () => { GL.clone.cancelled = true; b.disabled = true; api().gitlab_clone_cancel(GL.clone.job); };
     } else if (it.local_path) {
       b.className = 'added'; b.textContent = '✓ 已加入'; b.onclick = () => glOpen(it.local_path);
-    } else { b.textContent = '取得'; b.disabled = !!GL.clone; b.onclick = () => glGet(it); }
+    } else { b.textContent = '取得'; b.disabled = !!(GL.clone || GL.starting); b.onclick = () => glGet(it); }
     act.appendChild(b); box.appendChild(row);
   }
   $('glMore').hidden = !GL.next;
@@ -1659,31 +1660,42 @@ async function glOpen(path, proj) {
   if ($('gitlabDlg').open) $('gitlabDlg').close();
   selectProject(p.path); return p;
 }
+function glReport(r, name) {  // 取得結束的結果：對話框開著顯示在裡面，關著就顯示在目前專案的通知（或提示框）
+  if ($('gitlabDlg').open) { if (!glAuthLost(r)) glErr(r.error || '取得失敗'); return; }
+  const t = `⚠ 從 GitLab 取得${name}失敗：${r.error || '取得失敗'}`;
+  if (glAuthKind(r.kind)) openGitlab(true, r.error); else if (current) notice(current, t); else alert(t);
+}
 async function glGet(it) {
-  if (GL.clone) return;
-  glErr('');
-  const r = await api().gitlab_clone(it.http_url, $('glParent').value.trim(), '');
-  if (r.error) { if (!glAuthLost(r)) glErr(r.error); return; }
-  if (r.exists === 'same') {
-    if (confirm(`這個專案已經在 ${r.path}，直接加入 App？`)) await glOpen(r.path);
-    return;
-  }
-  if (r.exists) return glErr(`資料夾已存在：${r.path}，請換資料夾或位置`);
-  GL.clone = {id: it.id, job: r.job, t0: Date.now(), name: it.name, busy: false}; glRows();
-  GL.timer = setInterval(glPoll, 1000);
+  if (GL.clone || GL.starting) return;
+  GL.starting = true; glRows(); glErr('');
+  try {
+    let r;
+    try { r = await api().gitlab_clone(it.http_url, $('glParent').value.trim(), ''); } catch (e) { r = {error: `取得失敗：${e}`}; }
+    if (r.error) { if (!glAuthLost(r)) glErr(r.error); return; }
+    if (r.exists === 'same') {
+      if (confirm(`這個專案已經在 ${r.path}，直接加入 App？`)) await glOpen(r.path);
+      return;
+    }
+    if (r.exists) return glErr(`資料夾已存在：${r.path}，請換資料夾或位置`);
+    GL.clone = {id: it.id, job: r.job, t0: Date.now(), name: it.name, busy: false};
+    GL.timer = setInterval(glPoll, 1000);
+  } finally { GL.starting = false; glRows(); }
 }
 async function glPoll() {
   const c = GL.clone; if (!c) return clearInterval(GL.timer);
   glSec(); if (c.busy) return; c.busy = true;
-  const r = await api().gitlab_clone_poll(c.job); c.busy = false;
+  let r;
+  try { r = await api().gitlab_clone_poll(c.job); }
+  catch (e) { r = {done: true, ok: false, error: `取得失敗：${e}`}; }
+  finally { c.busy = false; }
   if (!r.done) return;
   clearInterval(GL.timer); GL.clone = null; glRows();
   if (r.ok) { const p = await glOpen(r.project.path, r.project); if (p) notice(p.path, `已從 GitLab 取得${c.name}`); return; }
-  if (!c.cancelled && !glAuthLost(r)) glErr(r.error || '取得失敗');
+  if (!c.cancelled) glReport(r, c.name);
 }
 $('btnGitlab').onclick = () => openGitlab(false);
 $('glClose').onclick = () => $('gitlabDlg').close();
-$('gitlabDlg').onclose = () => glStatus();
+$('gitlabDlg').onclose = () => { $('glToken').value = ''; glStatus(); };
 $('glRefresh').onclick = () => glLoad(true);
 $('glMore').onclick = () => glLoad(false);
 $('glSettings').onclick = () => { glErr(''); glShow(true); };
@@ -1695,7 +1707,7 @@ $('glConnect').onclick = async () => {
   const b = $('glConnect'); b.disabled = true;
   const r = await api().gitlab_connect($('glToken').value);
   b.disabled = false;
-  if (r.error) return glErr(r.error);
+  if (r.error) { $('glToken').value = ''; return glErr(r.error); }
   $('glToken').value = ''; await glStatus(); glShow(false);
 };
 $('glTest').onclick = async () => {
