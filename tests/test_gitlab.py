@@ -442,10 +442,31 @@ class PushTest(unittest.TestCase):
         self.assertTrue(gitops.push_preview(self.a)["dirty"])
         with mock.patch.object(gitops, "_git", wraps=gitops._git) as g:
             gitops.push(self.a)
-        pushes = [c.args[0] for c in g.call_args_list if c.args[0][0] == "push"]
+        pushes = [[a for a in c.args[0] if a != "push.followTags=false"]
+                  for c in g.call_args_list if "push" in c.args[0]]
         self.assertTrue(pushes)
         self.assertTrue(all(not any(a.startswith(("-f", "--force", "+")) or a in ("--tags", "--mirror", "--delete")
                                     for a in p) for p in pushes))
+
+    def test_push_config_cannot_widen_scope(self):
+        for k, v in (("push.default", "matching"), ("push.followTags", "true")):
+            gitops._git(["config", k, v], cwd=self.a)
+        gitops._git(["branch", "other"], cwd=self.a)
+        gitops._git(["switch", "other"], cwd=self.a)
+        self._commit(self.a, "o.md")
+        gitops._git(["tag", "-a", "v1", "-m", "v1"], cwd=self.a)
+        gitops._git(["switch", "main"], cwd=self.a)
+        self._commit(self.a, "m.md")
+        self.assertTrue(gitops.push(self.a)["ok"])
+        heads = gitops._git(["ls-remote", "--heads", "--tags", self.url]).stdout
+        self.assertIn("refs/heads/main", heads)
+        self.assertNotIn("refs/heads/other", heads)
+        self.assertNotIn("refs/tags/v1", heads)
+
+    def test_push_result_keeps_preview_reason(self):
+        self.assertEqual(gitops.push(self.a)["reason"], "nothing")
+        gitops._git(["checkout", "--detach"], cwd=self.a)
+        self.assertEqual(gitops.push(self.a)["reason"], "detached")
 
     def test_error_classification(self):
         e = gitops._push_error
@@ -459,6 +480,11 @@ class PushTest(unittest.TestCase):
         for s in ("! [rejected] main -> main (non-fast-forward)", "hint: fetch first"):
             self.assertEqual(e(s)["reason"], "diverged", s)
         self.assertEqual(e("fatal: something else")["reason"], "other")
+        self.assertEqual(e("To https://gitlab.x/group401/proj401.git\nfatal: unable to access: timeout")["reason"], "other")
+        self.assertEqual(e("! [remote rejected] feat -> feat (pre-receive hook failed)")["reason"], "other")
+        self.assertEqual(e("! [remote rejected] feat -> feat (hook declined)")["reason"], "other")
+        self.assertEqual(e("! [rejected] main -> main (fetch first)")["reason"], "diverged")
+        self.assertEqual(e("! [rejected] main -> main (stale info)")["reason"], "diverged")
 
 
 if __name__ == "__main__":

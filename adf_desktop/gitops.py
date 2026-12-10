@@ -303,9 +303,11 @@ def _push_error(stderr: str) -> dict:
     raw = (stderr or "").strip()
     if "pre-receive hook declined" in raw or "protected branch" in raw:
         reason, msg = "protected", PROTECTED_MSG
-    elif any(k in raw for k in ("HTTP Basic: Access denied", "Authentication failed", "could not read Username", "401")):
+    elif (any(k in raw for k in ("HTTP Basic: Access denied", "Authentication failed", "could not read Username",
+                                 "HTTP 401", "error: 401", "401 Unauthorized"))):
         reason, msg = "auth", AUTH_MSG
-    elif any(k in raw for k in ("rejected", "non-fast-forward", "fetch first")):
+    elif ("non-fast-forward" in raw or "fetch first" in raw
+          or ("[rejected]" in raw and "remote rejected" not in raw)):
         reason, msg = "diverged", DIVERGED_MSG
     else:
         reason, msg = "other", raw[-800:] or "推送失敗"
@@ -328,6 +330,14 @@ def push_preview(path: str, env: dict | None = None) -> dict:
         return {"ok": False, "reason": "fetch", "error": f["error"] or "無法連線到 GitLab"}
     u = _git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd=path, timeout=30)
     upstream = u.stdout.strip() if u.returncode == 0 else None
+    remote_name, target = "origin", branch
+    if upstream:
+        r = _git(["config", f"branch.{branch}.remote"], cwd=path, timeout=30).stdout.strip()
+        m = _git(["config", f"branch.{branch}.merge"], cwd=path, timeout=30).stdout.strip()
+        if r and r != "." and m.startswith("refs/heads/"):
+            remote_name, target = r, m[len("refs/heads/"):]
+        else:
+            upstream = None  # 本機分支當 upstream 等特殊設定：視為沒有 upstream，推到 origin 同名分支
     if upstream:
         spec, behind = ["@{u}..HEAD"], _count(path, "HEAD..@{u}")
     else:
@@ -346,19 +356,18 @@ def push_preview(path: str, env: dict | None = None) -> dict:
     dirty = bool(_git(["status", "--porcelain"], cwd=path, timeout=60).stdout.strip())
     return {"ok": True, "branch": branch, "upstream": upstream, "first_push": upstream is None,
             "commits": commits, "more": max(0, total - len(commits)), "remote": remote_url(path), "dirty": dirty,
-            "total": total}
+            "total": total, "remote_name": remote_name, "target": target}
 
 
 def push(path: str, env: dict | None = None) -> dict:
     """重新檢查後做一般推送：有 upstream 用 git push，否則 git push -u origin <分支>。"""
     pv = push_preview(path, env=env)
     if not pv["ok"]:
-        if pv["reason"] == "diverged":
-            return {"ok": False, "reason": "diverged", "error": pv["error"], "detail": ""}
-        r = _push_error(pv["error"]) if pv["reason"] == "fetch" else {"ok": False, "reason": "other",
-                                                                      "error": pv["error"], "detail": ""}
-        return r if r["reason"] in ("auth", "other") else {**r, "reason": "other", "error": pv["error"]}
-    args = ["push"] if pv["upstream"] else ["push", "-u", "origin", pv["branch"]]
+        return {**pv, "detail": pv["error"] if pv["reason"] == "fetch" else ""}
+    # 明確指定遠端與分支，不受 push.default／remote.pushDefault／pushRemote／followTags 等設定影響
+    args = ["-c", "push.followTags=false", "push"]
+    args += [pv["remote_name"], f"HEAD:refs/heads/{pv['target']}"] if pv["upstream"] else [
+        "-u", "origin", f"HEAD:refs/heads/{pv['branch']}"]
     p = _git(args, cwd=path, timeout=300, env=env)
     if p.returncode != 0:
         return _push_error(p.stderr or p.stdout)
