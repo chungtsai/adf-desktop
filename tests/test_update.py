@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -376,6 +377,244 @@ class UpdaterTest(HomeMixin, unittest.TestCase):
         self.assertEqual(self.api.adf_version(p)["status"], "latest")
         self.api.save_settings({"show_prerelease": True})
         self.assertEqual(self.api.adf_version(p)["target"], "v6.0.0-beta.1")
+
+
+def _bash() -> str | None:
+    """Windows 上 PATH 的 bash 可能是 WSL；優先用 Git for Windows 的 bash。"""
+    git = shutil.which("git")
+    if os.name == "nt" and git:
+        b = Path(git).resolve().parents[1] / "bin/bash.exe"
+        if b.exists():
+            return str(b)
+    return shutil.which("bash")
+
+
+BASH = _bash()
+TOOLS_OK = {"shutil": mock.patch.object(updater.shutil, "which", lambda exe: f"/usr/bin/{exe}"),
+            "node": mock.patch.object(updater, "node_major", lambda: 20)}
+
+
+class InstallTest(HomeMixin, unittest.TestCase):
+    """安裝 ADF（設計 13.11.4）：未安裝專案由工程師一鍵安裝。"""
+
+    def setUp(self):
+        super().setUp()
+        from adf_desktop.app import Api
+        from adf_desktop.config import Store
+        self.api = Api(Store())
+        self.api.save_settings({"role": "dev"})
+        # 測試資料夾不應被上層（例如使用者家目錄）的 git 工作區吃進去
+        env = mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.tmp.parent)})
+        env.start()
+        self.addCleanup(env.stop)
+        for m in TOOLS_OK.values():  # 不依賴本機有沒有 node／npx／bash
+            m.start()
+            self.addCleanup(m.stop)
+
+    def empty(self, name="empty", git_init=True) -> str:
+        p = self.tmp / name
+        p.mkdir()
+        if git_init:
+            ff.git(["init", "-q", "-b", "main"], p)
+            (p / "README.md").write_text("x", "utf-8")
+            ff.git(["add", "-A"], p)
+            ff.git(["commit", "-q", "-m", "init"], p)
+        return str(p.resolve())
+
+    def codes(self, path, tag="v5.9.0", busy=False):
+        return [r["code"] for r in updater.precheck_install(proj.detect(path), tag, busy)]
+
+    def end_event(self, job, timeout=30):
+        end = time.time() + timeout
+        while time.time() < end:
+            ev = next((e for e in self.api._events if e.get("job") == job and e.get("phase") == "end"), None)
+            if ev:
+                return ev
+            time.sleep(0.05)
+        self.fail("沒有收到 end 事件")
+
+    def test_detect_partial(self):
+        p = self.empty("a", git_init=False)
+        self.assertEqual(proj.detect(p)["state"], "not_installed")
+        d = Path(self.tmp / "b")
+        (d / ".claude/skills/adf-ask").mkdir(parents=True)
+        (d / ".claude/skills/adf-ask/SKILL.md").write_text("x", "utf-8")
+        self.assertEqual(proj.detect(d)["state"], "partial")
+        d = Path(self.tmp / "c")
+        (d / ".agents/skills/other").mkdir(parents=True)  # 不是 adf- 開頭
+        self.assertEqual(proj.detect(d)["state"], "not_installed")
+        d = Path(self.tmp / "e")
+        d.mkdir()
+        (d / "skills-lock.json").write_text(json.dumps({"skills": {"adf-ask": {"ref": "v5.9.0"}}}), "utf-8")
+        self.assertEqual(proj.detect(d)["state"], "partial")
+        (d / "skills-lock.json").write_text(json.dumps({"skills": {"other": {}}}), "utf-8")
+        self.assertEqual(proj.detect(d)["state"], "not_installed")
+        (d / "skills-lock.json").write_text("not json", "utf-8")
+        self.assertEqual(proj.detect(d)["state"], "not_installed")
+        # installed／legacy 判斷不變
+        self.assertEqual(proj.detect(self.project())["state"], "installed")
+        d = Path(self.tmp / "f")
+        (d / ".adf").mkdir(parents=True)
+        self.assertEqual(proj.detect(d)["state"], "legacy")
+
+    def test_version_offers_install_target(self):
+        p = self.empty()
+        v = versions.check(proj.detect(p))
+        self.assertEqual((v["status"], v["install_target"], v["button"]), ("not_installed", "v5.9.0", None))
+        self.assertFalse(v["offline"])
+        self.assertTrue(v["checked_at"])
+        v = versions.check(proj.detect(p), show_pre=True)
+        self.assertEqual((v["install_target"], v["button"]), ("v6.0.0-beta.1", None))
+        # 已安裝的專案沒有 install_target
+        self.assertNotIn("install_target", versions.check(proj.detect(self.project())))
+        # 離線且沒有快取：沒有安裝目標
+        shutil.move(str(self.tmp / "framework"), str(self.tmp / "gone"))
+        os.unlink(self.tmp / "home/cache/versions.json")
+        v = versions.check(proj.detect(p), refresh=True)
+        self.assertEqual((v["install_target"], v["offline"]), (None, True))
+        # Api：工程師可安裝
+        self.assertFalse(self.api.adf_version(p)["can_install"])  # 沒有安裝目標
+
+    def test_api_version_can_install(self):
+        p = self.empty()
+        v = self.api.adf_version(p)
+        self.assertEqual((v["install_target"], v["can_install"]), ("v5.9.0", True))
+        self.api.save_settings({"role": "pm"})
+        self.assertFalse(self.api.adf_version(p)["can_install"])
+
+    def test_install_role(self):
+        p = self.empty()
+        for role in ("pm", "sa", "qa", "other"):
+            self.api.save_settings({"role": role})
+            for fn in (self.api.adf_install_check, self.api.adf_install):
+                r = fn(p, "v5.9.0")
+                self.assertEqual((r["ok"], r["reasons"][0]["code"]), (False, "role"), role)
+        self.assertEqual(self.api._updating, {})
+        self.assertFalse([e for e in self.api._events if e.get("type") == "job"])
+        self.assertEqual(proj.detect(p)["state"], "not_installed")
+        self.assertFalse(Path(p, ".claude").exists())
+
+    def test_install_precheck(self):
+        p = self.empty()
+        self.assertEqual(self.codes(p), [])
+        self.assertEqual(self.codes(p, busy=True), ["busy"])
+        self.assertEqual(self.codes(p, tag="../x"), ["bad_tag"])
+        # 有未提交檔案（含未追蹤）
+        Path(p, "notes.md").write_text("x", "utf-8")
+        r = updater.precheck_install(proj.detect(p), "v5.9.0", False)
+        self.assertEqual([x["code"] for x in r], ["dirty"])
+        self.assertIn("notes.md", r[0]["detail"])
+        # 不是 git repo
+        self.assertEqual(self.codes(self.empty("nogit", git_init=False)), ["not_git"])
+        # 其他狀態
+        texts = {}
+        for name, state, setup in (("inst", "installed", lambda: self.project("inst")),
+                                   ("part", "partial", None), ("leg", "legacy", None)):
+            q = setup() if setup else str(self.tmp / name)
+            if state == "partial":
+                Path(q, ".claude/skills/adf-ask").mkdir(parents=True)
+                Path(q, ".claude/skills/adf-ask/SKILL.md").write_text("x", "utf-8")
+            if state == "legacy":
+                Path(q, ".adf").mkdir(parents=True)
+            r = updater.precheck_install(proj.detect(q), "v5.9.0", False)
+            self.assertEqual([x["code"] for x in r], ["state"], state)
+            texts[state] = r[0]["text"]
+        self.assertIn("更新", texts["installed"])
+        self.assertIn("還原", texts["partial"])
+        self.assertIn("SOP", texts["legacy"])
+        # 缺工具
+        with mock.patch.object(updater.shutil, "which", lambda exe: None if exe in ("npx", "git") else "/x"):
+            r = updater.precheck_install(proj.detect(self.empty("clean")), "v5.9.0", False)
+            self.assertEqual([x["code"] for x in r][:2], ["missing_tool", "missing_tool"])
+        with mock.patch.object(updater, "node_major", lambda: 16):
+            r = updater.precheck_install(proj.detect(self.empty("clean2")), "v5.9.0", False)
+            self.assertEqual([x["code"] for x in r], ["missing_tool"])
+            self.assertIn("18", r[0]["text"])
+        # tag 必須是畫面提供的
+        clean = self.empty("clean3")
+        for tag in ("v5.8.0", "v6.0.0-beta.1", "v5.9.0-rc.1"):
+            r = self.api.adf_install_check(clean, tag)
+            self.assertEqual((r["ok"], r["reasons"][0]["code"]), (False, "not_offered"), tag)
+            self.assertEqual(self.api.adf_install(clean, tag)["reasons"][0]["code"], "not_offered")
+        r = self.api.adf_install_check(clean, "v5.9.0")
+        self.assertEqual((r["ok"], r["commit_message"]), (True, "chore: 安裝 ADF v5.9.0"))
+        self.assertEqual(self.api._updating, {})
+
+    def test_install_cmd(self):
+        script = str(self.tmp / "install.sh")
+        with mock.patch.object(updater.os, "name", "posix"):
+            self.assertEqual(updater.runner_cmd(script, "/p", "v5.9.0", mode="install"),
+                             ["bash", script, "--project", "/p", "--version", "v5.9.0", "--agent", "claude-code",
+                              "--copy", "--yes"])
+            self.assertEqual(updater.runner_cmd(script, "/p", "v5.9.0"),
+                             ["bash", script, "--project", "/p", "--version", "v5.9.0", "--yes"])
+            self.assertEqual(updater.script_rel("install"), "scripts/install.sh")
+        with mock.patch.object(updater.os, "name", "nt"):
+            self.assertEqual(updater.runner_cmd(script, "C:/p", "v5.9.0", mode="install"),
+                             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                              "-Project", "C:/p", "-Version", "v5.9.0", "-Agent", "claude-code", "-Copy", "-Yes"])
+            self.assertEqual(updater.script_rel("install"), "scripts/install.ps1")
+        self.assertEqual(updater.install_commit_message("v5.9.0"), "chore: 安裝 ADF v5.9.0")
+
+    def run_cmd_posix(self):
+        """測試機是 Windows 時，假腳本仍用 bash 執行（只換腳本與指令，下載、串流、記錄與結果判斷照常）。"""
+        def cmd(script, project, tag, mode="update"):
+            return [BASH, str(script).replace("\\", "/"), "--project", project.replace("\\", "/"),
+                    "--version", tag, "--agent", "claude-code", "--copy", "--yes"]
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(updater, "runner_cmd", cmd))
+        stack.enter_context(mock.patch.object(updater, "script_rel", lambda mode="update": updater.SCRIPTS_INSTALL["posix"]))
+        return stack
+
+    @unittest.skipUnless(BASH, "假的安裝腳本是 bash")
+    def test_install_run_success(self):
+        p = self.empty()
+        events = []
+        with self.run_cmd_posix():
+            r = updater.run(proj.detect(p), "v5.9.0", events.append, mode="install")
+        self.assertEqual((r["ok"], r["outcome"], r["code"]), (True, "ok", 0))
+        self.assertEqual(Path(r["log"]).name[:12], "adf-install-")
+        self.assertTrue(Path(r["log"]).is_relative_to(self.tmp / "home/logs"))
+        self.assertIn("FAKE-INSTALL v5.9.0 args=v5.9.0 agent=claude-code copy=1", "\n".join(r["lines"]))
+        self.assertNotIn("FROM-MAIN", "\n".join(r["lines"]))
+        self.assertEqual({e["kind"] for e in events}, {"adf_install"})
+        self.assertEqual(proj.detect(p)["state"], "installed")
+        self.assertTrue(Path(self.tmp / "home/cache/v5.9.0/install.sh").exists())
+        self.assertIn("ADF Desktop 安裝記錄", Path(r["log"]).read_text("utf-8"))
+
+    @unittest.skipUnless(BASH, "假的安裝腳本是 bash")
+    def test_install_run_partial(self):
+        p = self.empty()
+        with self.run_cmd_posix(), mock.patch.dict(os.environ, {"FAKE_INSTALL": "partial"}):
+            r = updater.run(proj.detect(p), "v5.9.0", lambda e: None, mode="install")
+        self.assertEqual((r["ok"], r["outcome"], r["code"]), (False, "partial", 1))
+        self.assertEqual(proj.detect(p)["state"], "partial")
+        # 下載失敗：沒有開始
+        r = updater.run(proj.detect(self.empty("n")), "v5.9.0", lambda e: None,
+                        repo=(self.tmp / "nothing").as_uri(), mode="install")
+        self.assertEqual(r["outcome"], "not_started")
+        # 結束碼非 0 且沒有留下 adf-*：refused
+        shutil.rmtree(Path(p, ".claude"))
+        with mock.patch.object(updater.proj, "detect", lambda path: {"state": "not_installed", "path": path}):
+            self.assertEqual(updater.install_outcome(1, p), "refused")
+
+    @unittest.skipUnless(BASH, "假的安裝腳本是 bash")
+    def test_install_via_api(self):
+        p = self.empty()
+        self.api._glossary[p] = {"x": 1}
+        with self.run_cmd_posix():
+            self.api._updating[p] = "x"
+            self.assertEqual(self.api.adf_install(p, "v5.9.0")["reasons"][0]["code"], "updating")
+            self.assertEqual(self.api.adf_install_check(p, "v5.9.0")["reasons"][0]["code"], "updating")
+            self.api._updating.pop(p)
+            r = self.api.adf_install(p, "v5.9.0")
+            self.assertTrue(r["ok"], r)
+            end = self.end_event(r["job"])
+        self.assertEqual((end["kind"], end["outcome"], end["state"]), ("adf_install", "ok", "installed"))
+        self.assertEqual(end["commit_message"], "chore: 安裝 ADF v5.9.0")
+        self.assertEqual(end["info"]["state"], "installed")
+        self.assertEqual(self.api._updating, {})
+        self.assertNotIn(p, self.api._glossary)
 
 
 if __name__ == "__main__":

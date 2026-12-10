@@ -20,19 +20,25 @@ from pathlib import Path
 from typing import Callable
 
 from . import gitops, versions
+from . import project as proj
 from .config import app_dir
 
 WATCH = (".claude/skills", ".agents/skills", "skills-lock.json", ".adf")
 SCRIPTS = {"posix": "scripts/update.sh", "nt": "scripts/update.ps1"}
+SCRIPTS_INSTALL = {"posix": "scripts/install.sh", "nt": "scripts/install.ps1"}
 LOG_KEEP = 50
 
 
-def script_rel() -> str:
-    return SCRIPTS["nt" if os.name == "nt" else "posix"]
+def script_rel(mode: str = "update") -> str:
+    return (SCRIPTS_INSTALL if mode == "install" else SCRIPTS)["nt" if os.name == "nt" else "posix"]
 
 
 def commit_message(tag: str) -> str:
     return f"chore: 更新 ADF 至 {tag}"
+
+
+def install_commit_message(tag: str) -> str:
+    return f"chore: 安裝 ADF {tag}"
 
 
 # ---- 前置檢查 ----
@@ -56,11 +62,14 @@ def verify(info: dict) -> tuple[bool, str]:
     return p.returncode == 0, (p.stderr or p.stdout).strip()[-1500:]
 
 
-def runner_cmd(script: Path, project: str, tag: str) -> list[str]:
+def runner_cmd(script: Path | str, project: str, tag: str, mode: str = "update") -> list[str]:
+    install = mode == "install"  # 安裝一律 claude-code ＋ copy（Windows 不一定能建符號連結）
     if os.name == "nt":
         return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
-                "-Project", project, "-Version", tag, "-Yes"]
-    return ["bash", str(script), "--project", project, "--version", tag, "--yes"]
+                "-Project", project, "-Version", tag,
+                *(["-Agent", "claude-code", "-Copy"] if install else []), "-Yes"]
+    return ["bash", str(script), "--project", project, "--version", tag,
+            *(["--agent", "claude-code", "--copy"] if install else []), "--yes"]
 
 
 def precheck(info: dict, tag: str, busy: bool) -> list[dict]:
@@ -92,12 +101,65 @@ def precheck(info: dict, tag: str, busy: bool) -> list[dict]:
     return reasons
 
 
+STATE_TEXT = {
+    "installed": "這個專案已經安裝 ADF，請改用「更新」",
+    "partial": "這個專案有安裝到一半的 ADF 檔案，請先請工程師還原（例如 git 還原或刪除 Skill 目錄）後再安裝",
+    "legacy": "這個專案有舊版 ADF 痕跡，無法一鍵安裝，請依升級 SOP 處理",
+}
+
+
+def node_major() -> int | None:
+    try:
+        p = subprocess.run(["node", "-v"], capture_output=True, text=True, timeout=20, **gitops.NO_WINDOW)
+        return int(re.match(r"v(\d+)", p.stdout.strip())[1])
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError):
+        return None
+
+
+def precheck_install(info: dict, tag: str, busy: bool) -> list[dict]:
+    """安裝的前置檢查（空＝可以安裝）。能不能安裝由官方 install 腳本判斷，這裡只擋明顯不行的情況。"""
+    st = info.get("state")
+    if st != "not_installed":
+        return [{"code": "state", "text": STATE_TEXT.get(st, "找不到專案資料夾" if st == "missing" else "專案狀態不明")}]
+    if not versions.parse(tag):
+        return [{"code": "bad_tag", "text": f"版本格式不正確：{tag}"}]
+    reasons: list[dict] = []
+    if busy:
+        reasons.append({"code": "busy", "text": "AI 正在處理這個專案的訊息，請等它完成或按「停止」後再安裝"})
+    need = [("node", "找不到 Node.js（需要 18 以上）"), ("npx", "找不到 npx（隨 Node.js 安裝）"), ("git", "找不到 Git")]
+    need += ([("powershell", "找不到 powershell")] if os.name == "nt" else
+             [("bash", "找不到 bash"), ("curl", "找不到 curl"), ("tar", "找不到 tar")])
+    for exe, why in need:
+        if not shutil.which(exe):
+            reasons.append({"code": "missing_tool", "text": why})
+    if shutil.which("node"):
+        major = node_major()
+        if major is None or major < 18:
+            reasons.append({"code": "missing_tool", "text": "Node.js 版本太舊或無法判斷（需要 18 以上）"})
+    if not gitops.is_repo(info["path"]):
+        reasons.append({"code": "not_git", "text": "這個資料夾還不是 git 專案，請先建立 git 專案（安裝後才能還原或提交）"})
+    else:
+        try:
+            p = gitops._git(["status", "--porcelain=v1", "--untracked-files=all", "--", "."],
+                           cwd=info["path"])  # 專案在較大的 git 工作區內時只看專案資料夾
+            if p.returncode != 0:
+                raise RuntimeError(p.stderr.strip() or "git status 失敗")
+            dirty = [ln[3:] for ln in p.stdout.splitlines() if ln.strip()]
+        except Exception as e:  # noqa: BLE001
+            dirty, reasons = [], reasons + [{"code": "git_error", "text": f"無法讀取 git 狀態：{e}"}]
+        if dirty:
+            reasons.append({"code": "dirty", "text": "專案有還沒提交的檔案。請先提交或請工程師處理，"
+                            "避免安裝的檔案和其他修改混在一起",
+                            "detail": "\n".join(dirty[:30]) + (f"\n…共 {len(dirty)} 個" if len(dirty) > 30 else "")})
+    return reasons
+
+
 # ---- 下載與執行 ----
-def download_script(tag: str, repo: str | None = None) -> Path:
-    """下載目標 tag 的更新腳本到 ~/.adf-desktop/cache/<tag>/。每次都重新下載，不沿用舊檔。"""
+def download_script(tag: str, repo: str | None = None, mode: str = "update") -> Path:
+    """下載目標 tag 的更新／安裝腳本到 ~/.adf-desktop/cache/<tag>/。每次都重新下載，不沿用舊檔。"""
     if not versions.parse(tag):
         raise ValueError(f"版本格式不正確：{tag}")
-    rel = script_rel()
+    rel = script_rel(mode)
     data = versions.fetch_files(repo or versions.repo_url(), tag, [rel])[rel]
     if not data.strip():
         raise RuntimeError(f"{tag} 的 {rel} 是空的")
@@ -108,14 +170,14 @@ def download_script(tag: str, repo: str | None = None) -> Path:
     return out
 
 
-def log_path(project: str, tag: str) -> Path:
+def log_path(project: str, tag: str, mode: str = "update") -> Path:
     d = app_dir() / "logs"
     d.mkdir(parents=True, exist_ok=True)
-    logs = sorted(d.glob("adf-update-*.log"))
+    logs = sorted(d.glob(f"adf-{mode}-*.log"))
     for old in logs[:max(0, len(logs) - LOG_KEEP + 1)]:
         old.unlink(missing_ok=True)
     name = re.sub(r"[^\w.-]+", "_", Path(project).name)[:40] or "project"
-    return d / f"adf-update-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{name}-{tag}.log"
+    return d / f"adf-{mode}-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{name}-{tag}.log"
 
 
 RESTORED = ("已還原為",)
@@ -134,16 +196,24 @@ def outcome(code: int, lines: list[str]) -> str:
     return "failed"
 
 
+def install_outcome(code: int, path: str) -> str:
+    """安裝結果：ok／partial（留下 adf-* 但沒裝完）／refused（腳本拒絕，沒有留下東西）。"""
+    if code == 0:
+        return "ok"
+    return "partial" if proj.detect(path).get("state") == "partial" else "refused"
+
+
 def run(info: dict, tag: str, emit: Callable[[dict], None], job: str | None = None,
-        repo: str | None = None) -> dict:
-    """執行更新（呼叫端負責專案鎖，並在後續處理完成後送出 phase=end）。
+        repo: str | None = None, mode: str = "update") -> dict:
+    """執行更新或安裝（mode="install"）（呼叫端負責專案鎖，並在後續處理完成後送出 phase=end）。
 
     回傳 {ok, code, outcome, log, lines}；start 與每行輸出以 job 事件送出。
     """
     job = job or uuid.uuid4().hex[:8]
     project = info["path"]
-    base = {"type": "job", "job": job, "kind": "adf_update", "project": project}
-    log = log_path(project, tag)
+    base = {"type": "job", "job": job, "kind": f"adf_{mode}", "project": project}
+    install = mode == "install"
+    log = log_path(project, tag, mode)
     lines: list[str] = []
     started = datetime.now().isoformat(timespec="seconds")
     emit({**base, "phase": "start", "tag": tag, "from": info.get("ref"), "log": str(log)})
@@ -155,13 +225,14 @@ def run(info: dict, tag: str, emit: Callable[[dict], None], job: str | None = No
             f.flush()
             emit({**base, "phase": "line", "text": text})
 
-        f.write(f"# ADF Desktop 更新記錄\n# 專案：{project}\n# 目前：{info.get('ref')}　目標：{tag}\n"
+        f.write(f"# ADF Desktop {'安裝' if install else '更新'}記錄\n# 專案：{project}\n"
+                f"# {'' if install else '目前：' + str(info.get('ref')) + '　'}目標：{tag}\n"
                 f"# 來源：{repo or versions.repo_url()}\n# 開始：{started}\n\n")
         code = -1
         try:
-            script = download_script(tag, repo)
-            cmd = runner_cmd(script, project, tag)
-            line(f"[ADF Desktop] 已下載 {tag} 的 {Path(script_rel()).name}：{script}")
+            script = download_script(tag, repo, mode)
+            cmd = runner_cmd(script, project, tag, mode)
+            line(f"[ADF Desktop] 已下載 {tag} 的 {Path(script_rel(mode)).name}：{script}")
             line("[ADF Desktop] 執行：" + " ".join(cmd))
             env = {**os.environ, "ADF_YES": "1", "GIT_TERMINAL_PROMPT": "0"}
             for k in ("ADF_VERSION", "ADF_AGENT", "ADF_SOURCE_DIR"):  # 不讓 App 的環境變數改變官方腳本的行為
@@ -177,9 +248,12 @@ def run(info: dict, tag: str, emit: Callable[[dict], None], job: str | None = No
                     line(ln)
                 code = p.wait()
         except Exception as e:  # noqa: BLE001 — 下載或啟動失敗：還沒有寫入專案
-            line(f"[ADF Desktop] 無法執行更新：{e}")
+            line(f"[ADF Desktop] 無法執行{'安裝' if install else '更新'}：{e}")
             code = -1
-        res = outcome(code, lines) if code != -1 else "not_started"
+        if code == -1:
+            res = "not_started"
+        else:
+            res = install_outcome(code, project) if install else outcome(code, lines)
         f.write(f"\n# 結束碼：{code}（{res}）　結束：{datetime.now().isoformat(timespec='seconds')}\n")
     return {"ok": code == 0, "code": code, "outcome": res, "log": str(log), "lines": lines}
 

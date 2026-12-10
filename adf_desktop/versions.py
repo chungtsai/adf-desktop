@@ -241,6 +241,11 @@ def check(info: dict, refresh: bool = False, show_pre: bool = False) -> dict:
     res: dict = {"repo": repo, "show_pre": show_pre, "installed": info.get("state") == "installed"}
     if not res["installed"]:
         res.update(status="not_installed", message="", button=None)
+        if info.get("state") == "not_installed":  # 安裝目標：最新正式版（顯示測試版時為最新版）
+            remote = remote_tags(refresh, repo)
+            res.update({k: remote[k] for k in ("checked_at", "offline", "error")})
+            tags = remote["tags"] if show_pre else [t for t in remote["tags"] if not is_pre(t)]
+            res["install_target"] = tags[0] if tags else None
         return res
     current = info.get("ref") or (f"v{info['version']}" if info.get("version") else None)
     remote = remote_tags(refresh, repo)

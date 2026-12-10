@@ -22,6 +22,21 @@ def _run(cmd: list[str], cwd: str | Path | None = None, timeout: int = 180) -> s
                           errors="replace", timeout=timeout, **gitops.NO_WINDOW)
 
 
+def _has_adf_skills(project: Path) -> bool:
+    """任一 Skill 目錄下有 adf- 開頭的資料夾，或 skills-lock.json 的 skills 有 adf- 開頭的 key。"""
+    for d in SKILL_DIRS:
+        try:
+            if any(c.is_dir() and c.name.startswith("adf-") for c in (project / d).iterdir()):
+                return True
+        except OSError:
+            pass
+    try:
+        skills = json.loads((project / "skills-lock.json").read_text("utf-8")).get("skills") or {}
+        return any(str(k).startswith("adf-") for k in skills)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def detect(path: str | Path) -> dict:
     """依 ADF 規則判斷專案狀態（與 install／update 腳本的判斷一致）。"""
     project = Path(path)
@@ -30,6 +45,8 @@ def detect(path: str | Path) -> dict:
     skills = next((d for d in SKILL_DIRS if (project / d / INSTALL / "scripts/project.mjs").exists()), None)
     if (project / ".adf/migration.json").exists() and skills:
         state = "installed"
+    elif _has_adf_skills(project):
+        state = "partial"  # 安裝到一半（腳本中斷）：有 adf-* Skill 但沒有完整安裝
     elif any((project / p).exists() for p in (".adf", "modules", "standards")):
         state = "legacy"
     else:

@@ -50,6 +50,37 @@ exit 1
 
 MAIN_SH = "#!/usr/bin/env bash\necho FROM-MAIN\nexit 99\n"
 
+# 假的 install.sh：FAKE_INSTALL=partial 時只建立 adf-* 後失敗；其餘建立完整安裝。只寫 --project 資料夾。
+INSTALL_SH = r"""#!/usr/bin/env bash
+set -euo pipefail
+PROJECT="."; VERSION=""; YES=""; AGENT=""; COPY=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project) PROJECT="$2"; shift 2 ;;
+    --version) VERSION="$2"; shift 2 ;;
+    --agent) AGENT="$2"; shift 2 ;;
+    --copy) COPY=1; shift ;;
+    --yes) YES=1; shift ;;
+    *) echo "[ADF] 停止：未知參數：$1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$YES" ] || { echo "[ADF] 停止：沒有 --yes" >&2; exit 3; }
+cd "$PROJECT"
+echo "[ADF] FAKE-INSTALL @@TAG@@ args=${VERSION} agent=${AGENT} copy=${COPY}"
+mkdir -p .claude/skills/adf-ask
+echo "x" > .claude/skills/adf-ask/SKILL.md
+if [ "${FAKE_INSTALL:-}" = "partial" ]; then
+  echo "[ADF] 停止：npx skills add 失敗" >&2
+  exit 1
+fi
+mkdir -p .claude/skills/adf-project-install/scripts .adf
+echo "console.log('{}')" > .claude/skills/adf-project-install/scripts/project.mjs
+echo "{}" > .adf/migration.json
+echo "[ADF] 完成：ADF ${VERSION} 已安裝並通過 VERIFY。"
+"""
+
+INSTALL_MAIN_SH = "#!/usr/bin/env bash\necho FROM-MAIN\nexit 99\n"
+
 # tag → (相容的 tool_version, 腳本)。格式不符的 tag 用來測試過濾。
 TAGS = {
     "v5.8.0": (["5.7.0", "5.8.0"], OK_SH),
@@ -84,6 +115,8 @@ def make_repo(d: str | Path, tags: dict | None = None) -> str:
         res.write_text(json.dumps({"version": version, "compatible_tool_versions": compat}), "utf-8")
         (repo / "scripts/update.sh").write_text(sh.replace("@@TAG@@", tag), "utf-8")
         (repo / "scripts/update.ps1").write_text(f"Write-Host '[ADF] FAKE-UPDATE {tag}'\n", "utf-8")
+        (repo / "scripts/install.sh").write_text(INSTALL_SH.replace("@@TAG@@", tag), "utf-8")
+        (repo / "scripts/install.ps1").write_text(f"Write-Host '[ADF] FAKE-INSTALL {tag}'\n", "utf-8")
         if tag in NOTES:  # 只有部分版本有版本說明（docs/releases/<主.次>.md）
             notes = repo / "docs/releases" / f"{version.rsplit('.', 1)[0]}.md"
             notes.parent.mkdir(parents=True, exist_ok=True)
@@ -92,6 +125,7 @@ def make_repo(d: str | Path, tags: dict | None = None) -> str:
         git(["commit", "-q", "-m", tag], repo)
         git(["tag", tag], repo)
     (repo / "scripts/update.sh").write_text(MAIN_SH, "utf-8")
+    (repo / "scripts/install.sh").write_text(INSTALL_MAIN_SH, "utf-8")
     git(["commit", "-q", "-am", "main"], repo)
     return repo.resolve().as_uri()
 

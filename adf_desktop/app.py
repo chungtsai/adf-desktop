@@ -217,6 +217,7 @@ class Api:
                     "message": f"無法檢查版本：{e}", "button": None}
         v["updating"] = path in self._updating
         v["can_run"] = self._is_engineer()
+        v["can_install"] = bool(v["can_run"] and v.get("install_target"))
         if v.get("button") and not v["can_run"]:
             v["run_note"] = "需要由工程師執行更新：請通知專案的工程師（設定中角色為「工程師」的人）處理。"
         return v
@@ -225,11 +226,11 @@ class Api:
         """設計 12.1：只有角色為工程師（dev）的人可以執行更新；其他角色只看得到版本資訊。"""
         return self._store.settings.get("role") == "dev"
 
-    def _role_reason(self) -> list[dict]:
+    def _role_reason(self, what: str = "更新") -> list[dict]:
         if self._is_engineer():
             return []
         role = ROLES.get(self._store.settings.get("role"), self._store.settings.get("role") or "未設定")
-        return [{"code": "role", "text": f"只有工程師可以執行 ADF 更新（你目前的角色是「{role}」），請通知專案的工程師處理"}]
+        return [{"code": "role", "text": f"只有工程師可以執行 ADF {what}（你目前的角色是「{role}」），請通知專案的工程師處理"}]
 
     def _offered(self, path: str, tag: str) -> tuple[dict, dict | None]:
         """只接受畫面目前提供的目標版本（不接受任意 tag，絕不降版）。"""
@@ -296,6 +297,73 @@ class Api:
         finally:
             self._updating.pop(path, None)
         self._emit({"type": "job", "job": job, "kind": "adf_update", "project": path, "phase": "end",
+                    "tag": tag, **r, **extra})
+
+    def _offered_install(self, path: str, tag: str) -> tuple[dict, dict | None]:
+        """只接受畫面目前提供的安裝版本（最新正式版；顯示測試版時為最新版）。"""
+        info = self._project(path)
+        v = versions.check(info, False, bool(self._store.settings.get("show_prerelease")))
+        if not v.get("install_target") or v["install_target"] != tag:
+            return info, {"code": "not_offered", "text": f"{tag} 目前不能一鍵安裝，請按「重新檢查」後再試"}
+        return info, None
+
+    def adf_install_check(self, path: str, tag: str) -> dict:
+        """按下安裝按鈕時先做前置檢查（不寫入），通過才顯示確認對話框。"""
+        if path in self._updating:
+            return {"ok": False, "reasons": [{"code": "updating", "text": "這個專案正在更新或安裝"}]}
+        if self._role_reason("安裝"):
+            return {"ok": False, "reasons": self._role_reason("安裝")}
+        try:
+            info, bad = self._offered_install(path, tag)
+            reasons = [bad] if bad else updater.precheck_install(info, tag, bool(self._runner.busy.get(path)))
+        except Exception as e:  # noqa: BLE001
+            reasons = [{"code": "error", "text": str(e)}]
+        return {"ok": not reasons, "reasons": self._redact_obj(reasons), "script": updater.script_rel("install"),
+                "commit_message": updater.install_commit_message(tag)}
+
+    def adf_install(self, path: str, tag: str) -> dict:
+        """確認後執行官方安裝腳本（背景執行，以 job 事件串流）。執行前再做一次前置檢查。"""
+        if self._role_reason("安裝"):
+            return {"ok": False, "reasons": self._role_reason("安裝")}
+        with self._lock:
+            if path in self._updating:
+                return {"ok": False, "reasons": [{"code": "updating", "text": "這個專案正在更新或安裝"}]}
+            self._updating[path] = job = uuid.uuid4().hex[:8]
+        started = False
+        try:
+            info, bad = self._offered_install(path, tag)
+            reasons = [bad] if bad else updater.precheck_install(info, tag, bool(self._runner.busy.get(path)))
+            if reasons:
+                return {"ok": False, "reasons": self._redact_obj(reasons)}
+            threading.Thread(target=self._do_install, args=(info, tag, job), daemon=True).start()
+            started = True
+            return {"ok": True, "job": job}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "reasons": self._redact_obj([{"code": "error", "text": str(e)}])}
+        finally:
+            if not started:
+                self._updating.pop(path, None)
+
+    def _do_install(self, info: dict, tag: str, job: str) -> None:
+        path = info["path"]
+        extra: dict = {}
+        try:
+            r = updater.run(info, tag, self._emit, job, mode="install")
+            r.pop("lines", None)
+            new = self._project(path)  # 重新偵測：ok → installed、partial → partial
+            self._glossary.pop(path, None)  # 安裝（含失敗留下的檔案）會改變 Skill 與進度
+            self._reports.pop(path, None)
+            if r["ok"]:
+                self.new_conversation(path)
+                st = gitops.status(path) if new.get("git") else {}
+                extra = {"commit_message": updater.install_commit_message(tag), "changes": st.get("change_count")}
+            extra["info"] = new
+            extra["state"] = new.get("state")
+        except Exception as e:  # noqa: BLE001
+            r = {"ok": False, "code": -1, "outcome": "failed", "error": self._redact_obj(str(e))}
+        finally:
+            self._updating.pop(path, None)
+        self._emit({"type": "job", "job": job, "kind": "adf_install", "project": path, "phase": "end",
                     "tag": tag, **r, **extra})
 
     def open_update_logs(self) -> dict:
