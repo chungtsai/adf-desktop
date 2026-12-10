@@ -1,0 +1,1692 @@
+const $ = id => document.getElementById(id);
+const STATE_TEXT = {idle: '待命中', thinking: '思考中…', working: '查資料／執行工具中…', asking: '等待你的確認', error: '發生錯誤'};
+const PROJECT_STATE = {installed: (v, ref) => 'ADF ' + (ref || 'v' + v), legacy: () => '舊版痕跡（需升級）', not_installed: () => '尚未安裝 ADF', missing: () => '找不到資料夾'};
+const LEVEL_TEXT = {BLOCKED: '阻擋', ERROR: '錯誤', HUMAN: '待人確認', WARN: '提醒'};
+const TOOL_TEXT = {Bash: '執行指令', Write: '建立／覆寫檔案', Edit: '修改檔案', MultiEdit: '修改檔案', edit: '修改檔案', delete: '刪除檔案', move: '搬移檔案'};
+let S = null, current = null, chats = {}, statusCache = {};
+const api = () => window.pywebview.api;
+
+// ---------- 啟動 ----------
+async function init() {
+  await new Promise(r => window.pywebview?.api ? r() : window.addEventListener('pywebviewready', r));
+  S = await api().init_state();
+  $('env').innerText = `Node.js：${S.env.node ? '已安裝' : '未安裝（進度功能需要）'}\nGit：${S.env.git ? '已安裝' : '未安裝'}\nClaude 計費：${S.env.billing}`;
+  for (const [k, v] of Object.entries(S.roles)) $('role').add(new Option(v, k));
+  fillApproval();
+  $('role').value = S.settings.role; $('userName').value = S.settings.user_name || '';
+  markNeedName();
+  for (const a of S.agents) {
+    const o = new Option(a.label + (a.available ? '' : '（未安裝）'), a.id); o.disabled = !a.available; o.title = a.available ? '' : a.hint || '';
+    $('agent').add(o);
+  }
+  const usable = S.agents.find(a => a.id === S.settings.agent && a.available) || S.agents.find(a => a.available);
+  $('agent').value = usable.id; if (usable.id !== S.settings.agent) await saveSettings({agent: usable.id});
+  fillModels(); fillStyles(); $('allowWrite').checked = !!S.settings.allow_write;
+  for (const q of S.quick) {
+    const b = document.createElement('button'); b.textContent = q.label; b.dataset.quick = q.label;
+    b.onclick = () => q.send ? send(q.text) : ($('input').value = q.text, $('input').focus());
+    $('quick').appendChild(b);
+  }
+  renderProjects();
+  if (S.projects.length) selectProject(S.projects[0].path);
+  checkAllAgents(); checkVersions();
+}
+
+async function saveSettings(changes) { S.settings = await api().save_settings(changes); }
+function markNeedName() { $('userName').classList.toggle('need', !$('userName').value.trim()); }
+function fillModels() {
+  const a = S.agents.find(x => x.id === $('agent').value) || {};
+  $('modelList').innerHTML = ''; (a.models || []).forEach(m => $('modelList').append(new Option(m, m)));
+  $('model').value = (S.settings.models || {})[a.id] || '';
+}
+
+// ---------- 個人對話策略 ----------
+const presetOf = id => S.styles.presets.find(p => p.id === id);
+const roleStyle = () => presetOf(S.styles.role_default[S.settings.role] || 'concise');
+const customStyles = () => S.settings.chat_styles || [];
+function styleName(id) {
+  if (!id) return roleStyle().name;
+  return (presetOf(id) || customStyles().find(c => c.id === id) || roleStyle()).name;
+}
+function fillStyles() {
+  const sel = $('style'); sel.innerHTML = '';
+  sel.add(new Option(`依角色（${roleStyle().name}）`, ''));
+  const g1 = document.createElement('optgroup'); g1.label = '範本';
+  S.styles.presets.forEach(p => { const o = new Option(p.name, p.id); o.title = p.desc; g1.appendChild(o); });
+  sel.appendChild(g1);
+  if (customStyles().length) {
+    const g2 = document.createElement('optgroup'); g2.label = '我的';
+    customStyles().forEach(c => g2.appendChild(new Option(c.name, c.id)));
+    sel.appendChild(g2);
+  }
+  const want = S.settings.chat_style || '';
+  sel.value = [...sel.options].some(o => o.value === want) ? want : '';
+}
+async function useStyle(id, quiet) {
+  await saveSettings({chat_style: id}); fillStyles();
+  if (current && !quiet) notice(current, `之後改用「${styleName(id)}」對話方式（下一則訊息生效）。`);
+}
+
+let styleEdit = null;  // {id: 自訂策略 id 或 null（以範本為基礎，儲存時另存）}
+function styleForm(base) {
+  $('stName').value = base.custom ? base.name : (base.id ? `我的${base.name}` : '');
+  for (const [k, f] of Object.entries(S.styles.fields)) $('st_' + k).value = base[k] || f.default;
+  $('stExtra').value = base.extra || ''; styleEdit = {id: base.custom ? base.id : null};
+  $('stDelete').hidden = !styleEdit.id; $('stSaveAs').hidden = !styleEdit.id;
+  styleChanged();
+}
+function collectStyle() {
+  const st = {name: $('stName').value.trim(), extra: $('stExtra').value};
+  for (const k of Object.keys(S.styles.fields)) st[k] = $('st_' + k).value;
+  return st;
+}
+let previewTimer = null;
+function styleChanged() {
+  $('stCount').textContent = `${$('stExtra').value.length} / ${S.styles.extra_max}`;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => { $('stPreview').textContent = await api().style_preview(collectStyle()); }, 150);
+}
+function openStyle() {
+  const box = $('stFields');
+  if (!box.childElementCount) {
+    for (const [k, f] of Object.entries(S.styles.fields)) {
+      const l = document.createElement('label'); l.textContent = f.label;
+      const sel = document.createElement('select'); sel.id = 'st_' + k;
+      f.options.forEach(([v, t]) => sel.add(new Option(t, v))); sel.onchange = styleChanged;
+      l.appendChild(sel); box.appendChild(l);
+    }
+    $('stExtra').oninput = styleChanged; $('stName').oninput = styleChanged;
+  }
+  const base = $('stBase'); base.innerHTML = '';
+  S.styles.presets.forEach(p => base.add(new Option(`範本：${p.name}－${p.desc}`, p.id)));
+  customStyles().forEach(c => base.add(new Option(`我的：${c.name}`, c.id)));
+  const cur = S.settings.chat_style || roleStyle().id;
+  base.value = [...base.options].some(o => o.value === cur) ? cur : roleStyle().id;
+  base.onchange = () => {
+    const c = customStyles().find(x => x.id === base.value);
+    styleForm(c ? {...c, custom: true} : presetOf(base.value));
+  };
+  base.onchange();
+  $('styleDlg').showModal();
+}
+async function saveStyle(asNew) {
+  const st = collectStyle();
+  if (!st.name) { alert('請為這個對話方式取個名字'); $('stName').focus(); return; }
+  if (styleEdit.id && !asNew) st.id = styleEdit.id;
+  const r = await api().save_chat_style(st);
+  if (r.error) { alert(r.error); return; }
+  S.settings = r.settings; $('styleDlg').close(); fillStyles();
+  if (current) notice(current, `已儲存「${r.style.name}」並開始使用（下一則訊息生效）。`);
+}
+$('style').onchange = () => useStyle($('style').value);
+$('btnStyle').onclick = openStyle;
+$('stSave').onclick = () => saveStyle(false);
+$('stSaveAs').onclick = () => saveStyle(true);
+$('stDelete').onclick = async () => {
+  if (!styleEdit?.id || !confirm(`刪除「${$('stName').value}」？`)) return;
+  const r = await api().delete_chat_style(styleEdit.id); S.settings = r.settings; $('styleDlg').close(); fillStyles();
+  if (current) notice(current, `已刪除，之後使用「${styleName(S.settings.chat_style)}」對話方式。`);
+};
+
+// ---------- 專案 ----------
+function renderProjects() {
+  $('projects').innerHTML = '';
+  for (const p of S.projects) {
+    const d = document.createElement('div'); d.className = 'proj' + (p.path === current ? ' on' : '') + (chats[p.path]?.busy || updating[p.path] ? ' busy' : '');
+    d.dataset.path = p.path;
+    d.innerHTML = `<span class="n"></span><span class="dot" title="處理中"></span><span class="vdot" title="有新版 ADF 可以更新"></span><small></small><button class="rm" title="從清單移除（不會刪除檔案）">×</button>`;
+    d.querySelector('.vdot').hidden = !versionCache[p.path]?.button;
+    d.querySelector('.n').textContent = p.name;
+    d.querySelector('small').textContent = (PROJECT_STATE[p.state] || (() => p.state))(p.version, p.ref) + (p.modules?.length ? `・${p.modules.length} 個 Module` : '');
+    d.title = p.path;
+    d.onclick = () => selectProject(p.path);
+    d.querySelector('.rm').onclick = async ev => {
+      ev.stopPropagation(); if (!confirm(`從清單移除「${p.name}」？（不會刪除電腦上的檔案）`)) return;
+      await api().remove_project(p.path); S.projects = S.projects.filter(x => x.path !== p.path);
+      if (current === p.path) { current = null; $('title').innerText = '請選擇或加入專案'; }
+      renderProjects();
+    };
+    $('projects').appendChild(d);
+  }
+}
+
+function chatOf(path) {
+  if (!chats[path]) {
+    const el = document.createElement('div'); el.className = 'chat'; $('chats').appendChild(el);
+    chats[path] = {el, botMsg: null, busy: false, state: 'idle', log: []};
+  }
+  return chats[path];
+}
+
+async function selectProject(path) {
+  const dirty = current && current !== path ? dirtyTabs(current) : [];
+  if (dirty.length && !confirm(`這個專案有 ${dirty.length} 份文件還沒儲存（${dirty.map(t => t.data.name).join('、')}）。\n\n切換後修改會保留在這個專案的文件頁籤中，切回來可以繼續編輯或儲存。要切換專案嗎？`)) return;
+  current = path; renderProjects();
+  const p = S.projects.find(x => x.path === path);
+  $('title').innerText = p.name;
+  document.querySelectorAll('.chat').forEach(c => c.classList.remove('on'));
+  const c = chatOf(path); c.el.classList.add('on'); setState(c.state);
+  if (!c.el.childElementCount) welcome(p);
+  loadGlossary(); loadStatus(); loadGit(); loadClips(); renderDoc(); refreshGitNag(path);
+}
+
+function welcome(p) {
+  const who = S.settings.user_name ? `${S.settings.user_name}，` : '';
+  const text = p.state === 'installed'
+    ? `${who}你好！我是小 A，這個專案（${p.name}，ADF v${p.version}）的助手。\n\n` +
+      `- 右側「**進度**」與「**待確認**」直接讀專案資料，不經 AI。\n` +
+      `- 不熟悉的 ADF 名詞會加上虛線，**滑過**看解釋、**點一下**到詞彙表。\n` +
+      `- 想做什麼用自己的話說就好，我會幫你對應成 ADF 的說法，並說明下一步由誰處理。\n\n` +
+      `可以先點下方「**專案現況**」或「**ADF 入門導覽**」。`
+    : `這個資料夾${PROJECT_STATE[p.state] ? '「' + PROJECT_STATE[p.state](p.version) + '」' : ''}，進度與待確認功能需要已安裝 ADF 的專案。仍然可以問 AI 一般問題。`;
+  addBot(p.path, text, true);
+}
+
+// ---------- 對話 ----------
+function setState(s) {
+  $('robot').setAttribute('class', s); $('status').innerText = STATE_TEXT[s] || s;
+  const busy = chats[current]?.busy;
+  $('sendBtn').disabled = !!busy || !!updating[current]; $('btnStop').disabled = !busy;
+}
+function addEl(path, cls, text, html) {
+  const c = chatOf(path); const d = document.createElement('div'); d.className = cls;
+  if (html !== undefined) d.innerHTML = html; else d.textContent = text;
+  c.el.appendChild(d); c.el.scrollTop = 1e9; return d;
+}
+function addBot(path, text, noclip) {
+  const d = addEl(path, 'msg bot', '', md(text)); d.dataset.raw = text; markTerms(d); linkify(d, path);
+  if (noclip) d.classList.add('noclip'); else clipControls(d, path);
+  chatOf(path).log.push({who: 'AI', text}); return d;
+}
+function addUser(path, text, bg) {
+  chatOf(path).lastUser = text; const d = addEl(path, 'msg user', text);
+  if (bg) { const n = document.createElement('small'); n.className = 'bgnote'; n.textContent = `＋ 背景：${bg.n} 則釘選補充詞`; d.appendChild(n); }
+  chatOf(path).log.push({who: S.settings.user_name || '我', text: bg ? bg.text + '\n\n' + text : text});
+}
+function notice(path, text) { addEl(path, 'notice', text); chatOf(path).log.push({who: '系統', text}); }
+
+async function send(text) {
+  if (!current || !text.trim()) return;
+  const c = chatOf(current); if (c.busy) return;
+  if (updating[current]) { notice(current, '正在更新 ADF，完成後才能送出訊息。'); return; }
+  const bg = c.background; addUser(current, text, bg); c.botMsg = null;
+  c.busy = true; renderProjects(); setState('thinking');
+  const r = await api().send(current, bg ? bg.text + '\n\n---\n\n' + text : text);
+  if (r.ok && bg) c.background = null;
+  if (r.auth) {
+    c.busy = false; renderProjects(); setState('idle');
+    notice(current, '這則訊息還沒送出：目前選的 AI 尚未登入。登入後可以一鍵重新送出。');
+    showLogin(r.auth, {text, project: current});
+  } else if (r.error) { c.busy = false; renderProjects(); notice(current, '⚠ ' + r.error); setState('error'); }
+}
+
+let renderTimer = null;
+function renderStreaming(c) {
+  if (renderTimer) return;
+  renderTimer = requestAnimationFrame(() => {
+    renderTimer = null; if (!c.botMsg) return;
+    c.botMsg.innerHTML = md(c.botMsg.dataset.raw); c.el.scrollTop = 1e9;
+  });
+}
+
+window.onAgentEvent = e => {
+  if (e.type === 'job') return onJob(e);
+  const path = e.project, c = chatOf(path);
+  switch (e.type) {
+    case 'state':
+      c.state = e.state; if (path === current) setState(e.state); break;
+    case 'delta':
+      if (!c.botMsg) { c.botMsg = addEl(path, 'msg bot', ''); c.botMsg.dataset.raw = ''; }
+      c.botMsg.dataset.agent = c.botMsg.dataset.agent || S.settings.agent; c.botMsg.dataset.q = c.lastUser || '';
+      c.botMsg.dataset.raw += e.text; renderStreaming(c); break;
+    case 'text_end':
+      if (c.botMsg) { c.botMsg.innerHTML = md(c.botMsg.dataset.raw); markTerms(c.botMsg); linkify(c.botMsg, path); clipControls(c.botMsg, path); c.log.push({who: 'AI', text: c.botMsg.dataset.raw}); }
+      c.botMsg = null; break;
+    case 'text': c.botMsg = null; addBot(path, e.text); break;
+    case 'tool': if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path}); addEl(path, 'tool', `⚙ ${e.name}：${e.summary}`); break;
+    case 'notice': if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path}); notice(path, e.text); break;
+    case 'permission': permissionCard(path, e); break;
+    case 'question': questionCard(path, e); break;
+    case 'result':
+      if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path});
+      c.busy = false; renderProjects(); if (path === current) setState(c.state);
+      if (!e.ok) notice(path, `⚠ ${e.error || '執行失敗'}`);
+      if (e.auth) showLogin(S.settings.agent, {text: c.lastUser, project: path}, true);
+      else if (e.cost_usd) addEl(path, 'tool', `完成（約 US$${e.cost_usd.toFixed(4)}；使用訂閱登入時算在訂閱額度內）`);
+      if (path === current) { loadStatus(true); refreshGitNag(path); if (lastPanelTab === 'git') loadGit(); }
+      break;
+  }
+};
+
+// ---- AI 操作授權（role／ask／auto，規則在 agents/runner.py）----
+const APPROVAL_TEXT = {
+  ask: '只有讀取類的指令自動通過，其他每次都會先問你。',
+  auto: '一般指令與修改檔案（需開啟「允許修改檔案」）自動通過；危險操作仍會先問你，禁止的操作一律拒絕。',
+};
+const effectiveApproval = () => {
+  const m = S.settings.approval_mode || 'role';
+  return m === 'role' ? (S.approval.role_map[S.settings.role] || 'ask') : (m === 'auto' ? 'auto' : 'ask');
+};
+function fillApproval() {
+  const sel = $('approval'), roleMode = S.approval.role_map[S.settings.role] || 'ask';
+  sel.innerHTML = '';
+  for (const [k, v] of Object.entries(S.approval.modes))
+    sel.add(new Option(k === 'role' ? `${v}（${S.roles[S.settings.role] || '未設定'}：${S.approval.modes[roleMode]}）` : v, k));
+  sel.value = S.settings.approval_mode || 'role';
+  $('approvalHint').textContent = APPROVAL_TEXT[effectiveApproval()];
+}
+
+function permissionCard(path, e) {
+  chatOf(path).botMsg = null;
+  const c = addEl(path, 'card', '', `<h4>AI 想要${TOOL_TEXT[e.tool] || '執行 ' + esc(e.tool)}，是否允許？</h4><p class="perm-why" hidden></p><code></code>`);
+  c.querySelector('code').textContent = e.summary;
+  if (e.reason) { const w = c.querySelector('.perm-why'); w.hidden = false; w.textContent = '⚠ ' + e.reason; }
+  for (const [v, label] of [['allow', '允許這一次'], ['deny', '拒絕']]) {
+    const b = document.createElement('button'); b.textContent = label; if (v === 'allow') b.className = 'primary';
+    b.onclick = () => { c.classList.add('done'); c.querySelectorAll('button').forEach(x => x.disabled = true); addEl(path, 'tool', `你選擇：${label}`); api().answer(e.id, v); };
+    c.appendChild(b); c.append(' ');
+  }
+}
+
+function questionCard(path, e) {
+  chatOf(path).botMsg = null;
+  const answers = {}; const c = addEl(path, 'card q', '');
+  const done = () => {
+    c.classList.add('done'); c.querySelectorAll('button:not(.clipbtn),input').forEach(x => x.disabled = true);
+    if (e.followup) send(Object.entries(answers).map(([q, a]) => `${q}：${a}`).join('\n'));
+    else api().answer(e.id, answers);
+  };
+  for (const q of e.questions) {
+    const h = document.createElement('h4'); h.textContent = q.question; c.appendChild(h);
+    const pick = label => {
+      answers[q.question] = label;
+      c.querySelectorAll(`[data-q="${CSS.escape(q.question)}"]`).forEach(x => x.classList.toggle('primary', x.dataset.label === label));
+      if (Object.keys(answers).length === e.questions.length) done();
+    };
+    const opts = q.options || [], recIdx = Math.max(0, opts.findIndex(o => /推薦|建議|recommend/i.test(o.label)));
+    opts.forEach((o, i) => {
+      const b = document.createElement('button'); b.className = 'opt'; b.dataset.q = q.question; b.dataset.label = o.label;
+      b.innerHTML = '<span></span><small></small>'; b.querySelector('span').textContent = o.label; b.querySelector('small').textContent = o.description || '';
+      b.onclick = () => pick(o.label);
+      if (i !== recIdx) { c.appendChild(b); return; }
+      const row = document.createElement('div'); row.className = 'optrow'; row.appendChild(b);
+      const s = document.createElement('button'); s.type = 'button'; s.className = 'clipbtn'; s.textContent = '存'; s.title = '把這個建議存成補充詞';
+      s.onclick = () => openClip(path, {text: o.label + (o.description ? '：' + o.description : ''), source: 'option',
+                                         agent: S.settings.agent, question: q.question});
+      row.appendChild(s); c.appendChild(row);
+    });
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = '<input placeholder="都不是？輸入自己的回答" style="flex:1"> <button>用這個回答</button>';
+    row.style.display = 'flex'; row.style.gap = '6px'; row.style.marginTop = '4px';
+    row.querySelector('button').onclick = () => { const v = row.querySelector('input').value.trim(); if (v) pick(v); };
+    c.appendChild(row);
+  }
+}
+
+// ---------- 進度 ----------
+const STAGE_TEXT = {done: '完成', review: '審查中', failed: '失敗', na: '不適用', pending: '未開始'};
+const SINCE_TEXT = {done: '完成', review: '送審', failed: '標為失敗', na: '標為不適用'};
+const activityCache = {}, progFilter = {}, openNodes = {};
+const fmtTime = iso => { if (!iso) return ''; const d = new Date(iso);
+  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const commitTip = c => `${c.subject}\n${c.author} <${c.email}>・${fmtTime(c.time)}・${c.short}`;
+
+async function loadStatus(quiet) {
+  if (!current) return;
+  const path = current, box = $('tab-status');
+  if (!quiet) box.innerHTML = '<p class="mute">讀取進度中（執行專案的 report.mjs）…</p>';
+  const r = await api().project_status(path);
+  if (path !== current) return;
+  statusCache[path] = r;
+  const pi = S.projects.findIndex(x => x.path === path); if (pi >= 0 && r.info) { S.projects[pi] = r.info; renderProjects(); }
+  if (r.error) { box.innerHTML = `<p>⚠ </p>`; box.querySelector('p').append(r.error); renderIssues(); return; }
+  const t = r.report.totals, v = t.verdicts || {};
+  const f = progFilter[path] || (progFilter[path] = {q: '', cur: '', done: '', verdict: '', sort: ''});
+  const labels = [...new Map(r.report.modules.flatMap(m => m.stages).map(s => [s.key, s.label])).entries()];
+  const opts = (sel, first) => `<option value="">${first}</option>` + labels.map(([k, l]) => `<option value="${esc(k)}"${sel === k ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  box.innerHTML = `
+    <div id="adfVer" class="ver"></div>
+    <div class="sum"><div><b>${t.percent ?? '—'}%</b><small>整體完成</small></div><div><b>${t.modules}</b><small>Module</small></div>
+      <div><b style="color:var(--bad)">${v.BLOCKED || 0}</b><small>被阻擋</small></div><div><b style="color:var(--warn)">${v.HUMAN_REQUIRED || 0}</b><small>待人確認</small></div><div><b style="color:var(--ok)">${v.READY || 0}</b><small>可結案</small></div></div>
+    <div id="projLast" class="last mute"></div>
+    <div class="btnrow"><button id="rpIn">開啟完整報表</button><button id="rpOut">用瀏覽器開啟</button><button id="rpRe">重新整理</button></div>
+    <div class="query">
+      <input id="qText" placeholder="搜尋 Module ID、名稱或工作標題" value="${esc(f.q)}">
+      <div class="qrow">
+        <label>目前節點<select id="qCur">${opts(f.cur, '全部')}<option value="__none"${f.cur === '__none' ? ' selected' : ''}>全部完成</option></select></label>
+        <label>已完成節點<select id="qDone">${opts(f.done, '不限')}</select></label>
+      </div>
+      <div class="qrow">
+        <label>結論<select id="qVerdict"><option value="">全部</option>${Object.entries({READY: '可以結案', HUMAN_REQUIRED: '等待人確認', BLOCKED: '被阻擋', FATAL: '檢查失敗'}).map(([k, l]) => `<option value="${k}"${f.verdict === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>排序<select id="qSort"><option value="">原始順序</option><option value="recent"${f.sort === 'recent' ? ' selected' : ''}>最後異動（新到舊）</option><option value="percent"${f.sort === 'percent' ? ' selected' : ''}>完成度（低到高）</option></select></label>
+      </div>
+      <div id="qCount" class="mute"></div>
+    </div>
+    <div id="mods"></div><p class="mute">資料時間：${esc(r.report.generated_at ? fmtTime(r.report.generated_at) : '')}（不建立快照、不修改專案）</p>`;
+  const bind = (id, k, ev = 'onchange') => { $(id)[ev] = () => { f[k] = $(id).value; renderMods(); }; };
+  bind('qText', 'q', 'oninput'); bind('qCur', 'cur'); bind('qDone', 'done'); bind('qVerdict', 'verdict'); bind('qSort', 'sort');
+  $('rpIn').onclick = () => openReport(false); $('rpOut').onclick = () => openReport(true); $('rpRe').onclick = () => loadStatus();
+  renderMods(); renderIssues(); loadActivity(path); renderVersion(path); loadVersion(path);
+}
+
+async function loadActivity(path) {
+  const a = await api().module_activity(path);
+  activityCache[path] = a;
+  if (path === current && $('mods')) renderMods();
+}
+
+function renderMods() {
+  const path = current, r = statusCache[path]; if (!r?.report || !$('mods')) return;
+  const f = progFilter[path], act = activityCache[path] || {}, ma = act.modules || {};
+  const pl = $('projLast');
+  if (!act.git) pl.textContent = act.git === false ? '' : '讀取最後異動中…';
+  else if (act.error) pl.textContent = '⚠ 無法讀取 git 紀錄：' + act.error;
+  else {
+    pl.textContent = act.project ? `專案最後異動：${fmtTime(act.project.time)}・${act.project.author}` : '專案還沒有任何提交';
+    if (act.project) pl.title = commitTip(act.project);
+    if (act.shallow) pl.textContent += '（淺層 clone，較早的時間可能不完整）';
+  }
+  const q = f.q.trim().toLowerCase();
+  let list = r.report.modules.filter(m =>
+    (!q || [m.id, m.name, m.title].some(x => (x || '').toLowerCase().includes(q))) &&
+    (!f.cur || (f.cur === '__none' ? !m.current_key : m.current_key === f.cur)) &&
+    (!f.done || m.stages.some(s => s.key === f.done && s.state === 'done')) &&
+    (!f.verdict || m.verdict === f.verdict));
+  const ts = m => Date.parse(ma[m.id]?.last?.time || '') || 0;  // 帶時區的時間要換成時間點再比，不能比字串
+  if (f.sort === 'recent') list = [...list].sort((a, b) => ts(b) - ts(a));
+  if (f.sort === 'percent') list = [...list].sort((a, b) => (a.percent ?? 0) - (b.percent ?? 0));
+  $('qCount').textContent = list.length === r.report.modules.length ? '' : `符合 ${list.length} / ${r.report.modules.length} 個 Module`;
+  const box = $('mods'); box.innerHTML = '';
+  if (!list.length) box.innerHTML = '<p class="mute">沒有符合條件的 Module。</p>';
+  for (const m of list) {
+    const d = document.createElement('div'); d.className = 'mod'; d.dataset.id = m.id;
+    d.innerHTML = `<div class="top"><span class="name"></span><span class="tag gray"></span><span class="tag ${esc(m.verdict)}">${esc(m.verdict_text || '')}</span></div>
+      <div class="mute id"></div><div class="bar"><i style="width:${m.percent || 0}%"></i></div>
+      <div class="stages">${m.stages.map(s => `<i class="${esc(s.state)}${s.key === m.current_key ? ' cur' : ''}" title="${esc(s.label)}：${esc(STAGE_TEXT[s.state] || s.state)}"></i>`).join('')}</div>
+      <div class="last mute"></div>
+      <div class="why"></div><div class="nodes" hidden></div>
+      <div class="btnrow" style="margin:6px 0 0"><button class="nd">查看節點</button><button class="ask">問 AI 這個 Module</button><button class="iss">看待確認事項</button></div>`;
+    d.querySelector('.name').textContent = m.name || m.id;
+    d.querySelector('.tag.gray').textContent = m.work_type + (m.intents.length ? '＋' + m.intents.join('、') : '');
+    const doneN = m.done ?? m.stages.filter(s => s.state === 'done').length, totalN = m.total ?? m.stages.length;
+    d.querySelector('.id').textContent = `${m.id}・完成 ${doneN}/${totalN} 個節點（${m.percent ?? 0}%）・目前：${m.current || '全部完成'}`;
+    const info = ma[m.id], last = d.querySelector('.last');
+    if (info?.last?.boundary) { last.textContent = `最後異動：無法確定（淺層 clone 只保留 ${fmtTime(info.last.time)} 之後的紀錄）`; last.title = '淺層 clone 的起點提交看起來「新增了所有檔案」，作者與時間不代表真正的異動。可以請工程師執行 git fetch --unshallow 取得完整紀錄。'; }
+    else if (info?.last) { last.textContent = `最後異動：${fmtTime(info.last.time)}・${info.last.author}`; last.title = commitTip(info.last); }
+    else if (act.git && !act.error) last.textContent = '最後異動：尚未提交到 git';
+    if (info?.local_changes) {
+      const b = document.createElement('span'); b.className = 'local'; b.textContent = `本機 ${info.local_changes} 個檔案未提交`;
+      b.title = '這些修改還在這台電腦上，提交並推送前其他人看不到'; last.append(' ', b);
+    }
+    const why = d.querySelector('.why');
+    if (m.next) {
+      why.textContent = `建議下一步：${m.next_label || m.next}・${m.who || ''}`;
+      const sub = document.createElement('div'); sub.className = 'mute';
+      sub.textContent = `${m.next_reason_text || ''}（ADF Skill：${m.next}）`; why.appendChild(sub);
+    }
+    d.querySelector('.ask').onclick = async () => send(await api().module_prompt(m.id));
+    d.querySelector('.iss').onclick = () => { showTab('issues'); $('issueFilter').value = m.id; renderIssues(); };
+    d.querySelector('.nd').onclick = () => toggleNodes(path, m, d);
+    markTerms(d.querySelector('.why')); markTerms(d.querySelector('.top'));
+    box.appendChild(d);
+    if (openNodes[path + '|' + m.id]) toggleNodes(path, m, d, true);
+  }
+}
+
+async function toggleNodes(path, m, d, keep) {
+  const box = d.querySelector('.nodes'), btn = d.querySelector('.nd'), k = path + '|' + m.id;
+  if (!keep && !box.hidden) { box.hidden = true; btn.textContent = '查看節點'; delete openNodes[k]; return; }
+  openNodes[k] = true; box.hidden = false; btn.textContent = '收合節點';
+  box.innerHTML = '<p class="mute">讀取節點歷程中（manifest 的 git 紀錄）…</p>';
+  const t = await api().module_timeline(path, m.id);
+  if (!d.isConnected) return;
+  if (t.error) { box.innerHTML = '<p></p>'; box.querySelector('p').textContent = '⚠ ' + t.error; return; }
+  box.innerHTML = '';
+  for (const s of t.stages) {
+    const row = document.createElement('div'); const isCur = s.key === m.current_key;
+    row.className = `node ${s.state}${isCur ? ' cur' : ''}`;
+    row.innerHTML = '<span class="ic"></span><span class="lb"></span><span class="st"></span><span class="when"></span>';
+    row.querySelector('.ic').textContent = isCur ? '▶' : {done: '✓', review: '…', failed: '✕', na: '—'}[s.state] || '○';
+    row.querySelector('.lb').textContent = s.label;
+    row.querySelector('.st').textContent = isCur ? '目前' : (STAGE_TEXT[s.state] || s.state);
+    const w = row.querySelector('.when');
+    if (s.state !== 'pending' && s.local_only) { w.textContent = '本機已更新，尚未提交'; w.classList.add('local'); }
+    else if (s.state !== 'pending' && s.since?.boundary) { w.textContent = '完成時間無法確定（淺層 clone）'; w.title = commitTip(s.since); }
+    else if (s.state !== 'pending' && s.since) { w.textContent = `${SINCE_TEXT[s.state] || '更新'} ${fmtTime(s.since.time)}・${s.since.author}`; w.title = commitTip(s.since); }
+    box.appendChild(row);
+    if (isCur) {
+      const n = document.createElement('div'); n.className = 'node-next';
+      n.innerHTML = '<span></span> <button class="link">問 AI 這個節點要做什麼</button>';
+      n.querySelector('span').textContent = `${m.who || ''}${s.skill ? `（ADF Skill：${s.skill}）` : ''}`;
+      n.querySelector('button').onclick = () => send(`Module「${m.id}」目前在「${s.label}」節點。請用白話說明這個節點要完成什麼、需要誰做什麼、完成的判斷標準，以及建議使用的 ADF Skill。`);
+      markTerms(n.querySelector('span')); box.appendChild(n);
+    }
+  }
+  if (!t.git) box.insertAdjacentHTML('beforeend', '<p class="mute">這個資料夾不是 Git repository，無法顯示完成時間。</p>');
+  else if (t.shallow) box.insertAdjacentHTML('beforeend', '<p class="mute">淺層 clone：只保留部分歷史，較早完成的節點無法確定時間。</p>');
+}
+async function openReport(external) {
+  notice(current, '正在產生報表網頁（report.mjs --out，離線單檔）…');
+  const r = await api().open_report(current, external);
+  if (r.error) notice(current, '⚠ 報表產生失敗：' + r.error);
+}
+
+// ---------- 待確認 ----------
+function renderIssues() {
+  const box = $('tab-issues'), r = statusCache[current];
+  if (!r || r.error || !r.issues) { box.innerHTML = '<p class="mute">沒有資料。</p>'; $('issueCount').textContent = ''; return; }
+  const open = r.issues.filter(i => !i.responses.length).length;
+  $('issueCount').textContent = open || '';
+  const keep = $('issueFilter')?.value || '';
+  box.innerHTML = `<select id="issueFilter" class="filter"><option value="">全部 Module（${r.issues.length} 項，尚未回應 ${open} 項）</option>${r.report.modules.map(m => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join('')}</select>
+    <p class="mute">這裡列出結案預檢沒過、需要人知道或決定的事。看不懂可以按「請 AI 白話解釋」；決定後按「我要回應」留下紀錄。</p><div id="issueList"></div>`;
+  $('issueFilter').value = keep; $('issueFilter').onchange = renderIssues;
+  for (const it of r.issues.filter(i => !keep || i.module === keep)) {
+    const d = document.createElement('div'); d.className = 'issue';
+    d.innerHTML = `<div class="meta"><span class="tag ${esc(it.level)}">${LEVEL_TEXT[it.level] || esc(it.level)}</span><span class="m"></span><code class="code"></code></div>
+      <div class="t"></div><ul></ul><div class="resps"></div>
+      <div class="acts"><button class="explain">請 AI 白話解釋</button><button class="reply primary">我要回應</button></div>`;
+    d.querySelector('.m').textContent = it.module; d.querySelector('.code').textContent = it.code;
+    d.querySelector('.t').textContent = it.title;
+    for (const x of it.detail) { const li = document.createElement('li'); li.textContent = x; d.querySelector('ul').appendChild(li); }
+    for (const rs of it.responses) {
+      const p = document.createElement('div'); p.className = 'resp';
+      p.textContent = `${rs.author}（${S.roles[rs.role] || rs.role}）${rs.time.replace('T', ' ').slice(0, 16)}：${S.decisions[rs.decision] || rs.decision}${rs.note ? '－' + rs.note : ''}`;
+      if (rs.quotes?.length) {
+        const t = document.createElement('span'); t.className = 'tag aiq'; t.textContent = '含 AI 摘錄';
+        t.title = `補充說明中有 ${rs.quotes.length} 段摘自 AI 回覆（${rs.quotes.map(q => `${agentLabel(q.agent)} ${fmtShort(q.time)}`).join('、')}），由 ${rs.author} 採用`;
+        p.append(' ', t);
+      }
+      d.querySelector('.resps').appendChild(p);
+    }
+    d.querySelector('.explain').onclick = async () => send(await api().issue_prompt(it));
+    d.querySelector('.reply').onclick = () => respond(it);
+    markTerms(d.querySelector('.t')); markTerms(d.querySelector('ul')); markTerms(d.querySelector('.meta'));
+    linkify(d.querySelector('ul'), current, it.base);
+    $('issueList').appendChild(d);
+  }
+}
+
+function respond(it) {
+  if (!S.settings.user_name) { alert('請先在左下角填寫你的名字，回應會以名字記錄，讓團隊知道是誰決定的。'); $('userName').focus(); return; }
+  $('respIssue').textContent = `${it.module}・${it.code}：${it.title}`;
+  $('respChoices').innerHTML = Object.entries(S.decisions).map(([k, v], i) => `<label><input type="radio" name="dec" value="${k}" ${i ? '' : 'checked'}> ${esc(v)}</label>`).join('');
+  $('respNote').value = ''; respQuotes = []; $('respClipQ').value = ''; respClipFor = it; renderRespClips();
+  $('respDlg').onclose = async () => {
+    if ($('respDlg').returnValue !== 'ok') return;
+    const dec = document.querySelector('input[name=dec]:checked').value, note = $('respNote').value;
+    const quotes = respQuotes.filter(q => note.includes(q.mark)).map(({source, agent, time}) => ({source, agent, time}));
+    const r = await api().save_response(current, it, dec, note, quotes);
+    if (r.error) { alert(r.error); return; }
+    notice(current, `已記錄回應：${it.module} ${it.code} → ${S.decisions[dec]}（.adf-desktop/responses.jsonl）`);
+    it.responses.push(r.record); renderIssues();
+    if ($('respAsk').checked) send(r.followup);
+  };
+  $('respDlg').returnValue = ''; $('respDlg').showModal();
+}
+
+// ---------- ADF 版本與更新（設計 12.1）----------
+const versionCache = {}, updating = {}, updateDone = {};
+let upJob = null;  // {path, job, tag, running}
+const VER_ICON = {latest: '✅', newer: '⬆', to_final: '⬆', pre_ahead: 'ℹ', ahead: 'ℹ', needs_sop: '⚠', unknown: '⚠', no_tags: '⚠', error: '⚠'};
+
+async function checkVersions() {  // 啟動時依序檢查（tag 清單有快取，只連線一次），有新版的專案在清單加小點
+  for (const p of S.projects.filter(x => x.state === 'installed')) {
+    if (!versionCache[p.path]) versionCache[p.path] = await api().adf_version(p.path);
+  }
+  renderProjects();
+}
+async function loadVersion(path, refresh) {
+  if (refresh && $('adfVer') && path === current) $('adfVer').querySelector('.vmsg')?.replaceChildren('重新檢查中…');
+  versionCache[path] = await api().adf_version(path, !!refresh);
+  renderProjects(); if (path === current) renderVersion(path);
+}
+function renderVersion(path) {
+  const box = $('adfVer'), v = versionCache[path]; if (!box || path !== current) return;
+  if (!v) { box.innerHTML = '<span class="mute">ADF 版本檢查中…</span>'; return; }
+  if (!v.installed) { box.hidden = true; return; }
+  box.hidden = false;
+  const run = v.button && v.can_run;
+  box.className = 'ver ' + (v.button ? 'has-new' : v.status === 'needs_sop' ? 'warn' : '');
+  box.innerHTML = `<div class="vline"><span class="vpair">${verPair(v)}</span>
+      <span class="vbtns">${run ? `<button type="button" class="primary" id="verGo"></button>` : ''}<button type="button" id="verRe" title="不使用 6 小時內的快取，重新查詢可用的版本">重新檢查</button></span></div>
+    <div class="vmsg"></div>${v.button && !v.can_run ? '<div class="vnote"></div>' : ''}
+    <div class="vfoot"><label class="toggle" title="把 -beta／-rc 測試版也列入比較（只建議在測試專案使用）"><input type="checkbox" id="verPre"> 顯示測試版</label><span class="vlinks"></span><span class="vtime mute"></span></div>`;
+  box.querySelector('.vmsg').textContent = `${VER_ICON[v.status] || ''} ${v.message || ''}`.trim();
+  if (v.button && !v.can_run) box.querySelector('.vnote').textContent = '🔒 ' + (v.run_note || '需要由工程師執行更新');
+  if (run) { $('verGo').textContent = v.updating || updating[path] ? '更新中…' : v.button; $('verGo').disabled = !!(v.updating || updating[path]); $('verGo').onclick = () => startUpdate(path); }
+  $('verRe').onclick = () => loadVersion(path, true);
+  $('verPre').checked = !!S.settings.show_prerelease;
+  $('verPre').onchange = async () => { await saveSettings({show_prerelease: $('verPre').checked}); for (const k in versionCache) delete versionCache[k]; loadVersion(path); checkVersions(); };
+  const links = box.querySelector('.vlinks');
+  const link = (text, url) => { const a = document.createElement('a'); a.href = '#'; a.textContent = text; a.onclick = ev => { ev.preventDefault(); api().open_external(url); }; links.appendChild(a); };
+  if (v.notes_url && v.other) link(`${v.other} 版本說明`, v.notes_url);
+  if (v.sop_url) link('升級 SOP', v.sop_url);
+  const t = v.checked_at ? fmtTime(v.checked_at) : '';
+  box.querySelector('.vtime').textContent = v.offline ? (t ? `無法連線，以上為 ${t} 的結果` : '無法連線到版本來源') : (t ? `檢查時間 ${t}` : '');
+  if (v.offline && v.error) box.querySelector('.vtime').title = v.error;
+}
+
+function verPair(v) {  // 「目前 vX → 更新到 vY」；不能更新時也列出比較的版本
+  const cur = `目前 <b>${esc(v.current || '未知')}</b>`, o = v.other ? `<b>${esc(v.other)}</b>` : '';
+  if (!o) return `ADF ${cur}`;
+  if (v.button) return `ADF ${cur} → 更新到 ${o}`;
+  if (v.status === 'needs_sop') return `ADF ${cur} → 新版 ${o}（不能一鍵更新）`;
+  return `ADF ${cur}・${v.status === 'pre_ahead' ? '最新正式版' : '可取得的最新版本'} ${o}`;
+}
+
+function upDialog({title, body, log, result, buttons}) {
+  $('upTitle').textContent = title;
+  if (body !== undefined) { $('upBody').innerHTML = ''; if (body) $('upBody').append(body); }
+  if (log !== undefined) { $('upLog').hidden = !log; if (log === 'reset') $('upLog').textContent = ''; }
+  if (result !== undefined) { $('upResult').hidden = !result; $('upResult').innerHTML = ''; if (result) $('upResult').append(result); }
+  const acts = $('upActs'); acts.innerHTML = '';
+  for (const [label, fn, cls] of buttons || []) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (cls) b.className = cls;
+    b.onclick = fn; acts.appendChild(b);
+  }
+  if (!$('updDlg').open) $('updDlg').showModal();
+}
+const frag = html => document.createRange().createContextualFragment(html);
+$('updDlg').addEventListener('cancel', ev => { if (upJob?.running) ev.preventDefault(); });  // 更新中不能按 Esc 關閉
+
+async function startUpdate(path, preview) {
+  const v = versionCache[path]; if (!v?.button) return;
+  const tag = v.target, p = S.projects.find(x => x.path === path);
+  upDialog({title: '更新 ADF：檢查中…', body: frag('<p class="mute">確認目前沒有 AI 在處理、Skill 目錄沒有未提交的修改，並執行 VERIFY…</p>'), log: false, result: false, buttons: [['取消', () => $('updDlg').close()]]});
+  const chk = preview ? {ok: true} : await api().adf_update_check(path, tag);
+  if (!chk.ok) {
+    const ul = document.createElement('ul'); ul.className = 'up-reasons';
+    for (const r of chk.reasons || []) {
+      const li = document.createElement('li'); li.textContent = r.text;
+      if (r.detail) { const pre = document.createElement('pre'); pre.textContent = r.detail; li.appendChild(pre); }
+      ul.appendChild(li);
+    }
+    const f = frag('<p>目前不能更新，原因：</p>'); f.append(ul);
+    f.append(frag('<p class="mute">處理後再按一次更新。如果不確定怎麼處理，請把這個畫面給工程師看。</p>'));
+    upDialog({title: '更新 ADF：目前不能更新', body: f, buttons: [['關閉', () => $('updDlg').close(), 'primary']]});
+    return;
+  }
+  const f = frag(`<div class="up-proj mute"></div><div class="up-ver">目前 <b class="cv"></b> → 更新到 <b class="tv"></b></div>
+    <ul class="up-list">
+      <li>會改：<code>.claude/skills</code>／<code>.agents/skills</code> 下的 <code>adf-*</code> Skill 與 <code>skills-lock.json</code>。不改 <code>standards/</code>、<code>modules/</code>、<code>.adf/</code>，也不改核准狀態。</li>
+      <li>執行 ADF 官方更新腳本（下載自 <span class="tg"></span> 版本）：先備份到專案外，失敗會自動還原。過程需要網路（GitHub 與 npm），約需一到數分鐘。</li>
+      <li><b>更新後要提交到 git</b>，團隊拉取後才會一致；App 不代為提交。</li>
+      <li>更新後這個專案的 AI 對話會重新開始（Skill 已改變）。</li>
+    </ul>
+    ${v.target_pre ? '<p class="warn-line">⚠ 目標是測試版，只建議在測試專案或分支使用；正式版發布後請再更新一次。</p>' : ''}
+    <p class="up-links"></p>`);
+  f.querySelector('.up-proj').textContent = `專案：${p?.name || ''}`;
+  f.querySelector('.cv').textContent = v.current; f.querySelector('.tv').textContent = tag; f.querySelector('.tg').textContent = tag;
+  if (v.notes_url) { const a = document.createElement('a'); a.href = '#'; a.textContent = `${tag} 版本說明（${v.notes_url.split('/').slice(-3).join('/')}）`; a.onclick = ev => { ev.preventDefault(); api().open_external(v.notes_url); }; f.querySelector('.up-links').appendChild(a); }
+  upDialog({title: '更新 ADF', body: f, log: false, result: false,
+            buttons: [['取消', () => $('updDlg').close()], [v.button, () => runUpdate(path, tag), 'primary']]});
+}
+
+async function runUpdate(path, tag) {
+  upDialog({title: `更新 ADF 到 ${tag}`, body: frag('<p class="mute">再次檢查後開始執行…</p>'), log: 'reset', result: false, buttons: [['更新中…', null]]});
+  $('upActs').querySelector('button').disabled = true;
+  upJob = {path, tag, running: true};
+  updating[path] = true; renderProjects(); if (path === current) setState(chatOf(path).state);
+  const r = await api().adf_update(path, tag);
+  if (!r.ok) {
+    upJob = null; delete updating[path]; renderProjects(); if (path === current) setState(chatOf(path).state);
+    const ul = document.createElement('ul'); ul.className = 'up-reasons';
+    for (const x of r.reasons || []) { const li = document.createElement('li'); li.textContent = x.text; ul.appendChild(li); }
+    const f = frag('<p>沒有執行更新：</p>'); f.append(ul);
+    upDialog({title: '更新 ADF：沒有執行', body: f, log: false, buttons: [['關閉', () => $('updDlg').close(), 'primary']]});
+    return;
+  }
+  upJob.job = r.job;
+  $('upBody').innerHTML = '<p class="up-run">更新中，請不要關閉 App…</p>';
+  notice(path, `開始更新 ADF 到 ${tag}（更新期間暫停送出訊息）。`);
+}
+
+function onJob(e) {
+  if (e.kind !== 'adf_update') return;
+  const mine = upJob && upJob.job === e.job, log = $('upLog');
+  if (e.phase === 'start' && mine) { log.hidden = false; log.textContent = ''; }
+  if (e.phase === 'line' && mine) {
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    log.textContent += e.text + '\n'; if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+  if (e.phase !== 'end') return;
+  const path = e.project; delete updating[path];
+  if (e.info) { const i = S.projects.findIndex(x => x.path === path); if (i >= 0) S.projects[i] = e.info; }
+  delete versionCache[path]; delete glossaries[path];
+  if (e.ok) {
+    updateDone[path] = {tag: e.tag, msg: e.commit_message};
+    const c = chatOf(path); c.botMsg = null;
+    notice(path, `ADF 已更新到 ${e.tag}。這個專案的 AI 連線已關閉，下一則訊息會開始新的對話。` +
+                 (e.changes ? `本機有 ${e.changes} 個檔案變更，請提交到 git（建議訊息：${e.commit_message}）。` : ''));
+  } else notice(path, `⚠ ADF 更新沒有完成（${e.tag}）。完整記錄：${e.log}`);
+  loadVersion(path);
+  if (path === current) { setState(chatOf(path).state); loadStatus(true); loadGlossary(); loadGit(); }
+  renderProjects();
+  if (!mine) return;
+  upJob.running = false;
+  const RES = {
+    ok: '✅ 已更新到 <b></b>，並通過 VERIFY。',
+    restored: '⚠ 更新失敗，官方腳本已自動還原成更新前的版本。',
+    restore_failed: '❌ 更新失敗，而且自動還原沒有完成。請立刻找工程師處理（記錄中有備份位置），先不要提交這些變更。',
+    not_started: '⚠ 無法開始更新（下載或啟動官方腳本失敗），專案沒有被修改。',
+    failed: '⚠ 更新沒有完成。官方腳本在寫入前停止，或已自動還原；請看記錄最後幾行。',
+  };
+  const f = frag(`<p>${RES[e.outcome] || RES.failed}</p>`);
+  if (e.ok) {
+    f.querySelector('b').textContent = e.tag;
+    f.append(frag(`<p>接下來：請把 <code>skills-lock.json</code> 與 Skill 目錄提交到 git${e.changes ? `（本機有 ${e.changes} 個檔案變更）` : ''}，App 不代為提交。建議的提交訊息：</p><div class="cmd"><code></code><button type="button">複製</button></div>`));
+    f.querySelector('.cmd code').textContent = e.commit_message;
+    const b = f.querySelector('.cmd button'); b.onclick = () => copyPlain(e.commit_message, b);
+  }
+  const lp = frag('<p class="mute">完整記錄：<span></span></p>'); lp.querySelector('span').textContent = e.log || ''; f.append(lp);
+  upDialog({title: e.ok ? 'ADF 已更新' : '更新 ADF：沒有完成', body: null, result: f,
+            buttons: [['開啟記錄資料夾', () => api().open_update_logs()], ['關閉', () => { $('updDlg').close(); upJob = null; }, 'primary']]});
+}
+function copyPlain(text, btn) {
+  const done = () => { const t = btn.textContent; btn.textContent = '已複製'; setTimeout(() => btn.textContent = t, 1500); };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done)); else fallbackCopy(text, done);
+}
+
+// ---------- Git ----------
+async function loadGit() {
+  const path = current, box = $('tab-git'); box.innerHTML = '<p class="mute">讀取中…</p>';
+  const g = await api().git_changes(path); if (path !== current) return;
+  if (!g.git) { box.innerHTML = '<p class="mute">這個資料夾不是 Git repository。可以用左上角「Clone 專案」從遠端下載。</p>'; return; }
+  if (g.error) { box.innerHTML = '<p></p>'; box.querySelector('p').textContent = '⚠ ' + g.error; return; }
+  const sync = g.upstream ? (g.behind ? `遠端有 ${g.behind} 個新提交` : '') + (g.ahead ? `${g.behind ? '；' : ''}本機有 ${g.ahead} 個提交還沒推送` : '') || '與遠端一致（以上次檢查為準）' : '沒有追蹤遠端分支';
+  box.innerHTML = `<div class="git-kv"><div><span>遠端</span><span class="r"></span></div><div><span>分支</span><span class="b"></span></div>
+      <div><span>同步</span><span>${esc(sync)}</span></div><div><span>本機修改</span><span>${g.change_count} 個檔案</span></div></div>
+    <div class="btnrow"><button id="gFetch">檢查遠端更新</button><button id="gPull" class="${g.behind ? 'primary' : ''}">拉取最新內容</button></div>
+    <p class="mute">「拉取」只做安全的快轉更新；本機有衝突時會停下來，請工程師協助。提交與推送請 AI 協助，每次都會先問你。</p>
+    <div id="gNagBox"></div>
+    ${g.change_count ? `<h4 style="margin:12px 0 4px">本次異動（尚未提交 ${g.change_count} 個檔案）</h4><div class="chg-acts"><button type="button" id="gAskAll">請 AI 說明這些變更</button></div><div class="chg-list"></div>` : ''}
+    <div id="gUpd"></div>
+    <h4 style="margin:12px 0 4px">最近的提交（誰改了什麼）</h4><div id="commits"></div>`;
+  const ud = updateDone[path];
+  if (ud && g.change_count) {
+    $('gUpd').className = 'upd-commit';
+    $('gUpd').innerHTML = `<b>ADF 已更新到 ${esc(ud.tag)}，還沒提交</b><p class="mute">請提交 skills-lock.json 與 Skill 目錄，團隊拉取後才會一致（App 不代為提交）。建議的提交訊息：</p><div class="cmd"><code></code><button type="button">複製</button></div>`;
+    $('gUpd').querySelector('code').textContent = ud.msg;
+    const b = $('gUpd').querySelector('button'); b.onclick = () => copyPlain(ud.msg, b);
+  }
+  box.querySelector('.r').textContent = g.remote || '（無）'; box.querySelector('.b').textContent = g.branch;
+  if (g.change_count) renderChanges(path, g, box.querySelector('.chg-list'));
+  renderGitNag(path, g, $('gNagBox'), true);
+  for (const c of g.commits) {
+    const d = document.createElement('div'); d.className = 'commit'; d.innerHTML = '<div class="s"></div><small></small>';
+    d.querySelector('.s').textContent = c.subject; d.querySelector('small').textContent = `${c.author}・${c.date}・${c.hash}`;
+    $('commits').appendChild(d);
+  }
+  $('gFetch').onclick = async () => { $('gFetch').disabled = true; const r = await api().git_fetch(path); if (!r.ok) alert(r.error); loadGit(); };
+  $('gPull').onclick = async () => {
+    $('gPull').disabled = true; const r = await api().git_pull(path);
+    if (!r.ok) alert(r.error); else notice(path, '已拉取最新內容。' + (r.log ? '\n' + r.log : ''));
+    loadGit(); loadStatus(true);
+  };
+}
+
+// ---------- 本次異動與提交／推送提醒 ----------
+const CHG_CLASS = {'?': 'new', A: 'new', M: 'mod', D: 'del', R: 'mod', C: 'new', U: 'conf', T: 'mod'};
+function renderChanges(path, g, list) {
+  list.innerHTML = '';
+  for (const c of g.files) {
+    const row = document.createElement('div'); row.className = 'chg';
+    row.innerHTML = '<span class="tag"></span><span class="nm"></span><button type="button" class="link df">差異</button>';
+    row.querySelector('.tag').textContent = c.label; row.querySelector('.tag').classList.add(CHG_CLASS[c.code] || 'mod');
+    const nm = row.querySelector('.nm'); nm.textContent = c.rel + (c.orig ? `（原：${c.orig}）` : ''); nm.title = c.rel;
+    if (c.code === 'D') nm.classList.add('gone');
+    nm.onclick = () => openDoc(path, c.rel, c.code === 'D' ? {mode: 'diff'} : {});
+    row.querySelector('.df').onclick = () => openDoc(path, c.rel, {mode: 'diff'});
+    list.appendChild(row);
+  }
+  if (g.change_count > g.files.length) list.insertAdjacentHTML('beforeend', `<p class="mute">只列出前 ${g.files.length} 個。</p>`);
+  $('gAskAll').onclick = async () => {
+    const b = $('gAskAll'); b.disabled = true; b.textContent = '讀取差異中…';
+    const diffs = [];
+    for (const c of g.files.slice(0, 30)) { const x = await api().git_diff(path, c.rel); if (x.changed && !x.binary) diffs.push(x); }
+    b.disabled = false; b.textContent = '請 AI 說明這些變更';
+    if (diffs.length) askDiff(diffs); else alert('沒有可以說明的文字差異');
+  };
+}
+
+const COMMIT_PROMPT = '請協助我提交目前的變更：\n1. 用 git status 與 git diff 說明每個檔案改了什麼（白話），標出可能不該提交的檔案（暫存檔、個人設定、帳號密碼、大型產出物）。\n' +
+  '2. 列出建議要提交的檔案與提交訊息（繁體中文，第一行 50 字以內）。\n3. 等我確認後，只用 git add 加入清單中的檔案，再 git commit。不要推送、不要修改檔案內容。';
+const PUSH_PROMPT = '請協助我把本機的提交推送到遠端：\n1. 說明目前分支、遠端與追蹤分支，以及還沒推送的提交（git log @{u}..HEAD；沒有追蹤分支時說明會建立哪個遠端分支）。\n' +
+  '2. 如果遠端有新的提交或本機還有未提交的修改，先說明並建議怎麼處理，不要強制推送。\n3. 等我確認後再執行 git push（不可使用 --force），完成後回報結果。';
+const nagSnooze = {};  // 專案 → 已按「稍後」時的狀態；狀態改變才再提醒
+const nagKey = g => `${g.branch}:${g.change_count}:${g.ahead}:${(g.commits?.[0] || {}).hash || ''}`;
+function nagText(g) {
+  const parts = [];
+  if (g.change_count) parts.push(`${g.change_count} 個檔案尚未提交`);
+  if (g.ahead) parts.push(`${g.ahead} 個提交尚未推送`);
+  else if (!g.upstream && g.remote && (g.commits || []).length && !g.change_count) parts.push(`分支 ${g.branch} 還沒有推送到遠端`);
+  return parts.join('・');
+}
+function renderGitNag(path, g, box, inGitTab) {
+  if (!box) return;
+  const text = g && g.git && !g.error ? nagText(g) : '';
+  if (!text || (!inGitTab && nagSnooze[path] === nagKey(g))) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false; box.className = 'git-nag';
+  box.innerHTML = '<span class="t"></span><span class="acts"></span>';
+  box.querySelector('.t').textContent = `⚠ ${text}。` + (g.change_count ? '提交後團隊才看得到，推送前也請確認內容。' : '推送後團隊才拉得到。');
+  const acts = box.querySelector('.acts');
+  const btn = (label, fn, primary) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (primary) b.className = 'primary'; b.onclick = fn; acts.appendChild(b); };
+  if (!inGitTab) btn('查看變更', () => { showTab('git'); loadGit(); });
+  const busy = () => chats[path]?.busy ? (alert('AI 正在處理其他訊息，請稍後再試'), true) : false;
+  if (g.change_count) btn('請 AI 協助提交', () => { if (!busy()) send(COMMIT_PROMPT); }, true);
+  if (g.remote && (g.ahead || (!g.upstream && !g.change_count))) btn('請 AI 協助推送', () => { if (!busy()) send(PUSH_PROMPT); }, !g.change_count);
+  if (!inGitTab) btn('稍後', () => { nagSnooze[path] = nagKey(g); box.hidden = true; });
+}
+async function refreshGitNag(path) {
+  if (!path) return;
+  const g = await api().git_changes(path);
+  if (path === current) renderGitNag(path, g, $('gitNag'), false);
+}
+
+// ---------- 連結（設計 12.6）----------
+// 候選：md 連結（a.lnk-c）、行內程式碼與一般文字中的網址或檔案路徑。由 Python 批次確認存在且在專案內才變成可點擊。
+const URL_RE = /\b(?:https?:\/\/|mailto:)[^\s<>（）「」『』，。；、]+/g;
+const PATH_RE = /(?:\.{1,2}\/)?(?:[\p{L}\p{N}_@.-]+\/)+[\p{L}\p{N}_@.-]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?|[\p{L}\p{N}_@-][\p{L}\p{N}_@.-]*\.(?:md|markdown|ya?ml|json|java|kt|sql|jsp|jsx?|tsx?|mjs|cjs|py|go|cs|rb|php|vue|html?|css|scss|xml|properties|gradle|toml|ini|cfg|conf|txt|csv|log|sh|ps1|bat|cmd|env|feature)(?::\d+(?:-\d+)?)?/gu;
+const count = (s, c) => s.split(c).length - 1;
+function trimTail(t) {  // 去掉句尾標點；「)」只在括號不成對時去掉（維基百科這類網址的括號要保留）
+  for (;;) {
+    let s = t.replace(/[.,:;!?'"）\]]+$/, '');
+    if (s.endsWith(')') && count(s, '(') < count(s, ')')) s = s.slice(0, -1);
+    if (s === t) return t;
+    t = s;
+  }
+}
+function scanText(text) {
+  const hits = [];
+  for (const re of [URL_RE, PATH_RE]) {
+    re.lastIndex = 0; let m;
+    while ((m = re.exec(text))) {
+      const t = trimTail(m[0]); if (!t || /^\d/.test(t) && !t.includes('/')) continue;
+      if (!hits.some(h => m.index < h.i + h.t.length && h.i < m.index + t.length)) hits.push({i: m.index, t});
+    }
+  }
+  return hits.sort((a, b) => a.i - b.i);
+}
+const REVEAL_TEXT = '在 Finder／檔案總管中顯示';
+function linkTitle(r) {
+  if (r.kind === 'url') return r.url.startsWith('mailto:') ? `用郵件程式寫信給 ${r.url.slice(7)}` : `用瀏覽器開啟：${r.url}`;
+  if (r.kind === 'anchor') return `跳到本文件的「${r.anchor}」`;
+  if (r.kind === 'deleted') return `這次異動中刪除了 ${r.rel}：點一下看刪掉的內容`;
+  if (r.viewer === 'dir') return `${REVEAL_TEXT}：${r.rel}`;
+  if (r.viewer === 'blocked') return `${r.reason || '不會開啟這個檔案'}（${r.rel}）`;
+  return `開啟 ${r.rel}${r.line ? ' 第 ' + r.line + ' 行' : ''}` + (r.guessed ? `（依檔名找到${r.alts?.length ? `；另有 ${r.alts.length} 個同名檔案：${r.alts.join('、')}` : ''}）` : '');
+}
+function makeLink(el, path, r) {
+  el.classList.add('lnk'); el.dataset.project = path; el.dataset.link = JSON.stringify(r); el.title = linkTitle(r);
+  if (r.kind === 'url') el.classList.add('ext');
+  if (r.viewer === 'blocked') el.classList.add('blocked');
+}
+
+async function linkify(root, path, base) {
+  if (!root || !path) return;
+  const inDoc = !!root.closest('.md-doc, .doc-pv');
+  const cands = [];
+  root.querySelectorAll('a.lnk-c').forEach(a => cands.push({el: a, t: a.dataset.href, kind: 'a'}));
+  root.querySelectorAll('code').forEach(c => {
+    if (c.closest('pre, a, .lnk')) return;
+    const t = trimTail(c.textContent.trim()); const h = scanText(t);
+    if (h.length === 1 && h[0].i === 0 && h[0].t === t) cands.push({el: c, t, kind: 'code'});
+  });
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); const nodes = [];
+  while (walker.nextNode()) { const n = walker.currentNode; if (!n.parentElement.closest('pre, code, a, .lnk, .term')) nodes.push(n); }
+  for (const n of nodes) {
+    const hits = scanText(n.nodeValue); if (!hits.length) continue;
+    const frag = document.createDocumentFragment(); let last = 0;
+    for (const h of hits) {
+      frag.append(n.nodeValue.slice(last, h.i));
+      const sp = document.createElement('span'); sp.textContent = h.t; frag.append(sp);
+      cands.push({el: sp, t: h.t, kind: 'text'}); last = h.i + h.t.length;
+    }
+    frag.append(n.nodeValue.slice(last)); n.replaceWith(frag);
+  }
+  root.querySelectorAll('img.mdimg[data-src]').forEach(async img => {
+    const r = await api().read_image(path, img.dataset.src, base || null);
+    if (r.src) { img.src = r.src; return; }
+    const sp = document.createElement('span'); sp.textContent = `［${r.url ? '網路圖片' : '圖片'}：${img.alt || img.dataset.src}］`;
+    if (r.url) { makeLink(sp, path, {kind: 'url', url: r.url}); sp.title = `App 不載入網路圖片（避免被追蹤）。點一下用瀏覽器開啟：${r.url}`; }
+    img.replaceWith(sp);
+  });
+  if (!cands.length) return;
+  const res = await api().resolve_links(path, [...new Set(cands.map(c => c.t))], base || null);
+  for (const c of cands) {
+    const r = res[c.t] || {kind: 'missing'};
+    if (r.kind === 'url' || r.kind === 'file' || r.kind === 'deleted' || (r.kind === 'anchor' && inDoc)) { makeLink(c.el, path, r); if (r.kind === 'deleted') c.el.classList.add('gone'); }
+    else if (c.kind === 'a') {
+      const sp = document.createElement('span'); sp.className = 'dead'; sp.textContent = c.el.textContent;
+      sp.title = {outside: '不在專案資料夾內，不能開啟', invalid: '不支援的連結', anchor: '同一份文件內的連結，在文件檢視器中才能使用'}[r.kind] || `找不到檔案：${c.t}`;
+      c.el.replaceWith(sp);
+    }
+  }
+}
+
+async function openLink(el) {
+  const r = JSON.parse(el.dataset.link), path = el.dataset.project;
+  if (r.kind === 'url') { const x = await api().open_external(r.url); if (!x.ok) alert(x.error || '無法開啟連結'); return; }
+  if (r.kind === 'anchor') { scrollToAnchor(el.closest('.md-doc, .doc-pv'), r.anchor); return; }
+  if (r.kind === 'deleted') return openDoc(path, r.rel, {mode: 'diff'});
+  if (r.viewer === 'md' || r.viewer === 'text') return openDoc(path, r.rel, {line: r.line, anchor: r.anchor});
+  if (r.viewer === 'dir') return api().reveal_in_folder(path, r.rel);
+  if (r.viewer === 'blocked') return blockedFile(path, r.rel, r.reason);
+  const x = await api().open_with_system(path, r.rel);
+  if (!x.ok) x.blocked ? blockedFile(path, r.rel, x.error) : alert(x.error || '無法開啟');
+}
+function blockedFile(path, rel, reason) {
+  if (confirm(`${reason || 'App 不會開啟這個檔案。'}\n\n${rel}\n\n要${REVEAL_TEXT}它的位置嗎？（只顯示位置，不會開啟或執行）`)) api().reveal_in_folder(path, rel);
+}
+
+// ---------- 文件檢視器：預覽／編輯／並排／原始內容（設計 12.6）----------
+// tab：{rel, data, mode, line, anchor, draft（編輯中的內容；null＝沒有修改）, approvedOk, lastSave, note}
+const docState = {};  // path → {tabs, active, collapsed}
+const docsOf = path => docState[path] || (docState[path] = {tabs: [], active: -1, collapsed: false});
+const dirOf = rel => rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.';
+const activeTab = () => { const st = current && docState[current]; return st && st.tabs[st.active]; };
+const isDirty = t => t && t.draft !== null && t.draft !== undefined && t.draft !== t.data.text;
+const dirtyTabs = path => (docState[path]?.tabs || []).filter(isDirty);
+const MODE_TEXT = {preview: '預覽', edit: '編輯', split: '並排', source: '原始內容'};
+let lastPanelTab = 'status';
+
+async function openDoc(path, rel, opt = {}) {
+  const st = docsOf(path); let i = st.tabs.findIndex(t => t.rel === rel);
+  if (i >= 0 && isDirty(st.tabs[i])) {  // 編輯中的分頁不重新讀檔，避免蓋掉修改
+    Object.assign(st.tabs[i], {line: opt.line || null, anchor: opt.anchor || null});
+    st.active = i; st.collapsed = false; renderDoc(); return;
+  }
+  let data = await api().read_file(path, rel);
+  if (data.error && opt.mode === 'diff') {  // 已刪除的檔案：只能看差異
+    data = {rel, name: rel.split('/').pop(), viewer: 'text', text: '', deleted: true, git_change: '刪除', can_system_open: false};
+  }
+  if (data.error) { alert(data.error); return; }
+  if (opt.mode === 'diff' && !('text' in data)) data = {...data, text: '', diff_only: true};
+  if (data.too_large || !('text' in data)) {
+    if (data.viewer === 'blocked' || !data.can_system_open) return blockedFile(path, rel, data.reason);
+    if (confirm(`${rel} ${data.too_large ? '超過 2 MB' : '不是文字檔'}，要用預設程式開啟嗎？`)) api().open_with_system(path, rel);
+    return;
+  }
+  const tab = {rel: data.rel || rel, data, line: opt.line || null, anchor: opt.anchor || null, draft: null,
+               mode: opt.mode === 'diff' ? 'diff' : (data.viewer === 'md' && !opt.line ? 'preview' : 'source')};
+  if (i >= 0) { tab.approvedOk = st.tabs[i].approvedOk; tab.lastSave = st.tabs[i].lastSave; st.tabs[i] = tab; }
+  else { st.tabs.push(tab); i = st.tabs.length - 1; }
+  st.active = i; st.collapsed = false; renderDoc();
+}
+
+function tabLabels(tabs) {  // 同名檔案加上層資料夾，直到可以分辨
+  const parts = tabs.map(t => t.rel.split('/'));
+  const depth = tabs.map(() => 1);
+  for (let round = 0; round < 6; round++) {
+    const labels = parts.map((p, i) => p.slice(-depth[i]).join('/'));
+    let changed = false;
+    labels.forEach((l, i) => { if (labels.filter(x => x === l).length > 1 && depth[i] < parts[i].length) { depth[i]++; changed = true; } });
+    if (!changed) return labels;
+  }
+  return parts.map((p, i) => p.slice(-depth[i]).join('/'));
+}
+
+function panelNav(open) {
+  const nav = $('panel').querySelector('.tabs');
+  nav.querySelectorAll('button[data-tab]').forEach(b => b.classList.toggle('on', !open && b.dataset.tab === lastPanelTab));
+  $('docTabBtn').classList.toggle('on', open);
+  return nav;
+}
+
+function renderDoc() {
+  const st = current && docState[current], box = $('doc');
+  const n = st ? st.tabs.length : 0, dirty = current ? dirtyTabs(current).length : 0;
+  $('docTabBtn').hidden = !n; $('docCount').textContent = n ? (dirty ? `${n}・${dirty} 未存` : n) : '';
+  if (!n || st.collapsed) { box.hidden = true; panelNav(false); return; }
+  const nav = panelNav(true);
+  box.style.top = Math.round(nav.getBoundingClientRect().bottom) + 'px';
+  box.hidden = false;
+  const tabs = $('docTabs'); tabs.innerHTML = '';
+  const labels = tabLabels(st.tabs);
+  st.tabs.forEach((t, i) => {
+    const b = document.createElement('span'); b.className = 'dtab' + (i === st.active ? ' on' : '') + (isDirty(t) ? ' dirty' : ''); b.title = t.rel;
+    b.innerHTML = '<span class="nm"></span><button type="button" title="關閉這份文件">×</button>';
+    b.querySelector('.nm').textContent = labels[i]; b.querySelector('.nm').onclick = () => { st.active = i; renderDoc(); };
+    b.querySelector('button').onclick = () => closeTab(i);
+    tabs.appendChild(b);
+  });
+  tabs.querySelector('.dtab.on')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  const t = st.tabs[st.active], body = $('docBody'), d = t.data;
+  const path = [t.rel + (d.module ? `（Module：${d.module}）` : '')];
+  if (d.encoding_issue) path.push('⚠ 無法判斷編碼，部分文字可能顯示不正確');
+  else if (d.encoding && d.encoding !== 'utf-8') path.push(`編碼：${d.encoding_label}`);
+  if (d.viewer === 'md' && !d.editable) path.push(`唯讀：${d.readonly_reason}`);
+  if (d.review_status === 'APPROVED') path.push('已核准的文件');
+  if (d.git_change) path.push(`本機${d.git_change}，尚未提交`);
+  if (d.deleted) path.push('這個檔案已刪除，只能看差異');
+  $('docPath').textContent = path.join('・');
+  const isMd = d.viewer === 'md';
+  $('docMode').hidden = false;
+  $('docMode').querySelectorAll('button').forEach(b => {
+    const m = b.dataset.mode, onlyDiff = d.deleted || d.diff_only;
+    b.hidden = m === 'diff' ? !d.git_change && t.mode !== 'diff' : (onlyDiff || (!isMd && m !== 'source'));
+    b.classList.toggle('on', m === t.mode);
+    const editing = m === 'edit' || m === 'split';
+    b.disabled = editing && !d.editable; b.title = b.disabled ? d.readonly_reason || '' : (m === 'diff' ? '與最後一次提交比較' : '');
+  });
+  const editingMode = t.mode === 'edit' || t.mode === 'split';
+  $('docSave').hidden = !isMd || !d.editable; $('docSave').disabled = !isDirty(t);
+  $('docUndo').hidden = !t.lastSave?.backup; $('docReview').hidden = !t.lastSave?.diff;
+  $('docSys').disabled = !d.can_system_open; $('docSys').title = d.can_system_open ? '用這台電腦的預設程式開啟' : (d.reason || '這種檔案類型不會從 App 用系統程式開啟');
+  renderNote(t);
+  body.innerHTML = ''; body.scrollTop = 0; body.className = 'doc-body' + (t.mode === 'split' ? ' split' : '');
+  if (t.mode === 'diff') {
+    renderDiff(t, body);
+  } else if (t.mode === 'preview') {
+    const art = renderPreview(t.draft ?? d.text, t); body.appendChild(art);
+    if (t.anchor && !scrollToAnchor(art, t.anchor)) t.anchor = null;
+  } else if (editingMode) {
+    const ta = document.createElement('textarea'); ta.className = 'doc-edit'; ta.spellcheck = false;
+    ta.value = t.draft ?? d.text; ta.setAttribute('aria-label', `編輯 ${t.rel}`);
+    body.appendChild(ta);
+    let pv = null, timer = null;
+    if (t.mode === 'split') { pv = document.createElement('div'); pv.className = 'doc-pv'; pv.appendChild(renderPreview(ta.value, t)); body.appendChild(pv); }
+    ta.oninput = () => {
+      t.draft = ta.value; refreshDirty(t);
+      if (pv) { clearTimeout(timer); timer = setTimeout(() => { const top = pv.scrollTop; pv.innerHTML = ''; pv.appendChild(renderPreview(ta.value, t)); pv.scrollTop = top; }, 300); }
+    };
+    if (t.line) { const pos = ta.value.split('\n').slice(0, t.line - 1).join('\n').length; ta.setSelectionRange(pos, pos); }
+    requestAnimationFrame(() => ta.focus({preventScroll: !!t.line}));
+  } else {
+    const pre = document.createElement('div'); pre.className = 'src';
+    const frag = document.createDocumentFragment();
+    (t.draft ?? d.text).split('\n').forEach((line, i) => {
+      const r = document.createElement('div'); r.className = 'ln'; r.dataset.n = i + 1; r.textContent = line || ' ';
+      frag.appendChild(r);
+    });
+    pre.appendChild(frag); body.appendChild(pre);
+    if (t.line) {
+      const r = pre.children[t.line - 1];
+      if (r) { r.classList.add('hl'); requestAnimationFrame(() => r.scrollIntoView({block: 'center'})); }
+    }
+  }
+}
+
+// ---- 差異（與最後一次提交比較）----
+async function renderDiff(t, body) {
+  const path = current;
+  if (!t.diff) {
+    body.innerHTML = '<p class="mute">讀取差異中…</p>';
+    t.diff = await api().git_diff(path, t.rel);
+    if (path !== current || activeTab() !== t || t.mode !== 'diff') return;
+  }
+  body.innerHTML = '';
+  const g = t.diff;
+  if (g.error) { const p = document.createElement('p'); p.textContent = '⚠ ' + g.error; body.appendChild(p); return; }
+  const bar = document.createElement('div'); bar.className = 'diff-bar';
+  const info = document.createElement('span');
+  info.textContent = g.changed ? `${g.label}・+${g.added} 行／−${g.removed} 行${g.truncated ? '（內容過長，只顯示前面部分）' : ''}` : '與最後一次提交相同，沒有變更';
+  bar.appendChild(info);
+  if (g.changed) {
+    const ask = document.createElement('button'); ask.type = 'button'; ask.textContent = '請 AI 說明這個差異';
+    ask.onclick = () => askDiff([g]); bar.appendChild(ask);
+  }
+  const re = document.createElement('button'); re.type = 'button'; re.className = 'link'; re.textContent = '重新整理';
+  re.onclick = () => { t.diff = null; renderDoc(); }; bar.appendChild(re);
+  body.appendChild(bar);
+  if (!g.changed) return;
+  if (g.binary) { const p = document.createElement('p'); p.className = 'mute'; p.textContent = '二進位檔案，無法顯示文字差異。'; body.appendChild(p); return; }
+  body.appendChild(diffView(g.diff));
+}
+function diffView(text) {
+  const box = document.createElement('div'); box.className = 'diffv';
+  const frag = document.createDocumentFragment();
+  for (const line of text.split('\n')) {
+    if (/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to))/.test(line)) continue;
+    const r = document.createElement('div');
+    r.className = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
+    r.textContent = line || ' '; frag.appendChild(r);
+  }
+  box.appendChild(frag); return box;
+}
+const DIFF_LIMIT = 12000;
+function askDiff(diffs) {  // 把差異帶進對話，請 AI 白話說明（AI 也可以自己再用 git diff 查看）
+  if (!current || chats[current]?.busy) { alert('AI 正在處理其他訊息，請稍後再試'); return; }
+  let body = '', cut = false;
+  for (const g of diffs) {
+    const part = `\n### ${g.rel}（${g.label}）\n\`\`\`diff\n${g.diff}\n\`\`\`\n`;
+    if (body.length + part.length > DIFF_LIMIT) { cut = true; break; }
+    body += part;
+  }
+  send(`請用白話說明下列變更：每個檔案改了什麼、為什麼可能這樣改、對功能或 ADF 文件（需求、規則、設計、測試）的影響，以及提交前要注意的地方（例如不該提交的檔案、可能遺漏的對應修改）。只說明，不要修改檔案。` +
+       (cut ? '\n（差異太長，以下只附部分；其餘請自己用 git diff 查看。）' : '') + '\n' + body);
+}
+
+// 標題 id 與錨點用同一個規則（GitHub 式）：小寫、去標點、空白換成 -；比對時完全相等，不用前綴比對
+const slug = s => String(s).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-').replace(/-+/g, '-');
+function renderPreview(src, t) {
+  let text = src, fm = '';
+  const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (m) { fm = m[1]; text = text.slice(m[0].length); }
+  const art = document.createElement('article'); art.className = 'md-doc';
+  if (fm) {
+    const keys = ['id', 'title', 'status', 'version', 'change_policy'].map(k => [k, (fm.match(new RegExp('^' + k + ':\\s*(.+)$', 'm')) || [])[1]]).filter(x => x[1]);
+    const d = document.createElement('details'); d.className = 'fm';
+    d.innerHTML = '<summary></summary><pre></pre>';
+    d.querySelector('summary').textContent = '文件資訊' + (keys.length ? '：' + keys.map(([k, v]) => `${k} ${v}`).join('・') : '');
+    d.querySelector('pre').textContent = fm; art.appendChild(d);
+  }
+  const div = document.createElement('div'); div.innerHTML = md(text); art.appendChild(div);
+  const used = {};
+  art.querySelectorAll('h2,h3,h4,h5').forEach(h => {
+    let id = slug(h.textContent);
+    if (used[id] !== undefined) id += '-' + (++used[id]); else used[id] = 0;
+    h.dataset.anchor = id;
+  });
+  markTerms(art); linkify(art, current, dirOf(t.rel));
+  return art;
+}
+function scrollToAnchor(root, anchor) {
+  if (!root || !anchor) return false;
+  let want = anchor; try { want = decodeURIComponent(anchor); } catch { /* 保留原字串 */ }
+  want = slug(want);
+  const h = [...root.querySelectorAll('[data-anchor]')].find(x => x.dataset.anchor === want);
+  if (!h) return false;
+  root.querySelectorAll('.hl').forEach(x => x.classList.remove('hl'));
+  requestAnimationFrame(() => h.scrollIntoView({block: 'start'})); h.classList.add('hl');
+  return true;
+}
+
+function refreshDirty(t) {
+  $('docSave').disabled = !isDirty(t);
+  const st = docState[current], el = $('docTabs').children[st.tabs.indexOf(t)];
+  if (el) el.classList.toggle('dirty', isDirty(t));
+  const n = st.tabs.length, dirty = dirtyTabs(current).length;
+  $('docCount').textContent = dirty ? `${n}・${dirty} 未存` : n;
+}
+
+function renderNote(t) {
+  const box = $('docNote'); box.innerHTML = ''; box.className = 'doc-note';
+  const note = t.note; box.hidden = !note;
+  if (!note) return;
+  box.classList.add(note.kind || 'info');
+  const p = document.createElement('span'); p.textContent = note.text; box.appendChild(p);
+  if (note.approve) {
+    const l = document.createElement('label'); l.innerHTML = '<input type="checkbox"> 我了解，仍要編輯';
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = '開始編輯'; b.className = 'primary'; b.disabled = true;
+    l.querySelector('input').onchange = ev => { b.disabled = !ev.target.checked; };
+    b.onclick = () => { t.approvedOk = true; t.note = null; t.mode = note.approve; renderDoc(); };
+    box.append(' ', l, ' ', b);
+  }
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'link'; x.textContent = '×'; x.title = '關閉提示';
+  x.onclick = () => { t.note = null; renderNote(t); }; box.appendChild(x);
+}
+
+function setMode(mode) {
+  const t = activeTab(); if (!t) return;
+  if (mode === 'diff') t.diff = null;  // 每次切到差異都重新讀，避免顯示舊的結果
+  if (mode === 'edit' || mode === 'split') {
+    if (!t.data.editable) { t.note = {kind: 'warn', text: t.data.readonly_reason || '這個檔案不能在 App 內編輯'}; renderNote(t); return; }
+    if (t.data.review_status === 'APPROVED' && !t.approvedOk) {
+      t.note = {kind: 'warn', approve: mode, text: '這是已核准（APPROVED）的文件，修改後通常需要重新審查。'}; renderNote(t); return;
+    }
+  }
+  t.mode = mode; renderDoc();
+}
+
+function closeTab(i) {
+  const st = docState[current], t = st.tabs[i];
+  if (isDirty(t) && !confirm(`「${t.data.name}」有未儲存的修改，關閉後修改會遺失。仍要關閉？`)) return;
+  st.tabs.splice(i, 1);
+  if (st.active >= i) st.active = Math.max(0, st.active - 1);
+  if (!st.tabs.length) st.active = -1;
+  renderDoc();
+}
+function closeAllDocs() {
+  const st = docState[current]; if (!st?.tabs.length) return;
+  const dirty = dirtyTabs(current);
+  const msg = `關閉全部 ${st.tabs.length} 份文件？` + (dirty.length ? `\n\n下列文件有未儲存的修改，關閉後會遺失：\n${dirty.map(t => '・' + t.rel).join('\n')}` : '\n\n（之後想看可以從連結再開啟；只想回到進度等分頁請按「收合」）');
+  if (!confirm(msg)) return;
+  st.tabs = []; st.active = -1; renderDoc();
+}
+
+// ---- 差異與確認對話框 ----
+function diffDialog({title, msg, diff, buttons}) {
+  return new Promise(resolve => {
+    const dlg = $('diffDlg');
+    $('dfTitle').textContent = title; $('dfMsg').textContent = msg || ''; $('dfMsg').hidden = !msg;
+    const pre = $('dfDiff'); pre.innerHTML = ''; pre.hidden = diff === undefined;
+    for (const line of (diff || '（沒有差異）').split('\n')) {
+      const d = document.createElement('div'); d.textContent = line || ' ';
+      if (/^\+(?!\+\+)/.test(line)) d.className = 'add'; else if (/^-(?!--)/.test(line)) d.className = 'del'; else if (/^@@/.test(line)) d.className = 'hunk';
+      pre.appendChild(d);
+    }
+    const acts = $('dfActs'); acts.innerHTML = '';
+    for (const b of buttons) {
+      const el = document.createElement('button'); el.type = 'button'; el.textContent = b.label;
+      if (b.primary) el.className = 'primary'; if (b.danger) el.className = 'danger';
+      el.onclick = () => { dlg.onclose = null; dlg.close(); resolve(b.value); };
+      acts.appendChild(el);
+    }
+    dlg.onclose = () => resolve(null);
+    dlg.showModal();
+  });
+}
+
+async function reloadTab(t, keepMode = true) {
+  const data = await api().read_file(current, t.rel);
+  if (data.error) { alert(data.error); return false; }
+  Object.assign(t, {data, draft: null}); if (!keepMode) t.mode = 'preview';
+  return true;
+}
+
+async function saveDoc(force) {
+  const path = current, t = activeTab();
+  if (!t || !t.data.editable) return;
+  if (!isDirty(t)) { t.note = {text: '沒有需要儲存的修改。'}; renderNote(t); return; }
+  if (chatOf(path).busy && S.settings.allow_write &&
+      !confirm('AI 正在處理這個專案，而且已允許它修改檔案。你的修改和 AI 的修改可能互相覆蓋。\n\n仍要儲存？')) return;
+  if (!force) {
+    const df = await api().diff_file(path, t.rel, t.draft);
+    if (df.error) { alert(df.error); return; }
+    const notes = [];
+    if (t.data.mixed_eol) notes.push(`這個檔案原本混用兩種換行，儲存後統一為 ${t.data.eol.toUpperCase()}。`);
+    notes.push(`會保留原本的編碼（${t.data.encoding_label}${t.data.bom ? '，含 BOM' : ''}）與換行（${t.data.eol.toUpperCase()}），並把目前的版本備份起來，可以「復原上一版」。App 不會幫你提交（commit）。`);
+    const ok = await diffDialog({title: `儲存 ${t.rel}？`, msg: notes.join('\n'), diff: df.diff,
+      buttons: [{label: '取消', value: null}, {label: '儲存', value: 'save', primary: true}]});
+    if (ok !== 'save') return;
+  }
+  const r = await api().save_file(path, t.rel, t.draft, t.data.sha, !!force);
+  if (r.conflict) return conflictFlow(t, r);
+  if (r.error) { alert(r.error); return; }
+  const diff = r.diff;
+  if (!await reloadTab(t)) return;
+  t.lastSave = r.unchanged ? t.lastSave : {diff, backup: r.backup};
+  t.note = {kind: 'ok', text: r.unchanged ? '內容和檔案相同，沒有寫入。' : '已儲存（儲存前的版本已備份）。可以「復原上一版」，或「請 AI 檢查這次修改」。'};
+  renderDoc();
+  if (path === current && !r.unchanged) { notice(path, `已儲存 ${t.rel}（尚未提交到 git）。`); loadStatus(true); loadGit(); }
+}
+
+async function conflictFlow(t, r) {
+  for (;;) {
+    const v = await diffDialog({title: '檔案在你開啟後被改過了',
+      msg: `${t.rel} 在你開啟之後，被 AI、git pull 或其他程式修改過。為了不蓋掉別人的修改，這次沒有儲存。`,
+      buttons: [{label: '取消', value: null}, {label: '比較差異', value: 'diff'},
+                {label: '重新載入（放棄我的修改）', value: 'reload'}, {label: '仍要覆蓋', value: 'force', danger: true}]});
+    if (v === 'diff') {
+      const df = await api().diff_file(current, t.rel, t.draft);
+      await diffDialog({title: '目前檔案（−）與你的修改（＋）的差異', diff: df.diff || '', buttons: [{label: '返回', value: 'back', primary: true}]});
+      continue;
+    }
+    if (v === 'reload') { if (await reloadTab(t)) { t.note = {kind: 'warn', text: '已重新載入目前的檔案內容，你剛才的修改已放棄。'}; renderDoc(); } return; }
+    if (v === 'force') return saveDoc(true);
+    t.note = {kind: 'warn', text: '尚未儲存：檔案已被其他程式修改。可以再按「儲存」重新選擇處理方式。'}; renderNote(t);
+    return;
+  }
+}
+
+async function undoDoc() {
+  const path = current, t = activeTab(); if (!t?.lastSave?.backup) return;
+  if (isDirty(t) && !confirm('目前有未儲存的修改，復原後會遺失。仍要復原？')) return;
+  if (!confirm(`把 ${t.rel} 復原成上一次儲存前的內容？\n（目前的內容也會先備份，可以再復原回來）`)) return;
+  const r = await api().restore_backup(path, t.rel, t.data.sha, false);
+  if (r.conflict) { alert('檔案在你儲存之後又被其他程式改過，為了不蓋掉那些修改，沒有復原。請重新載入後再確認。'); return; }
+  if (r.error) { alert(r.error); return; }
+  await reloadTab(t);
+  t.lastSave = {diff: r.diff, backup: null}; t.note = {kind: 'ok', text: '已復原上一版（復原前的內容也已備份）。'};
+  renderDoc(); notice(path, `已把 ${t.rel} 復原成上一版（尚未提交到 git）。`); loadStatus(true); loadGit();
+}
+
+function reviewDoc() {
+  const t = activeTab(); if (!t?.lastSave?.diff) return;
+  let diff = t.lastSave.diff; const MAX = 8000;
+  if (diff.length > MAX) diff = diff.slice(0, MAX) + '\n…（差異太長，後面省略；完整內容請直接讀檔案）';
+  send(`我剛才在 ADF Desktop 修改了 \`${t.rel}\`，請幫我檢查這次修改：有沒有和其他規格、規則或追溯關係不一致的地方、需要同步修改哪些文件、是否需要重新審查。只說明與建議，先不要修改檔案。\n\n\`\`\`diff\n${diff}\n\`\`\``);
+}
+
+$('docMode').querySelectorAll('button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$('docClose').onclick = closeAllDocs;
+$('docHide').onclick = () => showTab(lastPanelTab);
+$('docTabBtn').onclick = () => { const st = docState[current]; if (st?.tabs.length) { st.collapsed = false; renderDoc(); } };
+$('docWide').onclick = () => { const w = $('doc').classList.toggle('wide'); $('docWide').textContent = w ? '縮小' : '放大'; };
+$('docSys').onclick = async () => { const t = activeTab(); if (!t) return; const x = await api().open_with_system(current, t.rel); if (!x.ok) blockedFile(current, t.rel, x.error); };
+$('docReveal').onclick = () => { const t = activeTab(); if (t) api().reveal_in_folder(current, t.rel); };
+$('docSave').onclick = () => saveDoc(false);
+$('docUndo').onclick = undoDoc;
+$('docReview').onclick = reviewDoc;
+$('docAsk').onclick = () => {
+  const t = activeTab(); if (!t) return;
+  send(`請用白話說明 \`${t.rel}\` 這份文件：它是什麼、重點內容，以及和目前進度的關係。`);
+};
+document.addEventListener('keydown', ev => {
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.key.toLowerCase() === 's') {
+    const t = activeTab();
+    if (t && !$('doc').hidden && t.data.editable) { ev.preventDefault(); saveDoc(false); }
+  }
+});
+document.addEventListener('click', ev => {
+  const a = ev.target.closest('a[href]'); if (a) ev.preventDefault();  // 保險：App 視窗不跟著任何連結導覽
+  const l = ev.target.closest('.lnk'); if (l && l.dataset.link) { ev.preventDefault(); openLink(l); }
+});
+
+// ---------- 補充詞（設計 12.3）----------
+// 內容一律以 textContent 顯示；存在 ~/.adf-desktop/clips/，用在回應時才隨回應寫入專案。
+const clipsCache = {};
+const CLIP_SOURCE = {selection: '選取文字', message: '整則訊息', adf_terms: 'ADF 說法', option: '建議選項'};
+const fmtShort = iso => { if (!iso) return ''; const d = new Date(iso);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const clipLabel = x => x.title || x.text.replace(/\s+/g, ' ').slice(0, 30) + (x.text.length > 30 ? '…' : '');
+const quoteOf = t => t.split('\n').map(l => '> ' + l).join('\n');
+let respQuotes = [], respClipFor = null, clipCtx = null;  // clipCtx: {path, clip（新增）或 id（編輯）}
+
+async function loadClips(path = current) {
+  if (!path) return;
+  clipsCache[path] = await api().clips_list(path);
+  if (path === current) renderClips();
+}
+
+function detectModule(texts, mods) {  // 與 clips.detect_module 相同：整個詞相符，第一段文字裡最早出現的
+  for (const t of texts) {
+    let best = null;
+    for (const m of mods) {
+      const re = new RegExp(`(?<![\\w-])${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`); const h = re.exec(t || '');
+      if (h && (!best || h.index < best[0])) best = [h.index, m];
+    }
+    if (best) return best[1];
+  }
+  return '';
+}
+
+// 每則 AI 訊息：滑過出現「存成補充詞」；「📘 對應的 ADF 說法」區塊旁有「存」
+function clipControls(d, path) {
+  const meta = () => ({agent: d.dataset.agent || S.settings.agent, question: d.dataset.q || ''});
+  const all = document.createElement('button'); all.type = 'button'; all.className = 'clip-all'; all.textContent = '存成補充詞';
+  all.title = '把整則回覆存成補充詞'; all.onclick = () => openClip(path, {text: d.dataset.raw, source: 'message', ...meta()});
+  d.appendChild(all);
+  const head = [...d.querySelectorAll('p, h2, h3, h4, h5')].find(x => x.textContent.trim().startsWith('📘'));
+  if (!head) return;
+  const parts = [head.textContent.trim()];
+  for (let n = head.nextElementSibling; n && /^(UL|OL|TABLE|BLOCKQUOTE)$/.test(n.tagName); n = n.nextElementSibling)
+    parts.push(n.tagName === 'UL' || n.tagName === 'OL' ? [...n.children].map(li => '- ' + li.textContent.trim()).join('\n') : n.innerText.trim());
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'clip-mini'; b.textContent = '存';
+  b.title = '把「對應的 ADF 說法」存成補充詞';
+  b.onclick = () => openClip(path, {text: parts.join('\n'), source: 'adf_terms', title: 'ADF 說法', ...meta()});
+  head.appendChild(b);
+}
+
+// 選取 AI 訊息中的文字 → 浮出「＋ 存成補充詞」
+let selClip = null;
+function rangeText(rg) {  // WebKit 對跨表格儲存格的選取 sel.toString() 可能是空字串：用畫面上的文字（保留儲存格的 Tab 與換行）
+  const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:-9999px;top:0;white-space:pre-wrap';
+  box.appendChild(rg.cloneContents()); document.body.appendChild(box);
+  const t = box.innerText; box.remove(); return t;
+}
+function checkSelection() {
+  const sel = window.getSelection(), btn = $('clipSel');
+  const text = sel && !sel.isCollapsed && sel.rangeCount ? (sel.toString() || rangeText(sel.getRangeAt(0))).trim() : '';
+  const anc = text && sel.rangeCount ? sel.getRangeAt(0).commonAncestorContainer : null;
+  const msg = anc && (anc.nodeType === 1 ? anc : anc.parentElement).closest('.msg.bot');
+  if (!msg || msg.classList.contains('noclip') || !current) { btn.hidden = true; selClip = null; return; }
+  selClip = {path: current, text, source: 'selection', agent: msg.dataset.agent || S.settings.agent, question: msg.dataset.q || ''};
+  const r = sel.getRangeAt(0).getBoundingClientRect();
+  btn.hidden = false;
+  btn.style.left = Math.max(8, Math.min(r.right - btn.offsetWidth, innerWidth - btn.offsetWidth - 8)) + 'px';
+  btn.style.top = (r.bottom + 6 + btn.offsetHeight > innerHeight ? Math.max(8, r.top - btn.offsetHeight - 6) : r.bottom + 6) + 'px';
+}
+document.addEventListener('mouseup', ev => { if (ev.target.id !== 'clipSel') setTimeout(checkSelection, 0); });
+document.addEventListener('keyup', ev => { if (ev.shiftKey || ev.key === 'Shift') checkSelection(); });
+$('chats').addEventListener('scroll', () => { $('clipSel').hidden = true; }, true);
+$('clipSel').addEventListener('mousedown', ev => ev.preventDefault());  // 不讓點擊清掉選取
+$('clipSel').onclick = () => { $('clipSel').hidden = true; if (selClip) openClip(selClip.path, selClip); };
+
+function fillModuleSelect(sel, mods, value, auto) {
+  sel.innerHTML = ''; sel.add(new Option(auto ? '（沒有偵測到，不指定）' : '不指定', ''));
+  mods.forEach(m => sel.add(new Option(m, m)));
+  sel.value = mods.includes(value) ? value : '';
+}
+
+function openClip(path, clip) {
+  const editing = !!clip.id, p = S.projects.find(x => x.path === path) || {};
+  clipCtx = {path, clip};
+  $('clipHead').textContent = editing ? '編輯補充詞' : '存成補充詞';
+  $('clipSave').textContent = editing ? '儲存' : '存下';
+  $('clipText').textContent = clip.text;
+  const mod = editing ? clip.module : detectModule([clip.text, clip.question], p.modules || []);
+  fillModuleSelect($('clipModule'), p.modules || [], mod, !editing);
+  if (mod && !editing) $('clipModule').options[$('clipModule').selectedIndex].text = `${mod}（自動偵測）`;
+  $('clipTitle').value = clip.title || ''; $('clipPin').checked = !!clip.pinned;
+  $('clipMeta').textContent = `來源：${agentLabel(clip.agent)}${clip.time ? '・' + fmtShort(clip.time) : '・現在'}・${CLIP_SOURCE[clip.source] || ''}` +
+    (clip.question ? `・提問：「${clip.question.replace(/\s+/g, ' ').slice(0, 60)}${clip.question.length > 60 ? '…' : ''}」` : '');
+  $('clipDlg').returnValue = ''; $('clipDlg').showModal(); $('clipTitle').focus();
+}
+$('clipDlg').onclose = async () => {
+  const ctx = clipCtx; clipCtx = null;
+  if (!ctx || $('clipDlg').returnValue !== 'ok') return;
+  const fields = {title: $('clipTitle').value, pinned: $('clipPin').checked, module: $('clipModule').value};
+  const r = ctx.clip.id ? await api().clips_update(ctx.path, ctx.clip.id, fields)
+    : await api().clips_add(ctx.path, {...ctx.clip, ...fields});
+  if (r.error) { alert(r.error); return; }
+  window.getSelection()?.removeAllRanges();
+  if (!ctx.clip.id) notice(ctx.path, `已存成補充詞「${clipLabel(r.clip)}」${r.clip.module ? `（${r.clip.module}）` : ''}，可在右側「補充詞」分頁使用。`);
+  await loadClips(ctx.path);
+};
+
+function renderClips() {
+  const items = clipsCache[current] || [], q = $('cSearch').value.trim().toLowerCase(), box = $('cList');
+  $('clipCount').textContent = items.length || '';
+  box.innerHTML = '';
+  if (!items.length) { box.innerHTML = '<p class="mute">還沒有補充詞。</p>'; return; }
+  const list = items.filter(x => !q || [x.text, x.title, x.module, x.question].some(v => (v || '').toLowerCase().includes(q)));
+  if (!list.length) { box.innerHTML = '<p class="mute">沒有符合的補充詞。</p>'; return; }
+  const groups = new Map();
+  for (const x of list) { if (!groups.has(x.module || '')) groups.set(x.module || '', []); groups.get(x.module || '').push(x); }
+  const order = [...groups.keys()].sort((a, b) => (!a) - (!b) || groups.get(b).some(x => x.pinned) - groups.get(a).some(x => x.pinned) || a.localeCompare(b));
+  for (const g of order) {
+    const h = document.createElement('div'); h.className = 'cgroup'; h.textContent = g || '未指定 Module'; box.appendChild(h);
+    const rows = groups.get(g).sort((a, b) => b.pinned - a.pinned || b.time.localeCompare(a.time));
+    for (const x of rows) box.appendChild(clipCard(x));
+  }
+}
+
+function clipCard(x) {
+  const path = current, d = document.createElement('div'); d.className = 'clip' + (x.pinned ? ' pinned' : ''); d.dataset.id = x.id;
+  d.innerHTML = `<div class="ch"><b class="ct"></b><span class="tag gray"></span><button type="button" class="pin link"></button></div>
+    <div class="cx" title="點一下展開／收合"></div><div class="cm mute"></div>
+    <div class="btnrow"><button type="button" class="ins">插入對話</button><button type="button" class="cont">用這段繼續問</button><button type="button" class="ed">編輯</button><button type="button" class="del danger">刪除</button></div>`;
+  d.querySelector('.ct').textContent = clipLabel(x); d.querySelector('.ct').title = x.title || '';
+  d.querySelector('.tag').textContent = CLIP_SOURCE[x.source] || x.source;
+  const pin = d.querySelector('.pin'); pin.textContent = '📌'; pin.title = x.pinned ? '取消釘選' : '釘選（置頂、不會被自動刪除）';
+  const cx = d.querySelector('.cx'); cx.textContent = x.text; cx.onclick = ev => { if (!ev.target.closest('.lnk')) cx.classList.toggle('open'); };
+  d.querySelector('.cm').textContent = `${agentLabel(x.agent)}・${fmtShort(x.time)}` + (x.question ? `・提問：${x.question}` : '');
+  pin.onclick = async () => { const r = await api().clips_update(path, x.id, {pinned: !x.pinned}); if (r.error) alert(r.error); loadClips(path); };
+  d.querySelector('.ins').onclick = () => insertInput(quoteOf(x.text));
+  d.querySelector('.cont').onclick = () => insertInput(quoteOf(x.text) + '\n\n請依這段內容，');
+  d.querySelector('.ed').onclick = () => openClip(path, x);
+  d.querySelector('.del').onclick = async () => {
+    if (!confirm(`刪除補充詞「${clipLabel(x)}」？`)) return;
+    await api().clips_remove(path, x.id); loadClips(path);
+  };
+  markTerms(cx); linkify(cx, path);
+  return d;
+}
+$('cSearch').oninput = renderClips;
+
+function insertInput(text) {
+  const el = $('input'), cur = el.value.replace(/\s+$/, '');
+  el.value = (cur ? cur + '\n\n' : '') + text; el.focus(); el.setSelectionRange(el.value.length, el.value.length); el.scrollTop = 1e9;
+}
+
+// 「回應待確認事項」對話框：補充說明欄上方列出補充詞（同 Module 優先），插入時標註出處
+function renderRespClips() {
+  const items = clipsCache[current] || [], it = respClipFor, q = $('respClipQ').value.trim().toLowerCase();
+  $('respClips').hidden = !items.length;
+  const list = items.filter(x => !q || [x.text, x.title, x.module].some(v => (v || '').toLowerCase().includes(q)))
+    .sort((a, b) => (b.module === it?.module) - (a.module === it?.module) || b.pinned - a.pinned || b.time.localeCompare(a.time));
+  const box = $('respClipList'); box.innerHTML = '';
+  if (!list.length) { box.innerHTML = '<span class="mute">沒有符合的補充詞。</span>'; return; }
+  for (const x of list) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'rc' + (x.module && x.module === it?.module ? ' same' : '');
+    b.innerHTML = '<b></b><span></span>'; b.querySelector('b').textContent = (x.pinned ? '📌 ' : '') + clipLabel(x);
+    b.querySelector('span').textContent = x.text.replace(/\s+/g, ' ');
+    if (x.module) { const t = document.createElement('i'); t.className = 'tag gray'; t.textContent = x.module; b.appendChild(t); }
+    b.title = x.text;
+    b.onclick = () => {
+      const mark = `（摘自 AI 回覆，${fmtShort(x.time)}）`, ta = $('respNote');
+      const s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? s;
+      const before = ta.value.slice(0, s), add = (before && !/\s$/.test(before) ? '\n' : '') + x.text + mark;
+      ta.value = before + add + ta.value.slice(e); ta.focus(); ta.setSelectionRange(s + add.length, s + add.length);
+      respQuotes.push({source: 'ai', agent: x.agent, time: x.time, mark: x.text + mark});
+    };
+    box.appendChild(b);
+  }
+}
+$('respClipQ').oninput = renderRespClips;
+
+// 新對話：帶入已釘選的補充詞作為背景（在下一則訊息前附上）
+function backgroundOf(pinned) {
+  let text = '以下是我先前從 AI 回覆存下並釘選的補充詞，請當作這次對話的背景；內容可能已過時，與專案現況不符時請指出。\n';
+  pinned.forEach((x, i) => {
+    const part = `\n### ${i + 1}. ${clipLabel(x)}（${x.module ? 'Module：' + x.module + '，' : ''}${fmtShort(x.time)} 摘自 ${agentLabel(x.agent)}）\n${quoteOf(x.text)}\n`;
+    if (text.length + part.length <= 6000) text += part;
+  });
+  return {text, n: pinned.length, titles: pinned.map(clipLabel)};
+}
+function backgroundNotice(path, bg) {
+  const n = addEl(path, 'notice', `下一則訊息會附上 ${bg.n} 則釘選補充詞作為背景：${bg.titles.join('、')}。`);
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'link'; b.textContent = '不要帶入';
+  b.onclick = () => { chatOf(path).background = null; n.textContent = '已取消帶入釘選補充詞。'; };
+  n.append(' ', b);
+}
+
+// ---------- 詞彙 ----------
+const glossaries = {};
+async function loadGlossary() {
+  const path = current;
+  if (!glossaries[path]) glossaries[path] = await api().glossary(path);
+  if (path !== current) return;
+  buildTermIndex(glossaries[path].terms || []); renderGlossary();
+}
+function renderGlossary() {
+  const g = glossaries[current] || {terms: [], categories: {}}, q = $('gSearch').value.trim().toLowerCase();
+  const list = $('gList'); list.innerHTML = '';
+  if (!g.terms.length) { list.innerHTML = '<p class="mute">此專案沒有安裝 adf-tech，沒有詞彙表。</p>'; return; }
+  for (const [cat, label] of Object.entries(g.categories)) {
+    const items = g.terms.filter(t => t.category === cat && (!q || (t.term + t.short + t.detail).toLowerCase().includes(q)));
+    if (!items.length) continue;
+    const h = document.createElement('div'); h.className = 'gcat'; h.textContent = label; list.appendChild(h);
+    for (const t of items) {
+      const d = document.createElement('div'); d.className = 'gterm'; d.dataset.term = t.term;
+      d.innerHTML = '<b></b> <button class="link">問 AI</button><p class="s"></p><p class="mute d"></p>';
+      d.querySelector('b').textContent = t.term; d.querySelector('.s').textContent = t.short; d.querySelector('.d').textContent = t.detail;
+      d.querySelector('button').onclick = () => send(`請用白話解釋 ADF 的「${t.term}」，並用這個專案的實際例子說明我什麼時候會遇到它。`);
+      list.appendChild(d);
+    }
+  }
+}
+function showTerm(term) {
+  showTab('glossary'); $('gSearch').value = ''; renderGlossary();
+  const el = [...document.querySelectorAll('.gterm')].find(x => x.dataset.term === term);
+  if (el) { el.classList.add('hl'); el.scrollIntoView({block: 'center'}); setTimeout(() => el.classList.remove('hl'), 2000); }
+}
+
+// ---------- 介面事件 ----------
+function showTab(name) {
+  lastPanelTab = name;
+  document.querySelectorAll('.tabs button[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === 'tab-' + name));
+  const st = current && docState[current];
+  if (st?.tabs.length && !st.collapsed) { st.collapsed = true; renderDoc(); }  // 文件收合成分頁列的「文件」，不關閉
+}
+document.querySelectorAll('.tabs button[data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+document.addEventListener('click', ev => { const t = ev.target.closest('.term'); if (t) showTerm(t.dataset.term); });
+$('gSearch').oninput = renderGlossary;
+$('form').onsubmit = ev => { ev.preventDefault(); const v = $('input').value; if (v.trim() && !chats[current]?.busy) { $('input').value = ''; send(v); } };
+$('input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); $('form').requestSubmit(); } };
+$('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
+$('role').onchange = async () => {
+  await saveSettings({role: $('role').value}); fillStyles(); fillApproval();
+  for (const k in versionCache) if (versionCache[k]) versionCache[k].can_run = S.settings.role === 'dev';  // 畫面提示；後端仍會檢查角色
+  if (current) loadVersion(current);
+  if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);
+};
+$('agent').onchange = async () => {
+  await saveSettings({agent: $('agent').value}); fillModels();
+  if (current) notice(current, `已切換到 ${agentLabel($('agent').value)}。新的 AI 看不到前面的對話內容，需要的話請把重點再說一次。`);
+  const st = await refreshAgent($('agent').value, true);
+  if (st.status !== 'ok') showLogin(st.id);
+};
+$('model').onchange = async () => {
+  const models = {...(S.settings.models || {}), [$('agent').value]: $('model').value.trim()};
+  await saveSettings({models}); if (current) notice(current, `模型：${$('model').value.trim() || '預設'}（下一則訊息開始使用新的對話）`);
+};
+$('allowWrite').onchange = async () => {
+  await saveSettings({allow_write: $('allowWrite').checked});
+  const ask = effectiveApproval() === 'ask' ? '每次修改仍會先詢問你' : '依「AI 操作授權」設定，修改檔案會直接進行（危險操作仍會先問你）';
+  if (current) notice(current, $('allowWrite').checked ? `已允許 AI 修改檔案：${ask}。` : '已切回唯讀：AI 只能讀取，不會修改專案檔案。');
+};
+$('approval').onchange = async () => {
+  await saveSettings({approval_mode: $('approval').value}); fillApproval();
+  if (current) notice(current, `AI 操作授權：${$('approval').selectedOptions[0].text}。${APPROVAL_TEXT[effectiveApproval()]}（下一個操作開始生效）`);
+};
+$('btnNew').onclick = async () => {
+  if (!current || chats[current]?.busy) return;
+  const path = current, pinned = (clipsCache[path] || []).filter(x => x.pinned);
+  let bg = null;
+  if (pinned.length) {
+    const list = $('newBgList'); list.innerHTML = '';
+    pinned.forEach(x => { const li = document.createElement('li'); li.textContent = clipLabel(x) + (x.module ? `（${x.module}）` : ''); list.appendChild(li); });
+    $('newDlg').returnValue = ''; $('newDlg').showModal();
+    const ok = await new Promise(r => { $('newDlg').onclose = () => r($('newDlg').returnValue === 'ok'); });
+    if (!ok) return;
+    if ($('newBg').checked) bg = backgroundOf(pinned);
+  }
+  await api().new_conversation(path); const c = chatOf(path); c.el.innerHTML = ''; c.log = []; c.background = bg;
+  welcome(S.projects.find(x => x.path === path));
+  if (bg) backgroundNotice(path, bg);
+};
+$('btnStop').onclick = () => current && api().stop(current);
+$('btnExport').onclick = async () => {
+  if (!current) return;
+  const c = chatOf(current), p = S.projects.find(x => x.path === current);
+  const body = `# ${p.name} 討論紀錄\n\n- 參與者：${S.settings.user_name || '未設定'}（${S.roles[S.settings.role]}）\n- AI：${$('agent').selectedOptions[0].text}\n\n` +
+    c.log.map(x => `### ${x.who}\n\n${x.text}`).join('\n\n');
+  const r = await api().save_discussion(current, body); notice(current, `已匯出：${r.file}`);
+};
+$('btnAdd').onclick = async () => {
+  const r = await api().add_project(); if (r.cancelled) return; if (r.error) return alert(r.error);
+  if (!S.projects.find(x => x.path === r.path)) S.projects.push(r);
+  selectProject(r.path);
+};
+$('btnClone').onclick = () => {
+  $('cloneParent').value = S.settings.workspace; $('cloneLog').hidden = true; $('cloneGo').disabled = false; $('cloneDlg').showModal();
+};
+$('cloneBrowse').onclick = async () => { const f = await api().choose_folder(); if (f) $('cloneParent').value = f; };
+$('cloneUrl').oninput = () => { $('cloneName').placeholder = ($('cloneUrl').value.trim().replace(/\/+$/, '').split(/[/:]/).pop() || '').replace(/\.git$/, '') || '預設取 repository 名稱'; };
+$('cloneForm').onsubmit = async ev => {
+  if (ev.submitter?.value !== 'go') return;
+  ev.preventDefault();
+  $('cloneGo').disabled = true; $('cloneLog').hidden = false; $('cloneLog').textContent = 'Clone 中，請稍候…';
+  const r = await api().clone_project($('cloneUrl').value, $('cloneParent').value, $('cloneName').value);
+  if (!r.ok) { $('cloneLog').textContent = '⚠ ' + r.error; $('cloneGo').disabled = false; return; }
+  $('cloneDlg').close(); S.projects.push(r.project); S.settings.workspace = r.path.replace(/[/\\][^/\\]+$/, '');
+  selectProject(r.path); notice(r.path, `已從 ${$('cloneUrl').value} clone 到 ${r.path}`);
+};
+// ---------- AI 登入狀態與引導 ----------
+const agentStatus = {};
+let loginCtx = null;  // {id, pending: {text, project}}
+const BADGE = {ok: '● 已登入', logged_out: '● 未登入（點此登入）', error: '● 無法使用', checking: '● 檢查中', not_installed: '● 未安裝'};
+const OPT_SUFFIX = {logged_out: '（未登入）', error: '（無法使用）'};
+const agentLabel = id => (S.agents.find(a => a.id === id) || {}).label || id;
+
+async function refreshAgent(id, refresh) {
+  if (id === $('agent').value) paintBadge({status: 'checking'});
+  const st = await api().agent_status(id, !!refresh);
+  agentStatus[id] = st;
+  const opt = [...$('agent').options].find(o => o.value === id);
+  const a = S.agents.find(x => x.id === id);
+  if (opt && a?.available) opt.text = a.label + (OPT_SUFFIX[st.status] || '');
+  if (id === $('agent').value) paintBadge(st);
+  return st;
+}
+function paintBadge(st) {
+  const b = $('agentBadge'); b.className = 'badge ' + st.status; b.textContent = BADGE[st.status] || st.status;
+  b.title = st.detail || '';
+}
+async function checkAllAgents() {
+  const ids = S.agents.filter(a => a.available).map(a => a.id);
+  const cur = $('agent').value;
+  await Promise.all(ids.map(id => refreshAgent(id, false).then(st => {
+    if (id === cur && st.status !== 'ok' && current)
+      loginNoticeCard(current, st);
+  })));
+}
+function loginNoticeCard(path, st) {
+  const c = addEl(path, 'card', '', `<h4></h4><p class="mute" style="margin:0 0 6px"></p>`);
+  c.querySelector('h4').textContent = `目前選的 AI「${st.label}」${st.status === 'logged_out' ? '尚未登入' : '目前無法使用'}`;
+  c.querySelector('p').textContent = '登入後就能用它對話；也可以先改用其他 AI，或先看右側不需要 AI 的進度與待確認事項。';
+  const b = document.createElement('button'); b.className = 'primary'; b.textContent = '查看登入方式';
+  b.onclick = () => showLogin(st.id); c.appendChild(b);
+}
+
+async function showLogin(id, pending, recheck) {
+  const st = recheck || !agentStatus[id] ? await refreshAgent(id, true) : agentStatus[id];
+  if (st.status === 'ok' && !pending) return;
+  loginCtx = {id, pending: pending && pending.text ? pending : null};
+  $('lgTitle').textContent = st.status === 'error' ? `${st.label} 目前無法使用` : `${st.label} 尚未登入`;
+  $('lgWhy').textContent = st.detail ? `AI 回報：${st.detail}` : '';
+  $('lgWhy').hidden = !st.detail;
+  $('lgPending').hidden = !loginCtx.pending;
+  if (loginCtx.pending) $('lgPending').textContent = `剛才的訊息「${loginCtx.pending.text.slice(0, 60)}${loginCtx.pending.text.length > 60 ? '…' : ''}」還沒送出，登入成功後可以一鍵重新送出。`;
+  $('lgSteps').innerHTML = ''; (st.login_steps || []).forEach(t => { const li = document.createElement('li'); li.textContent = t; $('lgSteps').appendChild(li); });
+  $('lgCmd').textContent = st.login_command || '（這個 AI 沒有設定登入指令，請依它的說明登入）';
+  $('lgOpen').disabled = !st.login_command; $('lgCopy').disabled = !st.login_command;
+  $('lgResult').hidden = true;
+  $('lgAltText').textContent = st.alt || '請工程師確認這台電腦已安裝並登入這個 AI 的命令列工具。';
+  const alt = $('lgAlt'); alt.innerHTML = '';
+  const others = S.agents.filter(a => a.id !== id && a.kind !== 'mock' && agentStatus[a.id]?.status === 'ok');
+  for (const a of others) {
+    const b = document.createElement('button'); b.textContent = `改用 ${a.label}`;
+    b.onclick = () => switchAgent(a.id); alt.appendChild(b);
+  }
+  if (!others.length) alt.innerHTML = '<span class="mute">目前沒有其他已登入的 AI。</span>';
+  if (!$('loginDlg').open) $('loginDlg').showModal();
+}
+
+async function switchAgent(id) {
+  $('agent').value = id; await saveSettings({agent: id}); fillModels(); paintBadge(agentStatus[id] || {status: 'checking'});
+  if (current) notice(current, `已改用 ${agentLabel(id)}。`);
+  finishLogin();
+}
+function finishLogin() {
+  const p = loginCtx?.pending; $('loginDlg').close(); loginCtx = null;
+  if (p && p.project === current) {
+    if (confirm(`要用 ${agentLabel($('agent').value)} 重新送出剛才的訊息嗎？\n\n${p.text.slice(0, 200)}`)) send(p.text);
+  }
+}
+
+async function recheckLogin() {
+  if (!loginCtx) return;
+  $('lgCheck').disabled = true; $('lgResult').hidden = false; $('lgResult').className = 'result'; $('lgResult').textContent = '檢查中…';
+  const st = await refreshAgent(loginCtx.id, true);
+  $('lgCheck').disabled = false;
+  if (st.status === 'ok') {
+    $('lgResult').className = 'result ok'; $('lgResult').textContent = `登入成功：${st.detail || st.label}`;
+    if (current) notice(current, `${st.label} 已登入，可以開始對話。`);
+    setTimeout(finishLogin, 900);
+  } else {
+    $('lgResult').className = 'result bad';
+    $('lgResult').textContent = st.status === 'logged_out'
+      ? '還沒偵測到登入。請確認終端機裡的登入流程已經完成（瀏覽器按了允許、終端機顯示成功）後再檢查一次。'
+      : `仍無法使用：${st.detail || ''}。這可能是帳號類型或權限問題，建議改用方案二或方案四。`;
+  }
+}
+
+function copyText(text) {
+  const done = () => { $('lgCopy').textContent = '已複製'; setTimeout(() => $('lgCopy').textContent = '複製指令', 1500); };
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
+  try { document.execCommand('copy'); done(); } finally { t.remove(); }
+}
+
+$('agentBadge').onclick = () => showLogin($('agent').value, null, true).then(() => {
+  if (agentStatus[$('agent').value]?.status === 'ok' && current) notice(current, `${agentLabel($('agent').value)} 已登入：${agentStatus[$('agent').value].detail || ''}`);
+});
+$('lgOpen').onclick = async () => {
+  const r = await api().open_login(loginCtx.id);
+  $('lgResult').hidden = false;
+  $('lgResult').className = 'result ' + (r.ok ? '' : 'bad');
+  $('lgResult').textContent = r.ok ? '已開啟終端機。請在終端機和瀏覽器完成登入，回到這裡後會自動重新檢查（也可以按「重新檢查」）。'
+    : `無法自動開啟終端機（${r.error || ''}）。請自己開啟終端機，貼上上面的指令執行。`;
+  loginCtx.waiting = true;
+};
+$('lgCheck').onclick = recheckLogin;
+$('lgCopy').onclick = () => copyText($('lgCmd').textContent);
+$('lgMock').onclick = () => switchAgent('mock');
+$('lgClose').onclick = () => { $('loginDlg').close(); loginCtx = null; };
+$('lgHelp').onclick = () => {
+  const st = agentStatus[loginCtx.id] || {};
+  const msg = `我在 ADF Desktop 使用 ${st.label} 時無法登入，想請你協助。\n- 狀態：${BADGE[st.status] || st.status}\n- AI 回報：${st.detail || '（無）'}\n- 登入指令：${st.login_command || '（無）'}\n- 我照「在終端機登入」做過：（是／否）`;
+  fallbackCopy(msg, () => { $('lgHelp').textContent = '已複製，可以貼給工程師或 IT'; setTimeout(() => $('lgHelp').textContent = '複製求助訊息', 2500); });
+};
+// 從終端機登入完回到 App 時自動重新檢查
+window.addEventListener('focus', () => { if (loginCtx?.waiting && $('loginDlg').open) recheckLogin(); });
+init();

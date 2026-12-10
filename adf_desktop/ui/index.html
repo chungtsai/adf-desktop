@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>ADF Desktop</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="side">
+  <div class="brand"><b>ADF Desktop</b><small>專案助手：看進度、問問題、做決定</small></div>
+  <div class="side-actions">
+    <button id="btnClone" title="從 Git repository 下載專案">＋ Clone 專案</button>
+    <button id="btnAdd" title="加入電腦上已有的專案資料夾">＋ 加入資料夾</button>
+  </div>
+  <div id="projects"></div>
+  <div class="profile">
+    <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
+    <label>我的角色<select id="role"></select></label>
+    <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交、安裝套件、送資料到網路、讀帳密等）一律會問；git push、刪除整個資料夾等一律拒絕。">AI 操作授權<select id="approval"></select></label>
+    <div class="mute small" id="approvalHint"></div>
+    <div class="env" id="env"></div>
+  </div>
+</aside>
+
+<main>
+  <div class="head">
+    <svg id="robot" class="idle" viewBox="0 0 100 100" aria-label="ADF 助手">
+      <line x1="50" y1="6" x2="50" y2="18" stroke="#5b6574" stroke-width="3"/>
+      <circle class="lamp" cx="50" cy="6" r="5"/>
+      <rect x="18" y="18" width="64" height="46" rx="14" fill="#dfe7f5" stroke="#5b6574" stroke-width="3"/>
+      <g class="eye"><circle cx="37" cy="40" r="6" fill="#1d2430"/></g>
+      <g class="eye"><circle cx="63" cy="40" r="6" fill="#1d2430"/></g>
+      <g class="x" stroke="#d64545" stroke-width="3"><path d="M32 35l10 10M42 35l-10 10M58 35l10 10M68 35l-10 10"/></g>
+      <rect x="40" y="52" width="20" height="4" rx="2" fill="#5b6574"/>
+      <rect x="28" y="66" width="44" height="30" rx="8" fill="#2f6fed"/>
+      <text x="50" y="86" text-anchor="middle" font-size="11" font-weight="700" fill="#fff" font-family="sans-serif">ADF</text>
+      <text class="qmark" x="86" y="22" font-size="22" font-weight="700" fill="#1f9d55">?</text>
+    </svg>
+    <div class="title"><b id="title">請選擇或加入專案</b><div id="status">待命中</div></div>
+  </div>
+  <div class="toolbar">
+    <button id="btnNew" title="開始新的對話（AI 會忘記前面的內容）">新對話</button>
+    <button id="btnExport" title="把目前對話存到專案的 .adf-desktop/discussions/">匯出對話</button>
+    <button id="btnStop" disabled>停止</button>
+    <span class="style-pick"><label title="只影響你自己的對話，不會改到專案或其他人">對話方式<select id="style"></select></label><button type="button" id="btnStyle" title="調整對話方式">調整</button></span>
+  <div class="ai">
+      <label>AI<select id="agent"></select></label>
+      <button type="button" id="agentBadge" class="badge checking" title="AI 登入狀態">● 檢查中</button>
+      <label>模型<input id="model" list="modelList" placeholder="預設" size="14"><datalist id="modelList"></datalist></label>
+      <label class="toggle" title="關閉時 AI 只能讀取，不會修改專案檔案"><input type="checkbox" id="allowWrite"> 允許修改檔案</label>
+    </div>
+  </div>
+  <div id="chats"></div>
+  <div id="gitNag" class="git-nag" hidden></div>
+  <div class="quick" id="quick"></div>
+  <form id="form"><textarea id="input" placeholder="用你自己的話問就可以，例如「登入功能現在做到哪裡？」（Enter 送出、Shift+Enter 換行）"></textarea><button class="primary" id="sendBtn">送出</button></form>
+</main>
+
+<section id="panel">
+  <nav class="tabs">
+    <button data-tab="status" class="on">進度</button>
+    <button data-tab="issues">待確認 <span id="issueCount" class="count"></span></button>
+    <button data-tab="git">Git</button>
+    <button data-tab="clips">補充詞 <span id="clipCount" class="count soft"></span></button>
+    <button data-tab="glossary">詞彙</button>
+    <button type="button" id="docTabBtn" hidden title="回到開著的文件">文件 <span id="docCount" class="count doc"></span></button>
+  </nav>
+  <div class="tab on" id="tab-status"><p class="mute">選擇專案後顯示。進度、待確認、Git、詞彙都不經 AI、不耗額度。</p></div>
+  <div class="tab" id="tab-issues"></div>
+  <div class="tab" id="tab-git"></div>
+  <div class="tab" id="tab-clips">
+    <input id="cSearch" placeholder="搜尋補充詞（內容、標題、Module）">
+    <p class="mute">從 AI 回覆存下的片段，只存在這台電腦。選取 AI 回覆中的文字，或滑過訊息按「存成補充詞」。</p>
+    <div id="cList"></div>
+  </div>
+  <div class="tab" id="tab-glossary">
+    <input id="gSearch" placeholder="搜尋詞彙，例如 BLOCKED、規則、驗收">
+    <div id="gList"></div>
+  </div>
+</section>
+
+<section id="doc" hidden aria-label="文件檢視器">
+  <div class="doc-head">
+    <div id="docTabs" class="doc-tabs"></div>
+    <button type="button" id="docWide" title="放大閱讀（蓋住對話區）">放大</button>
+    <button type="button" id="docHide" title="收合文件，回到進度等分頁（文件會保留，可從分頁列的「文件」再打開）">收合</button>
+    <button type="button" id="docClose" title="關閉全部文件">關閉全部</button>
+  </div>
+  <div class="doc-bar">
+    <span id="docPath" class="doc-path"></span>
+    <span class="seg" id="docMode"><button type="button" data-mode="preview">預覽</button><button type="button" data-mode="edit">編輯</button><button type="button" data-mode="split">並排</button><button type="button" data-mode="source">原始內容</button><button type="button" data-mode="diff" title="與最後一次提交比較">差異</button></span>
+    <button type="button" id="docSave" class="primary" title="儲存（Cmd／Ctrl＋S），儲存前會顯示差異" hidden>儲存</button>
+    <button type="button" id="docUndo" title="復原成上一次儲存前的內容" hidden>復原上一版</button>
+    <button type="button" id="docReview" title="把這次修改的差異帶進對話，請 AI 檢查" hidden>請 AI 檢查這次修改</button>
+    <button type="button" id="docAsk">問 AI 這份文件</button>
+    <button type="button" id="docSys">用預設程式開啟</button>
+    <button type="button" id="docReveal" title="在 Finder／檔案總管中顯示（只顯示位置）">在資料夾中顯示</button>
+  </div>
+  <div id="docNote" class="doc-note" hidden></div>
+  <div id="docBody" class="doc-body"></div>
+</section>
+
+<dialog id="diffDlg">
+  <div class="dlg">
+    <h3 id="dfTitle"></h3>
+    <p id="dfMsg" class="mute"></p>
+    <div id="dfDiff" class="diff"></div>
+    <div id="dfActs" class="actions"></div>
+  </div>
+</dialog>
+
+<dialog id="updDlg">
+  <div class="dlg">
+    <h3 id="upTitle">更新 ADF</h3>
+    <div id="upBody" class="up-body"></div>
+    <pre id="upLog" hidden></pre>
+    <div id="upResult" class="up-result" hidden></div>
+    <div id="upActs" class="actions"></div>
+  </div>
+</dialog>
+
+<dialog id="cloneDlg">
+  <form method="dialog" id="cloneForm">
+    <h3>從 Git Clone 專案</h3>
+    <label>Repository 網址<input id="cloneUrl" required placeholder="https://github.com/組織/專案.git"></label>
+    <label>放在哪個資料夾<span class="row"><input id="cloneParent"><button type="button" id="cloneBrowse">選擇…</button></span></label>
+    <label>專案資料夾名稱<input id="cloneName" placeholder="預設取 repository 名稱"></label>
+    <p class="mute">私有 repository 需要先在終端機完成一次 git 登入（或設定 SSH 金鑰）。</p>
+    <pre id="cloneLog" hidden></pre>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" id="cloneGo" value="go">開始 Clone</button></div>
+  </form>
+</dialog>
+
+<dialog id="respDlg">
+  <form method="dialog" id="respForm">
+    <h3>回應待確認事項</h3>
+    <p id="respIssue" class="issue-title"></p>
+    <div id="respChoices"></div>
+    <div id="respClips" class="resp-clips" hidden>
+      <div class="rc-head"><span>補充詞：點一下插入補充說明</span><input id="respClipQ" placeholder="搜尋"></div>
+      <div id="respClipList" class="rc-list"></div>
+    </div>
+    <label>補充說明（選填）<textarea id="respNote" rows="3" placeholder="例如：已和客戶確認，過渡期顯示提示頁即可"></textarea></label>
+    <label class="toggle"><input type="checkbox" id="respAsk" checked> 送出後請 AI 依我的回應建議處理方式</label>
+    <p class="mute">回應會以你的名字記錄在專案的 <code>.adf-desktop/responses.jsonl</code>，提交到 git 後團隊都看得到。這是討論紀錄，不是 ADF 的正式核准。</p>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">送出回應</button></div>
+  </form>
+</dialog>
+
+<dialog id="clipDlg">
+  <form method="dialog" id="clipForm">
+    <h3 id="clipHead">存成補充詞</h3>
+    <div id="clipText" class="clip-text"></div>
+    <p id="clipMeta" class="mute" style="margin:0"></p>
+    <label>短標題（選填）<input id="clipTitle" maxlength="40" placeholder="例如：過渡期顯示提示頁"></label>
+    <label>Module<select id="clipModule"></select></label>
+    <label class="toggle"><input type="checkbox" id="clipPin"> 釘選：置頂、不會被自動刪除，開新對話時可帶入當背景</label>
+    <p class="mute" style="margin:0">補充詞只存在這台電腦；用在回應待確認事項時，內容才會隨回應寫入專案並註明「摘自 AI 回覆」。沒釘選的最多保留 200 筆。</p>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok" id="clipSave">存下</button></div>
+  </form>
+</dialog>
+
+<dialog id="newDlg">
+  <form method="dialog">
+    <h3>開始新對話</h3>
+    <p class="mute" style="margin:0">AI 會忘記目前對話的內容。</p>
+    <label class="toggle"><input type="checkbox" id="newBg" checked> 帶入已釘選的補充詞作為背景，讓 AI 從上次的結論接著做</label>
+    <ul id="newBgList" class="bg-list"></ul>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">開始新對話</button></div>
+  </form>
+</dialog>
+
+<button type="button" id="clipSel" hidden>＋ 存成補充詞</button>
+
+<dialog id="styleDlg">
+  <form method="dialog" id="styleForm">
+    <h3>對話方式</h3>
+    <p class="mute" style="margin:0">每個人習慣不同：這裡的設定只影響你自己和 AI 的對話，存在這台電腦，不會改到專案或其他人。ADF 的限制（例如不能代替人核准）一律優先。</p>
+    <label>從範本開始<select id="stBase"></select></label>
+    <label>名稱<input id="stName" maxlength="30" placeholder="例如：給主管看的精簡版"></label>
+    <div id="stFields" class="st-fields"></div>
+    <label>補充指示（選填）<textarea id="stExtra" rows="2" maxlength="500" placeholder="例如：金額一律用千分位；先列出風險再說明"></textarea><small id="stCount" class="mute"></small></label>
+    <details><summary>實際送給 AI 的說明</summary><pre id="stPreview"></pre></details>
+    <div class="actions"><button type="button" id="stDelete" class="danger">刪除</button><span style="flex:1"></span><button value="cancel" formnovalidate>取消</button><button type="button" id="stSaveAs">另存新的</button><button type="button" class="primary" id="stSave">儲存並使用</button></div>
+  </form>
+</dialog>
+
+<dialog id="loginDlg">
+  <div class="dlg">
+    <h3 id="lgTitle"></h3>
+    <p id="lgWhy" class="why"></p>
+    <p id="lgPending" class="pending" hidden></p>
+    <div class="plan rec">
+      <h4>方案一（建議）：自己在終端機登入一次</h4>
+      <ol id="lgSteps"></ol>
+      <div class="cmd"><code id="lgCmd"></code><button type="button" id="lgCopy">複製指令</button></div>
+      <div class="btnrow"><button type="button" class="primary" id="lgOpen">開啟終端機登入</button><button type="button" id="lgCheck">我已完成登入，重新檢查</button></div>
+      <p id="lgResult" class="result" hidden></p>
+      <p class="mute">登入只在你自己的終端機與瀏覽器完成，ADF Desktop 不會看到或儲存你的帳號密碼。登入一次之後，下次開 App 不用再登入（除非登入過期或你登出）。</p>
+    </div>
+    <div class="plan">
+      <h4>方案二：先改用其他已登入的 AI</h4>
+      <div id="lgAlt" class="btnrow"></div>
+      <p class="mute">換 AI 後是新的對話，前面的內容新 AI 看不到。</p>
+    </div>
+    <div class="plan">
+      <h4>方案三：先做不需要 AI 的事</h4>
+      <p>右側「進度」「待確認」「Git」「詞彙」不經過 AI，現在就能用；也可以切到「模擬」先熟悉操作。</p>
+      <div class="btnrow"><button type="button" id="lgMock">切換到模擬（練習用）</button></div>
+    </div>
+    <div class="plan">
+      <h4>方案四：請工程師或 IT 協助</h4>
+      <p id="lgAltText"></p>
+      <p class="mute">適用：公司帳號需要開通、要用 API 金鑰、或照方案一做了仍然失敗。</p>
+      <div class="btnrow"><button type="button" id="lgHelp">複製求助訊息</button></div>
+    </div>
+    <div class="actions"><button type="button" id="lgClose">稍後再說</button></div>
+  </div>
+</dialog>
+
+<script src="md.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

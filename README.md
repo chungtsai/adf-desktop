@@ -1,0 +1,143 @@
+# ADF Desktop
+
+給 SA、PM 等**不熟悉 ADF 框架的團隊成員**使用的桌面助手：用對話了解專案狀況、看進度、處理待確認事項，AI 可以自由切換。設計見 [docs/design.md](docs/design.md)。
+
+## 功能
+
+| 區塊 | 內容 | 經過 AI？ |
+|---|---|---|
+| 專案 | 「Clone 專案」輸入 repository 網址下載；「加入資料夾」加入電腦上已有的專案 | 否 |
+| ADF 版本與更新 | 進度分頁最上方顯示目前版本（`skills-lock.json` 的 ref）與可取得的最新版本（`git ls-remote --tags`，只認 `vX.Y.Z`、`-rc.N`、`-beta.N`，快取 6 小時，連不上時沿用上次結果並註明時間）；版本列與確認對話框寫出「目前 vX → 更新到 vY」並附版本說明連結（該版有 `docs/releases/` 時）；有新版時左側專案加小點。**只有角色為工程師的人有「更新到…」／「改用正式版…」按鈕**（其他角色顯示「需要由工程師執行更新」，後端也會拒絕），**絕不提示降版**，新版不接受專案設定（`compatible_tool_versions`）時改請工程師依升級 SOP。「顯示測試版」預設關閉。更新前檢查 AI 沒有在處理、Skill 目錄／`skills-lock.json`／`.adf/` 沒有未提交修改、`project.mjs VERIFY` 通過；確認後下載**目標版本**的官方 `update.sh`／`update.ps1` 執行（備份、比對、VERIFY、失敗自動還原都由官方腳本負責），輸出即時顯示，完整記錄存 `~/.adf-desktop/logs/`。成功後關閉這個專案的 AI 連線並提供建議提交訊息；App 不代為提交 | 否 |
+| 進度 | 執行專案自己的 `report.mjs --json`：整體完成度、每個 Module 的階段、結案預檢結論、建議下一步；「開啟完整報表」以 `--out` 匯出離線報表網頁（不建立快照、不修改專案） | 否 |
+| 最後異動與節點 | 從 git 讀專案與每個 Module 的最後提交時間與帳號、本機未提交的檔案數；可依目前節點、已完成節點、結論搜尋與篩選；「查看節點」列出每個節點的狀態、完成時間與帳號（由 `manifest.yaml` 的 git 歷史推算），以及下一步由誰處理。專案可以是 repo 的子資料夾；淺層 clone 無法確定的時間會標示出來 | 否 |
+| 連結與文件 | AI 回覆與待確認事項中的網址、專案內檔案路徑（含 `:行號`、`#L行號`、`#標題`）自動變成連結：網址用系統瀏覽器開啟；md 在右側文件檢視器以「預覽／編輯／並排／原始內容」顯示，其他文字檔唯讀顯示並標示行號；圖片、PDF、Office 文件等允許清單內的類型用預設程式開啟，可執行檔與捷徑一律不開，資料夾改為在 Finder／檔案總管中顯示。只開專案資料夾內的檔案（拒絕 `..`、UNC 與 symlink 指到專案外），md 中的網路圖片不載入。編輯只限專案內的 `.md`（`.adf/`、`.claude/skills/`、`.agents/skills/`、`skills-lock.json` 唯讀）：保留編碼、BOM 與換行，儲存前顯示差異，檔案被 AI 或 git pull 改過時提示衝突而不覆蓋，儲存前的版本備份到 `~/.adf-desktop/backups/`（每個檔案保留 20 份，可復原上一版），已核准 Module 的文件要勾選確認才能編輯；App 不代為提交 | 否 |
+| 待確認 | 結案預檢未通過的 Gate、ERROR／WARN、Blocker、未回答的審查問題。每項可「請 AI 白話解釋」或「我要回應」 | 解釋時才用 |
+| 回應紀錄 | 以名字與角色記錄在專案的 `.adf-desktop/responses.jsonl`（只新增），提交到 git 後多方都看得到。補充說明中用了 AI 回覆的摘錄時，記錄 `quotes` 並標示「含 AI 摘錄」。這是討論紀錄，**不是** ADF 的核准 | 否 |
+| 補充詞 | 從 AI 回覆擷取片段：選取文字後按「＋ 存成補充詞」、滑過訊息「整則存下」、「📘 對應的 ADF 說法」與推薦選項旁的「存」；自動帶入來源 AI、時間、前一則提問與偵測到的 Module，可加標題與釘選。「補充詞」分頁依 Module 分組、搜尋、釘選置頂，可插入對話（引用格式）或「用這段繼續問」；回應待確認事項時一鍵插入並註明「摘自 AI 回覆」；新對話可帶入已釘選的補充詞當背景。只存在自己電腦，沒釘選的保留最近 200 筆 | 否 |
+| Git | 遠端、分支、與遠端差多少、本機修改、最近提交；檢查更新、拉取（只做快轉）。不提供 push | 否 |
+| 詞彙 | 讀專案安裝的 `adf-tech` 網站副本中的術語表（與官方操作台同一份資料）；對話中的 ADF 術語自動加虛線，滑過看解釋 | 否 |
+| 本次異動 | Git 分頁列出尚未提交的檔案（新增、修改、刪除），點檔名看內容、點「差異」看與最後一次提交的比較，可請 AI 白話說明差異。AI 回覆中只寫檔名（例如 `design.md`）或 `file://` 路徑時，也會在專案中找到檔案；刪除的檔案可以看刪掉的內容 | 只有「請 AI 說明」會用 |
+| 提交與推送提醒 | 有未提交的檔案或未推送的提交時，在輸入框上方提醒，按「請 AI 協助提交／推送」由 AI 先說明內容、等你確認後再執行（不可強制推送） | 是 |
+| 對話方式 | 個人偏好：詳細程度、表格或條列、先講結論、用詞白話程度、一次問一題或一次列全部、是否附 ADF 說法、結尾是否建議下一步，加上自由補充。內建「精簡結論」「表格整理」「逐步引導」「工程細節」四個範本（依角色預設），可另存自己的版本；工具列隨時切換，下一則訊息生效。只存在自己電腦，ADF 的限制一律優先 | 否 |
+| 對話 | 依使用者角色（PM／SA／測試／工程師）調整說法；把日常說法對應成 ADF 說法（Work Type、Intent、Module、Skill）；說明下一步由誰做 | 是 |
+
+AI 預設**唯讀**：只能讀檔與執行 ADF 唯讀工具；寫檔要先開「允許修改檔案」。
+
+左側「AI 操作授權」決定 AI 執行指令或修改檔案前要不要先問你：
+
+| 選項 | 行為 |
+|---|---|
+| 依角色（預設） | 工程師＝非危險操作自動通過；其他角色＝每次詢問 |
+| 每次詢問 | 只有讀取類指令（`ls`、`cat`、`git status`、ADF 唯讀工具等）自動通過，其他都會先問 |
+| 非危險操作自動通過 | 一般指令（測試、建置等）與修改檔案直接進行；寫檔仍要開啟「允許修改檔案」，寫到專案外或 ADF 管理的路徑仍會問 |
+
+**危險操作在任何模式都會先問**，詢問卡片會標出原因：刪除檔案、改變 Git 紀錄（commit、reset、checkout、merge 等）、安裝或執行外部套件（`npm install`、`npx`、`pip` 等）、送資料到網路、`sudo`、修改權限、結束程式、連線到其他電腦、讀取帳號密碼（`~/.ssh`、`.env` 等）。規則在 `adf_desktop/agents/runner.py` 的 `DANGER`。
+
+提交（`git commit`）與推送（`git push`）屬於危險操作，只在你要求時由 AI 進行，每次都會在畫面上詢問。
+
+以下事項在任何模式都一律拒絕：強制推送（`--force`）與刪除遠端分支、`rm -r`／`rm -f`、改 `.adf/` 與 `skills-lock.json`、開啟報表網頁（AI 只能用 `--json`）；AI 也不能把任何 Review／Stage 改成 `APPROVED`。
+
+## 可切換的 AI
+
+| AI | 接法 | 需要 |
+|---|---|---|
+| Claude Code | Claude Agent SDK | `claude` 已登入（訂閱或 `ANTHROPIC_API_KEY`） |
+| Codex | ACP：`npx -y @zed-industries/codex-acp` | Codex CLI 已登入 |
+| Antigravity（agy） | ACP：`agy acp` | agy 已登入；唯讀時切到 plan 模式 |
+| Gemini CLI | ACP：`gemini --acp` | Google 帳號仍可使用 Gemini CLI |
+| Grok | ACP：`grok --acp` | 支援 ACP 的 Grok CLI（指令依實際安裝調整） |
+| 模擬 | 不連 AI | 練習與自動化測試用 |
+
+找不到執行檔的 AI 會顯示「未安裝」。
+
+### 登入引導
+
+App 啟動與切換 AI 時會檢查登入狀態（不送提問、不耗額度）：Claude 用 `claude auth status`、agy 用 `agy usage`、Codex 用 `codex login status`，沒有檢查指令的 ACP agent 只建立連線不送提問。AI 選單旁的標示顯示「已登入／未登入／無法使用」。
+
+未登入時（切換 AI、送出訊息，或對話中途登入過期）會開啟登入引導，提供四個方案：
+
+1. **自己在終端機登入一次（建議）**：逐步說明、複製指令、「開啟終端機登入」（macOS 開 Terminal、Windows 開 cmd 執行登入指令），回到 App 自動重新檢查；成功後可一鍵重送剛才沒送出的訊息，不用重開 App。
+2. **改用其他已登入的 AI**。
+3. **先做不需要 AI 的事**：進度、待確認、Git、詞彙照常可用，或切到模擬練習。
+4. **請工程師或 IT 協助**：一鍵複製求助訊息（AI 名稱、狀態、錯誤訊息、登入指令，不含帳密），並說明 API 金鑰等替代做法。
+
+登入一律在使用者自己的終端機與瀏覽器完成，App 不經手也不儲存帳號密碼或金鑰。在 `agents.json` 可為自訂 AI 設定 `status_cmd`、`logged_out_match`、`login_cmd`、`login_steps`、`alt`。要改啟動指令或加入其他 ACP agent，建立 `~/.adf-desktop/agents.json`：
+
+```json
+[
+  {"id": "grok", "cmd": ["grok-acp"], "check": "grok-acp"},
+  {"id": "my-agent", "label": "公司內部 Agent", "kind": "acp", "cmd": ["my-agent", "--acp"]}
+]
+```
+
+非 Claude 的 AI 可能不會自動載入 ADF Skill，App 會在第一則訊息告訴它 Skill 的位置（`.claude/skills/<skill>/SKILL.md`），讓它直接讀取。
+
+## 安裝與啟動
+
+需要 Python 3.11+、Node.js 18+、Git。
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m adf_desktop ../ADF-sample-
+```
+
+參數中的資料夾會加入專案清單（之後記在 `~/.adf-desktop/projects.json`，下次不用再給）；`--agent mock` 以模擬 AI 啟動。Windows 改用 `.venv\Scripts\python`。
+
+## 打包成 Mac App
+
+```bash
+packaging/build_mac.sh            # 產生 dist/ADF Desktop.app
+packaging/build_mac.sh --install  # 另外安裝到 ~/Applications（已存在的舊版移到垃圾桶）
+```
+
+- 內嵌 Python：[python-build-standalone](https://github.com/astral-sh/python-build-standalone) 的 3.12（Apple Silicon），第一次打包時下載並以固定的 SHA256 核對，快取在 `packaging/.cache/`。使用者不需要另外安裝 Python。
+- 套件從專案的 `.venv` 複製（先執行 `.venv/bin/pip install -r requirements.txt`），打包時不另外下載；Claude Agent SDK 內附 Claude CLI，所以 App 約 510 MB。
+- **不包含 Node.js 與 Git**：仍需安裝在系統上。從 Finder 開啟時，啟動器會讀登入 shell 的 PATH（最多等 5 秒），所以 Homebrew、nvm 安裝的 node 與 AI CLI 都找得到。
+- 執行記錄在 `~/.adf-desktop/logs/app.log`。
+- 只有 ad-hoc 簽章，適合在自己的電腦使用；給別人時對方第一次要在 Finder 按右鍵選「打開」。正式發佈需要 Apple 開發者簽章與公證。
+- 打包後的 App 也能跑畫面自測：`ADF_DESKTOP_SELFTEST=st.json "dist/ADF Desktop.app/Contents/MacOS/ADF Desktop" <暫存 clone> --agent mock`。
+
+## 測試
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+需要 `../ADF-sample-`（或以 `ADF_SAMPLE` 指定已安裝 ADF 的專案）；clone、回應紀錄等寫入動作都在暫存的 clone 副本上做，不會改動 sample。ACP 流程以 `tests/fake_acp_agent.py` 離線驗證（權限拒絕強制推送、自動允許唯讀指令、唯讀時拒絕編輯並切 plan 模式、提問轉按鈕）。
+
+畫面自動化測試（模擬 AI 跑完一輪，結果寫入 JSON）：
+
+```bash
+ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄> --agent mock
+```
+
+加上 `ADF_DESKTOP_SELFTEST_EDIT=1` 會另外測試 md 編輯（點回覆中的路徑 → 預覽 → 同頁錨點 → 編輯 → 儲存 → 衝突提示、已核准文件的確認）與 1360／1040 寬的版面。這一步會在專案中建立再刪除 `docs/adf-desktop-selftest.md`，**只對暫存 clone 使用**。結果中的 `dialogs` 是自測時攔下的 `alert`／`confirm`，`console_errors` 是畫面的 JS 錯誤。
+
+加上 `ADF_DESKTOP_SELFTEST_CHANGES=1` 會測試本次異動（提醒列、Git 分頁變更清單、差異、請 AI 說明、只寫檔名的連結、刪除的檔案）：會暫時修改、刪除、新增專案中的檔案再還原，**只對暫存 clone 使用**。
+
+加上 `ADF_DESKTOP_SELFTEST_UPDATE=1` 會測試 ADF 版本列與一鍵更新，**只在 `ADF_FRAMEWORK_REPO` 指向假的 repo 時執行**（不連網、不跑官方腳本）。假 repo 的更新腳本只改專案的 `skills-lock.json`，自測結束時還原。專案必須通過 `project.mjs VERIFY` 且 `skills-lock.json` 沒有未提交修改（sample 的 clone 需要先處理，見 `docs/design.md` 12.8.3）：
+
+```bash
+.venv/bin/python tests/fake_framework.py /tmp/adf-fw   # 印出 file:///tmp/adf-fw
+ADF_FRAMEWORK_REPO=file:///tmp/adf-fw ADF_DESKTOP_SELFTEST_UPDATE=1 ADF_DESKTOP_HOME=/tmp/adf-home \
+  ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <暫存 clone> --agent mock
+```
+
+版本來源固定是 `https://github.com/chungtsai/adf-framework`；`ADF_FRAMEWORK_REPO` 只供測試使用（指向假 repo），不是使用者設定。
+
+自測會實際送出一筆待確認事項的回應（寫入專案的 `.adf-desktop/responses.jsonl`），請用 sample 的暫存 clone，並以 `ADF_DESKTOP_HOME` 指到暫存資料夾。
+
+## 資料位置
+
+| 位置 | 內容 | 提交 git |
+|---|---|---|
+| `~/.adf-desktop/`（`ADF_DESKTOP_HOME` 可改） | 專案清單、設定（含個人對話方式）、`agents.json`、匯出的報表 | — |
+| `~/.adf-desktop/cache/versions.json`、`cache/<tag>/` | ADF 版本清單與相容性快取、下載的官方更新腳本 | — |
+| `~/.adf-desktop/logs/` | ADF 更新記錄（最近 50 份） | — |
+| `~/.adf-desktop/backups/` | 在 App 內編輯 md 時，儲存前的版本（每個檔案保留最近 20 份） | — |
+| `~/.adf-desktop/clips/<專案路徑雜湊>.json` | 個人的補充詞（用在回應時，內容才隨回應寫入專案） | — |
+| `<專案>/.adf-desktop/responses.jsonl` | 待確認事項的回應紀錄 | 是（團隊共用） |
+| `<專案>/.adf-desktop/discussions/` | 「匯出對話」的 Markdown | 依團隊決定 |
+
+PoC 程式保留在 `poc/`。
