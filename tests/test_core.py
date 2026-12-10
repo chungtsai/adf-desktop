@@ -866,6 +866,10 @@ class ApprovalModeTest(unittest.TestCase):
         self.assertEqual(asked, [], "auto：一般操作不詢問")
         self.assertFalse(gate("Edit", {"file_path": "/p/docs/a.md"}, {"approval_mode": "auto"})[0], "唯讀模式仍拒絕修改")
         self.assertFalse(gate("Edit", {"file_path": "/p/.adf/x"}, self.AUTO_W)[0], "ADF 管理的路徑仍拒絕")
+        for f in ("/p/.git/hooks/pre-push", "C:\\p\\.GIT\\config", ".git/config"):
+            self.assertFalse(gate("Write", {"file_path": f}, self.AUTO_W)[0], f"不得寫入 .git：{f}")
+        self.assertTrue(gate("Edit", {"file_path": "/p/.gitignore"}, self.AUTO_W)[0])
+        self.assertTrue(gate("Edit", {"file_path": "/p/.github/a.md"}, self.AUTO_W)[0])
         gate("Bash", {"command": "git commit -m x"}, self.AUTO_W)
         self.assertEqual(asked[-1]["reason"], "危險操作：改變 Git 版本紀錄或工作區")
         n = len(asked)

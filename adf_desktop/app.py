@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import webview
@@ -22,6 +23,7 @@ import webview
 from . import auth, clips, files, gitlab, gitops, project as proj, prompts, responses, updater, versions
 from .agents import AgentRunner, make_agent
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
+from . import config
 from .config import ROLES, Store, agents
 
 UI = Path(__file__).parent / "ui" / "index.html"
@@ -380,15 +382,18 @@ class Api:
         return gitops.diff_file(path, rel)
 
     def _redact_obj(self, obj):
-        """遮掉回傳內容中所有字串裡的 token。"""
-        s = self._store.settings
-        if isinstance(obj, str):
-            return gitlab.redact(obj, s)
-        if isinstance(obj, dict):
-            return {k: self._redact_obj(v) for k, v in obj.items()}
-        if isinstance(obj, list):
-            return [self._redact_obj(v) for v in obj]
-        return obj
+        """遮掉回傳內容中所有字串裡的 token（每次呼叫只查一次鑰匙圈）。"""
+        secs = gitlab.secrets(self._store.settings)
+
+        def walk(o):
+            if isinstance(o, str):
+                return gitlab.redact_with(o, secs)
+            if isinstance(o, dict):
+                return {k: walk(v) for k, v in o.items()}
+            if isinstance(o, list):
+                return [walk(v) for v in o]
+            return o
+        return walk(obj) if secs else obj
 
     def _gitlab_base_of(self, remote: str) -> str:
         try:
@@ -404,9 +409,14 @@ class Api:
     def _guard(self, remote: str, r: dict) -> dict:
         """git 結果：遮掉 token；遠端是 GitLab 且為認證失敗時標記失效並回固定訊息。"""
         r = self._redact_obj(r)
-        if r.get("ok") is not False or r.get("reason") not in (None, "fetch", "auth"):
+        if r.get("ok") is not False:
             return r
         text = f"{r.get('error') or ''}\n{r.get('detail') or ''}"
+        if r.get("reason") in (None, "fetch", "other") and gitops.is_cert_error(text) and self._gitlab_base_of(remote):
+            return {"ok": False, **({"reason": r["reason"]} if r.get("reason") else {}),
+                    "error": gitlab.CERT_MSG, "kind": "cert"}
+        if r.get("reason") not in (None, "fetch", "auth"):
+            return r
         if r.get("reason") == "auth" or gitops.is_auth_error(text):
             base = self._gitlab_base_of(remote)
             if base:
@@ -416,7 +426,12 @@ class Api:
 
     def _git_call(self, path: str, fn) -> dict:
         remote = gitops.remote_url(path)
-        return self._guard(remote, fn(path, env=gitlab.git_env(self._store.settings, remote)))
+        env = gitlab.git_env(self._store.settings, remote)
+        if env is None:
+            why = self._no_env(remote)
+            if why:  # GitLab 專案但帶不了 token：不執行 git，也不把 token 標成失效
+                return {"ok": False, **why}
+        return self._guard(remote, fn(path, env=env))
 
     def git_fetch(self, path: str) -> dict:
         return self._git_call(path, gitops.fetch)
@@ -449,7 +464,23 @@ class Api:
         return self._push_call(path, gitops.push_preview)
 
     def git_push(self, path: str) -> dict:
-        return self._push_call(path, gitops.push)
+        r = self._push_call(path, gitops.push)
+        self._log_push(path, r)
+        return r
+
+    def _log_push(self, path: str, r: dict) -> None:
+        """每次推送嘗試記一行到 App 記錄（時間、專案、分支、目標、結果），內容已遮掉 token。"""
+        try:
+            b = gitops._git(["symbolic-ref", "-q", "--short", "HEAD"], cwd=path, timeout=30).stdout.strip() or "(detached)"
+            res = f"ok count={r.get('count')}" if r.get("ok") else f"fail reason={r.get('reason') or r.get('kind') or ''} {r.get('error') or ''}"
+            line = f"{datetime.now().isoformat(timespec='seconds')}\t{path}\t{b}\torigin/{b}\t{res}"
+            line = gitlab.redact(" ".join(line.split("\n")), self._store.settings)[:600]
+            d = config.app_dir() / "logs"
+            d.mkdir(parents=True, exist_ok=True)
+            with open(d / "git-push.log", "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:  # noqa: BLE001  記錄失敗不影響推送結果
+            pass
 
     # ---- GitLab（設計 13.10）----
     def _gl(self, fn) -> dict:
@@ -459,9 +490,17 @@ class Api:
             return {"error": self._redact_obj(e.message), "kind": e.kind}
 
     def gitlab_status(self) -> dict:
-        st = gitlab.status(self._store.settings)
-        st["token_page"] = gitlab.token_page_url(st["url"]) if st.get("url") else ""
-        return st
+        def run():
+            st = gitlab.status(self._store.settings)
+            st["token_page"] = gitlab.token_page_url(st["url"]) if st.get("url") else ""
+            return st
+        return self._status_safe(run)
+
+    def _status_safe(self, fn) -> dict:
+        try:
+            return self._gl(fn)
+        except Exception as e:  # noqa: BLE001  pywebview 不該收到例外
+            return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
 
     def gitlab_set_url(self, url: str) -> dict:
         if (os.environ.get("ADF_DESKTOP_GITLAB_URL") or "").strip():
@@ -470,6 +509,12 @@ class Api:
             url = gitlab.validate_url(url) if (url or "").strip() else ""
         except gitlab.GitLabError as e:
             return {"error": e.message, "kind": e.kind}
+        try:
+            old, _ = gitlab.base_url(self._store.settings)
+        except gitlab.GitLabError:
+            old = ""
+        if old and old != url:  # 換位址：舊位址的 token 不再有用，從鑰匙圈移除
+            gitlab.disconnect(self._store.settings)
         self._store.update_settings({"gitlab_url": url})
         return {"ok": True, "status": self.gitlab_status()}
 
@@ -477,8 +522,10 @@ class Api:
         return self._gl(lambda: gitlab.connect(self._store.settings, token))
 
     def gitlab_disconnect(self) -> dict:
-        gitlab.disconnect(self._store.settings)
-        return {"ok": True}
+        def run():
+            gitlab.disconnect(self._store.settings)
+            return {"ok": True}
+        return self._status_safe(run)
 
     def gitlab_test(self) -> dict:
         return {"steps": self._redact_obj(gitlab.test_connection(self._store.settings))}
@@ -486,6 +533,8 @@ class Api:
     def gitlab_projects(self, search: str = "", page: int = 1) -> dict:
         local = {}
         for p in self._store.projects:
+            if not Path(p["path"]).is_dir():  # 資料夾被刪或移走：略過，不讓整個清單失敗
+                continue
             r = gitops.remote_url(p["path"])
             if r:
                 local[gitops.normalize_remote(r)] = p["path"]
@@ -508,6 +557,8 @@ class Api:
 
     def _clone_error(self, stderr: str) -> dict:
         text = gitlab.redact(stderr or "", self._store.settings).strip()
+        if gitops.is_cert_error(text):
+            return {"error": gitlab.CERT_MSG, "kind": "cert"}
         if gitops.is_auth_error(text):
             try:
                 base, _ = gitlab.base_url(self._store.settings)
@@ -629,6 +680,7 @@ class Api:
     def _context(self, path: str, settings: dict, kind: str) -> str:
         info = dict(self._info.get(path) or self._project(path))
         info["gitlab_push"] = self._gitlab_push(path, settings)
+        info["gitlab_remote"] = bool(self._gitlab_base_of(gitops.remote_url(path)))
         return prompts.context(info, settings, self._gloss(path), kind)
 
     def send(self, path: str, text: str) -> dict:

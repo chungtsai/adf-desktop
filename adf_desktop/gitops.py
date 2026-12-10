@@ -243,6 +243,7 @@ def status(path: str) -> dict:
     head = lines[0][3:] if lines and lines[0].startswith("## ") else ""
     main_part, _, track = head.partition(" [")
     branch, _, upstream = main_part.partition("...")
+    detached = branch.startswith("HEAD (no branch)")
     upstream = upstream or None
     ahead = int(re.search(r"ahead (\d+)", track).group(1)) if "ahead" in track else 0
     behind = int(re.search(r"behind (\d+)", track).group(1)) if "behind" in track else 0
@@ -251,7 +252,7 @@ def status(path: str) -> dict:
     commits = [dict(zip(("hash", "author", "date", "subject"), ln.split("\x1f")))
                for ln in log.stdout.splitlines() if ln.count("\x1f") == 3]
     remote = _git(["remote", "get-url", "origin"], cwd=path).stdout.strip()
-    return {"git": True, "branch": branch, "upstream": upstream, "ahead": ahead, "behind": behind,
+    return {"git": True, "branch": branch, "detached": detached, "upstream": upstream, "ahead": ahead, "behind": behind,
             "changes": changes[:200], "change_count": len(changes), "commits": commits, "remote": remote}
 
 
@@ -271,7 +272,10 @@ def normalize_remote(url: str) -> str:
 
 
 def remote_url(path: str) -> str:
-    p = _git(["remote", "get-url", "origin"], cwd=path, timeout=30)
+    try:
+        p = _git(["remote", "get-url", "origin"], cwd=path, timeout=30)
+    except OSError:  # 資料夾不見了或不能執行
+        return ""
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
@@ -307,6 +311,15 @@ def is_auth_error(text: str) -> bool:
     return any(k in (text or "") for k in _AUTH_KEYS)
 
 
+_CERT_KEYS = ("SSL certificate problem", "certificate verify", "SEC_E_", "schannel")
+
+
+def is_cert_error(text: str) -> bool:
+    """git 輸出是否為憑證驗證失敗（自簽或公司內部 CA）。"""
+    t = (text or "").lower()
+    return any(k.lower() in t for k in _CERT_KEYS)
+
+
 def _push_error(stderr: str) -> dict:
     """把 git push 的錯誤分類成 protected／auth／diverged／other，error 為白話說明，detail 為原始訊息。"""
     raw = (stderr or "").strip()
@@ -328,7 +341,7 @@ def _count(path: str, *spec: str) -> int:
 
 
 def push_preview(path: str, env: dict | None = None) -> dict:
-    """先 fetch，再列出目前分支要推送的提交；不能推送時 {ok: False, reason: detached|nothing|diverged|fetch, error}。"""
+    """先 fetch，再列出目前分支要推送的提交；不能推送時 {ok: False, reason: detached|nothing|diverged|fetch|upstream_mismatch, error}。"""
     b = _git(["symbolic-ref", "-q", "--short", "HEAD"], cwd=path, timeout=30)
     branch = b.stdout.strip()
     if b.returncode != 0 or not branch:
@@ -346,6 +359,9 @@ def push_preview(path: str, env: dict | None = None) -> dict:
             remote_name, target = r, m[len("refs/heads/"):]
         else:
             upstream = None  # 本機分支當 upstream 等特殊設定：視為沒有 upstream，推到 origin 同名分支
+    if upstream and (remote_name != "origin" or target != branch):
+        return {"ok": False, "reason": "upstream_mismatch",
+                "error": f"這個分支追蹤的是〈{remote_name}/{target}〉，和目前分支不同，請工程師處理"}
     if upstream:
         spec, behind = ["@{u}..HEAD"], _count(path, "HEAD..@{u}")
     else:
@@ -373,7 +389,7 @@ def push(path: str, env: dict | None = None) -> dict:
     if not pv["ok"]:
         return {**pv, "detail": pv["error"] if pv["reason"] == "fetch" else ""}
     # 明確指定遠端與分支，不受 push.default／remote.pushDefault／pushRemote／followTags 等設定影響
-    args = ["-c", "push.followTags=false", "push"]
+    args = ["-c", "push.followTags=false", "-c", "push.recurseSubmodules=no", "push", "--no-verify"]
     args += [pv["remote_name"], f"HEAD:refs/heads/{pv['target']}"] if pv["upstream"] else [
         "-u", "origin", f"HEAD:refs/heads/{pv['branch']}"]
     p = _git(args, cwd=path, timeout=300, env=env)

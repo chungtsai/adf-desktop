@@ -157,7 +157,7 @@ def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
 ## 不可以做的事
 - 不得把任何 Review 或 Stage 改成 APPROVED，也不得代替人核准；核准只能由 Human 在 ADF 流程中進行。
 - 不得強制推送（git push --force）、刪除 .adf/、修改 skills-lock.json。
-{GIT_PUSH_RULE if info.get('gitlab_push') else GIT_COMMIT_PUSH_RULE}
+{GIT_PUSH_RULE if info.get('gitlab_push') or info.get('gitlab_remote') else GIT_COMMIT_PUSH_RULE}
 {GITLAB_PUSH_LINE if info.get('gitlab_push') else ''}- 目前{'允許' if allow_write else '不允許'}修改專案檔案。{'修改前先說明要改哪些檔案與原因。' if allow_write else '若需要修改，請說明要改什麼並請使用者在畫面上開啟「允許修改檔案」，或交給工程師。'}
 - 只處理此專案的 ADF 工作；其他問題簡短婉拒。
 

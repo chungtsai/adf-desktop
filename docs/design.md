@@ -1270,10 +1270,10 @@ PoC 期間的發現：
 
 - **誰適用**：專案 `origin` 符合 13.10.3 的判斷（GitLab 位址的 https 網址）且已連線。不論專案是不是從「從 GitLab 取得」來的。
 - **提醒列與 Git 分頁**：有未推送的提交時，「請 AI 協助推送」換成「推送到 GitLab」。按下後顯示確認對話框：分支名稱、要推送的提交清單（簡短訊息、作者、時間，最多 50 筆，超過顯示「還有 N 筆」）、遠端網址；按「推送」才執行。
-- **只做一般推送**：目前分支推到它的 upstream（`git push`）；沒有 upstream 時 `git push -u origin <目前分支>`，對話框註明「第一次推送這個分支」。不提供強制推送、不推其他分支、不推 tag、不刪遠端分支。detached HEAD 時不提供按鈕。
+- **只做一般推送**：目前分支推到 `origin` 的同名分支（`git push origin HEAD:refs/heads/<分支>`）；upstream 的遠端不是 `origin`、或 upstream 的分支名稱和本機分支不同時（例如 `git switch -c feat origin/main`）不推，說明「這個分支追蹤的是〈遠端/分支〉，和目前分支不同，請工程師處理」；沒有 upstream 時 `git push -u origin <目前分支>`，對話框註明「第一次推送這個分支」。不提供強制推送、不推其他分支、不推 tag、不刪遠端分支。detached HEAD 時不提供按鈕。
 - **推送前檢查**：先 `fetch`；遠端有本機沒有的提交時（本機也有要推的提交，就是分歧）不推，說明「GitLab 上有別人的新提交，和你的提交需要合併，請工程師協助」；不自動 rebase 或 merge（`pull --ff-only` 在分歧時本來就會失敗）。工作區有未提交的變更不影響推送，對話框註明「未提交的變更不會推送」。
 - **受保護分支**：GitLab 拒絕（`pre-receive hook declined`、`protected branch`）時，說明「這個分支只有 Maintainer 能推送，請改用 Merge Request 或請工程師處理」，原始訊息放在「詳細」。本版不自動建立 MR。
-- **結果**：成功後通知「已推送 N 個提交到 GitLab」，提醒列消失；失敗依 13.10.2 的錯誤分類。記錄寫進 App 記錄（不含 token）。
+- **結果**：成功後通知「已推送 N 個提交到 GitLab」，提醒列消失；失敗依 13.10.2 的錯誤分類。每次推送嘗試寫一行到 App 記錄 `logs/git-push.log`（時間、專案路徑、分支、目標、結果或原因；token 已遮掉）。
 - **AI 端**：情境說明中，GitLab 專案要推送時，AI 不自己執行 `git push`，改說「請按提醒列的『推送到 GitLab』」。`runner.gate` 的推送規則不變（仍是危險操作，每次詢問）；AI 真的執行了也只會因為沒有登入而失敗，不會洩漏 token。
 
 #### 13.10.5 程式異動與驗證
@@ -1308,7 +1308,13 @@ PoC 期間的發現：
 
 #### 13.10.7 實作狀態
 
-**已實作**：13.10.1 至 13.10.4 的全部項目（`gitlab.py`、`gitops.py` 帶 token 與推送、`app.py` 的 `gitlab_*`／`git_push*`、`ui/` 的「從 GitLab 取得」對話框、連線設定、側欄到期與失效提醒、「推送到 GitLab」確認對話框、`prompts.py` 的情境說明）。
+**已實作**：13.10.1 至 13.10.4 的全部項目（`gitlab.py`、`gitops.py` 帶 token 與推送、`app.py` 的 `gitlab_*`／`git_push*`、`ui/` 的「從 GitLab 取得」對話框、連線設定、側欄到期與失效提醒、「推送到 GitLab」確認對話框、`prompts.py` 的情境說明）。最終審查後另外加入：
+
+- 帶 token 的 git 一律加 `core.hooksPath`（App 自己的空資料夾 `empty-hooks`）、`core.fsmonitor=false`、`http.followRedirects=false`；推送加 `--no-verify` 與 `push.recurseSubmodules=no`，專案內的 hooks 讀不到 token。AI 的寫入路徑清單（`WRITE_PATH_DENY`）加 `.git/`，AI 不能改 hooks 或 git 設定。
+- 推送只推 `origin` 的同名分支：upstream 指到別的遠端或別的分支名稱時拒絕（`upstream_mismatch`）。
+- GitLab 專案帶不了 token（git 版本過舊、未連線）時不執行 git，也不會把 token 標成失效；git 的憑證錯誤歸類為「憑證」並說明 `ADF_DESKTOP_CA_FILE`。
+- 本機資料夾已不存在的專案不會讓專案清單失敗；換 GitLab 位址時刪除舊位址的 token；token 已到期顯示「已在 … 到期，請重新建立」；detached HEAD 不顯示「推送到 GitLab」；對 AI 的情境說明只要專案遠端屬於這個 GitLab 就不叫 AI 推送。
+- 推送記錄 `logs/git-push.log`（見 13.10.4）。
 
 **已驗證**：
 

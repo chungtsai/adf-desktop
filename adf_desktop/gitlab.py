@@ -23,6 +23,8 @@ INVALID_MSG = "GitLab token 已失效或被撤銷，請重新設定"
 _SERVICE = "adf-desktop"  # service 固定，account 為 GitLab 位址
 _LOOPBACK = ("127.0.0.1", "localhost")
 _invalid: set[str] = set()  # 已確認失效（401）的位址
+CERT_MSG = ("無法驗證 GitLab 的憑證。若公司使用自簽或內部 CA，"
+            "請設定環境變數 ADF_DESKTOP_CA_FILE 指向 CA 憑證檔（.pem）後重新啟動，或請 IT 協助設定。")
 
 
 class GitLabError(Exception):
@@ -99,8 +101,7 @@ def _ssl_context() -> ssl.SSLContext:
 def _classify_url_error(e: urllib.error.URLError) -> GitLabError:
     r = e.reason
     if isinstance(r, ssl.SSLCertVerificationError) or isinstance(r, ssl.SSLError):
-        return GitLabError("cert", "無法驗證 GitLab 的憑證。若公司使用自簽或內部 CA，"
-                                   "請設定環境變數 ADF_DESKTOP_CA_FILE 指向 CA 憑證檔（.pem）後重新啟動。")
+        return GitLabError("cert", CERT_MSG)
     if isinstance(r, socket.timeout) or isinstance(r, TimeoutError):
         return GitLabError("network", "連線 GitLab 逾時，請確認網路或 VPN。")
     return GitLabError("network", "無法連線到 GitLab，請確認位址、網路或 VPN。")
@@ -204,13 +205,21 @@ def connect(settings: dict, token: str) -> dict:
     return {"ok": True, "user": user, "expires_at": expires_at, "scopes": scopes}
 
 
-def _expires_soon(expires_at: str | None) -> bool:
-    if not expires_at:
-        return False
+def _days_left(expires_at: str | None) -> int | None:
     try:
-        return (date.fromisoformat(expires_at) - date.today()).days <= 14
+        return (date.fromisoformat(expires_at) - date.today()).days if expires_at else None
     except ValueError:
-        return False
+        return None
+
+
+def _expires_soon(expires_at: str | None) -> bool:
+    d = _days_left(expires_at)
+    return d is not None and d <= 14
+
+
+def _expired(expires_at: str | None) -> bool:
+    d = _days_left(expires_at)
+    return d is not None and d < 0
 
 
 def status(settings: dict) -> dict:
@@ -219,7 +228,7 @@ def status(settings: dict) -> dict:
     except GitLabError:
         base, source = "", ""
     st = {"url": base, "source": source, "connected": False, "invalid": False,
-          "expires_soon": False, "git_ok": gitops.git_version_ok()}
+          "expires_soon": False, "expired": False, "git_ok": gitops.git_version_ok()}
     if not base or not get_token(base):
         return st
     cache = _load_cache(base)
@@ -229,6 +238,7 @@ def status(settings: dict) -> dict:
         st["user"] = cache.get("user")
         st["expires_at"] = cache.get("expires_at")
         st["expires_soon"] = _expires_soon(cache.get("expires_at"))
+        st["expired"] = _expired(cache.get("expires_at"))
     return st
 
 
@@ -388,28 +398,40 @@ def git_env(settings: dict, remote: str) -> dict | None:
     token = get_token(base)
     if not token:
         return None
-    env = {
-        "GIT_CONFIG_COUNT": "2",
-        "GIT_CONFIG_KEY_0": f"http.{base}/.extraHeader",
-        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {_basic(token)}",
-        "GIT_CONFIG_KEY_1": "credential.helper",
-        "GIT_CONFIG_VALUE_1": "",
-    }
+    # core.hooksPath 指向 App 自己的空資料夾、core.fsmonitor=false：專案內的 hooks／fsmonitor 不會拿到 token
+    hooks = config.app_dir() / "empty-hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    cfg = [(f"http.{base}/.extraHeader", f"Authorization: Basic {_basic(token)}"),
+           ("credential.helper", ""),
+           ("core.hooksPath", str(hooks)),
+           ("core.fsmonitor", "false"),
+           ("http.followRedirects", "false")]
+    env = {"GIT_CONFIG_COUNT": str(len(cfg))}
+    for i, (k, v) in enumerate(cfg):
+        env[f"GIT_CONFIG_KEY_{i}"] = k
+        env[f"GIT_CONFIG_VALUE_{i}"] = v
     ca = os.environ.get("ADF_DESKTOP_CA_FILE")
     if ca:
         env["GIT_SSL_CAINFO"] = ca
     return env
 
 
-def redact(text: str, settings: dict) -> str:
-    """把 token 與其 Basic 認證的 base64 形式換成 ***。"""
+def secrets(settings: dict) -> tuple[str, ...]:
+    """目前需要遮掉的字串（Basic 認證的 base64 形式與 token）；沒有連線時為空。"""
     try:
         base, _ = base_url(settings)
     except GitLabError:
-        return text
+        return ()
     token = get_token(base) if base else None
-    if not token:
-        return text
-    for secret in (_basic(token), token):
+    return (_basic(token), token) if token else ()
+
+
+def redact_with(text: str, secs: tuple[str, ...]) -> str:
+    for secret in secs:
         text = text.replace(secret, "***")
     return text
+
+
+def redact(text: str, settings: dict) -> str:
+    """把 token 與其 Basic 認證的 base64 形式換成 ***。"""
+    return redact_with(text, secrets(settings))
