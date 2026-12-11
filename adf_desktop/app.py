@@ -655,7 +655,10 @@ class Api:
             iid = int(iid)
         except (TypeError, ValueError):
             return {"error": "議題編號不正確", "kind": "invalid"}
-        return self._ticket(path, lambda b, t, p: tickets.detail(b, t, p, iid))
+        r = self._ticket(path, lambda b, t, p: tickets.detail(b, t, p, iid))
+        if r.get("kind") == "not_found":
+            r = {**r, "error": "找不到這張議題單，可能已被刪除"}
+        return r
 
     def ticket_setup_labels(self, path: str) -> dict:
         return self._ticket(path, lambda b, t, p: {
@@ -867,7 +870,7 @@ class Api:
 
     def send(self, path: str, text: str) -> dict:
         if path in self._updating:
-            return {"error": "正在更新 ADF，完成後才能送出訊息"}
+            return {"error": "正在安裝或更新 ADF，完成後才能送出訊息"}
         agent_id = self._store.settings.get("agent")
         if (self._auth.get(agent_id) or {}).get("status") == "logged_out":
             return {"error": "目前選的 AI 尚未登入", "auth": agent_id}
@@ -877,7 +880,7 @@ class Api:
             return {"error": str(e)}
         with self._lock:  # 與 adf_update 的專案鎖互斥：更新開始後不再送出，送出後更新的前置檢查會看到 busy
             if path in self._updating:
-                return {"error": "正在更新 ADF，完成後才能送出訊息"}
+                return {"error": "正在安裝或更新 ADF，完成後才能送出訊息"}
             if not self._runner.send(agent, text, dict(self._store.settings)):
                 return {"error": "AI 還在處理上一則訊息"}
         return {"ok": True}

@@ -209,7 +209,7 @@ function notice(path, text) { addEl(path, 'notice', text); chatOf(path).log.push
 async function send(text) {
   if (!current || !text.trim()) return;
   const c = chatOf(current); if (c.busy) return;
-  if (updating[current]) { notice(current, '正在更新 ADF，完成後才能送出訊息。'); return; }
+  if (updating[current]) { notice(current, '正在安裝或更新 ADF，完成後才能送出訊息。'); return; }
   const bg = c.background; addUser(current, text, bg); c.botMsg = null;
   c.busy = true; renderProjects(); setState('thinking');
   const r = await api().send(current, bg ? bg.text + '\n\n---\n\n' + text : text);
@@ -578,7 +578,7 @@ function renderVersion(path) {
   if (v.offline && v.error) box.querySelector('.vtime').title = v.error;
 }
 
-const RESTORE_CMDS = ['git status', 'git clean -fd -- .claude/skills .agents/skills', 'git checkout -- skills-lock.json'];
+const RESTORE_CMDS = ['git status', 'git clean -fd -- .claude/skills .agents/skills .adf', 'git checkout -- skills-lock.json'];
 function restoreBox(eng) {  // 安裝沒裝完時的還原說明：只有工程師看得到可複製的指令，App 不自動清除
   const d = document.createElement('div'); d.className = 'restore';
   const p = document.createElement('p');
@@ -1899,7 +1899,7 @@ function pushFail(r) {
 }
 $('pushCancel').onclick = () => $('pushDlg').close();
 // ---------- 議題單（設計 13.11.2–13.11.3）----------
-// 只處理帶 adf::ticket 的議題（依 adf-status 分欄的「ADF 議題單」），不讀也不改 GitLab 上其他看板。
+// 只處理帶 adf::ticket 的議題（依 adf-status 分欄的「ADF 議題單」）；只用看板名稱找「ADF 議題單」，不使用也不更動其他看板。
 // GitLab 來的文字（標題、說明、留言、人名）一律 textContent；說明與留言先跳脫再轉 markdown。
 const TK = {path: null, ctx: null, data: null, seq: 0, loading: false, sending: false, files: [], filterType: '', q: '', note: null, openMenu: false};
 const TK_MAX_FILES = 10;
@@ -1936,7 +1936,7 @@ function tkShell(box) {
   const menu = tkEl('div', 'tk-menu'); menu.id = 'tkMenu'; menu.hidden = true;
   const item = (label, hint, fn) => { const d = tkEl('div', 'tk-mi'); d.append(tkBtn(label, () => { menu.hidden = true; fn(); }), tkEl('small', 'mute', hint)); return d; };
   menu.append(item('建立議題單標籤', '在這個 GitLab 專案建立 adf::ticket 等標籤，已存在的略過（需要 Maintainer 權限）', tkSetupLabels),
-              item('在 GitLab 建立「ADF 議題單」看板', '只新增這個名為「ADF 議題單」的看板（依 adf-status 標籤分欄）；不會讀取或更動 GitLab 上其他看板', tkSetupBoard));
+              item('在 GitLab 建立「ADF 議題單」看板', '只新增這個名為「ADF 議題單」的看板（依 adf-status 標籤分欄）；只用看板名稱找「ADF 議題單」，不使用也不更動其他看板', tkSetupBoard));
   box.append(menu);
   const fl = tkEl('div', 'tk-filter'), sel = tkEl('select'); sel.id = 'tkType'; sel.add(new Option('全部類型', ''));
   for (const [k, n] of Object.entries(TK.ctx.types)) sel.add(new Option(n, k));
@@ -1998,17 +1998,20 @@ function tkLabelLines(results) {
   const T = {created: '已建立', exists: '已存在（略過）', forbidden: '沒有權限建立'};
   return results.map(x => `${x.name}：${T[x.result] || x.result}`);
 }
+let tkSettingUp = false;  // 建立標籤／看板進行中：防連按（避免建出兩個「ADF 議題單」看板）
 async function tkSetupLabels() {
+  if (tkSettingUp) return; tkSettingUp = true;
   const path = TK.path; tkNote(['建立標籤中…']);
-  let r; try { r = await api().ticket_setup_labels(path); } catch (e) { r = {error: `失敗：${e}`, kind: 'error'}; }
+  let r; try { r = await api().ticket_setup_labels(path); } catch (e) { r = {error: `失敗：${e}`, kind: 'error'}; } finally { tkSettingUp = false; }
   if (path !== TK.path) return;
   if (r.error) { tkNote(['⚠ ' + r.error], glAuthKind(r.kind) ? {text: '連線設定', fn: () => openGitlab(true, r.error)} : null); return; }
   const lines = tkLabelLines(r.results || []), made = (r.results || []).filter(x => x.result === 'created').length, bad = (r.results || []).filter(x => x.result === 'forbidden').length;
   TK.note = {lines: [`建立議題單標籤：新增 ${made} 個${bad ? `，${bad} 個沒有權限` : ''}`, ...lines]}; tkRender();
 }
 async function tkSetupBoard() {
+  if (tkSettingUp) return; tkSettingUp = true;
   const path = TK.path; tkNote(['建立「ADF 議題單」看板中…']);
-  let r; try { r = await api().ticket_setup_board(path); } catch (e) { r = {error: `失敗：${e}`, kind: 'error'}; }
+  let r; try { r = await api().ticket_setup_board(path); } catch (e) { r = {error: `失敗：${e}`, kind: 'error'}; } finally { tkSettingUp = false; }
   if (path !== TK.path) return;
   if (r.error) { tkNote(['⚠ ' + r.error], glAuthKind(r.kind) ? {text: '連線設定', fn: () => openGitlab(true, r.error)} : null); return; }
   const added = r.added || [];

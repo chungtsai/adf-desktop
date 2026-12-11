@@ -197,10 +197,23 @@ def outcome(code: int, lines: list[str]) -> str:
 
 
 def install_outcome(code: int, path: str) -> str:
-    """安裝結果：ok／partial（留下 adf-* 但沒裝完）／refused（腳本拒絕，沒有留下東西）。"""
+    """安裝結果：ok／partial（可能留下檔案，需要還原）／refused（腳本拒絕，確定沒有留下東西）。
+
+    結束碼 0 但重新偵測不是已安裝，也不算成功（partial）。結束碼非 0 時，只有重新偵測仍是
+    not_installed 且 git 狀態乾淨（安裝前已要求乾淨）才算 refused；其餘（含只留下 .adf 的 legacy、
+    寫完檔案才失敗的 installed、git 讀不到）一律 partial。"""
+    state = proj.detect(path).get("state")
     if code == 0:
-        return "ok"
-    return "partial" if proj.detect(path).get("state") == "partial" else "refused"
+        return "ok" if state == "installed" else "partial"
+    if state != "not_installed":
+        return "partial"
+    try:
+        p = gitops._git(["status", "--porcelain=v1", "--untracked-files=all", "--", "."], cwd=path)
+        if p.returncode == 0 and not p.stdout.strip():
+            return "refused"
+    except Exception:  # noqa: BLE001
+        pass
+    return "partial"
 
 
 def run(info: dict, tag: str, emit: Callable[[dict], None], job: str | None = None,
@@ -255,7 +268,7 @@ def run(info: dict, tag: str, emit: Callable[[dict], None], job: str | None = No
         else:
             res = install_outcome(code, project) if install else outcome(code, lines)
         f.write(f"\n# 結束碼：{code}（{res}）　結束：{datetime.now().isoformat(timespec='seconds')}\n")
-    return {"ok": code == 0, "code": code, "outcome": res, "log": str(log), "lines": lines}
+    return {"ok": code == 0 and (res == "ok" or not install), "code": code, "outcome": res, "log": str(log), "lines": lines}
 
 
 def open_logs_dir() -> None:

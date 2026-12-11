@@ -134,7 +134,12 @@ def create(base: str, token: str, pid: str, kind: str, title: str, description: 
         raise gitlab.GitLabError("labels", LABEL_MSG)
     md = []
     for name, data in files:
-        r = gitlab.upload(base, token, pid, name, data)
+        try:
+            r = gitlab.upload(base, token, pid, name, data)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                raise
+            raise gitlab.GitLabError(e.kind, f"附件「{name}」上傳失敗：{e.message}（議題單尚未建立）") from e
         md.append(str(r.get("markdown") or ""))
     issue, _h = gitlab.api(base, token, "POST", f"/projects/{_pid(pid)}/issues", body={
         "title": title, "description": body(description, md, kind, role, app_version),
@@ -196,7 +201,7 @@ def _fetch(base: str, token: str, pid: str, params: dict, limit: int) -> tuple[l
     """跟隨 x-next-page 讀 Issue，最多 limit 張；回 (項目, 是否還有沒讀到的)。"""
     out: list = []
     page = 1
-    while True:
+    for _ in range(limit // 100 + 5):  # 頁數上限：避免異常的伺服器讓迴圈不會結束
         data, h = gitlab.api(base, token, "GET", f"/projects/{_pid(pid)}/issues",
                              {**params, "per_page": 100, "page": page})
         data = data if isinstance(data, list) else []
@@ -210,6 +215,7 @@ def _fetch(base: str, token: str, pid: str, params: dict, limit: int) -> tuple[l
         if len(out) >= limit:
             return out, True
         page = int(nxt)
+    return out, True
 
 
 def board(base: str, token: str, pid: str, now: datetime | None = None) -> dict:

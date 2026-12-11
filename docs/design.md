@@ -1389,7 +1389,7 @@ PoC 期間的發現：
   - 確認對話框：目標版本、會寫入的範圍（`.claude/skills/`、`skills-lock.json`、`.adf/`；不寫 `standards/`、`modules/`、`CLAUDE.md`、`AGENTS.md`）、提醒「安裝結果要提交進版控，全團隊共用」。
   - 執行（`adf_install`，再檢查一次）：下載目標 tag 的 `scripts/install.sh`（Windows `install.ps1`）到 `~/.adf-desktop/cache/<tag>/`，以 `--project <dir> --version <tag> --agent <agent> --yes`（PowerShell 為 `-Project`／`-Version`／`-Agent`／`-Yes`）加上模式參數執行；環境、輸出串流、記錄（`adf-install-<時間>-<專案>-<tag>.log`）、專案鎖、沒有取消，都與更新相同。
   - `--agent` 與模式（2026-12-10 使用者決定）：一律 `--agent claude-code --copy`（PowerShell `-Agent claude-code -Copy`），只寫 `.claude/skills/` 實體檔，不建符號連結；Windows、macOS 都不需要特別權限，團隊成員 clone 後即可用。使用讀 `.agents/skills/` 的 AI（例如 Codex）時需另外加裝，不在本版。
-  - 結果說明另外設計（安裝腳本沒有自動還原，`updater.outcome` 的分類不適用）：成功；無法開始（下載或啟動失敗、腳本在寫入前拒絕，沒有寫入）；寫入後失敗（重新偵測為 `partial`，顯示上面的還原說明，請先不要提交）。判斷以結束碼與重新偵測的狀態為準，不解析腳本文字。
+  - 結果說明另外設計（安裝腳本沒有自動還原，`updater.outcome` 的分類不適用）：成功；無法開始（下載或啟動失敗、腳本在寫入前拒絕，沒有寫入）；寫入後失敗（重新偵測為 `partial`，顯示上面的還原說明，請先不要提交）。判斷以結束碼與重新偵測的狀態為準，不解析腳本文字。分類規則：結束碼 0 且重新偵測為 `installed` 才是成功；結束碼非 0 時，只有重新偵測仍是 `not_installed` **且** git 狀態乾淨（安裝前已要求乾淨）才算「腳本拒絕」（確定沒有留下檔案）；其餘（重新偵測為 `partial`、只留下 `.adf/` 的 `legacy`、檔案寫完才失敗的 `installed`、git 讀不到、結束碼 0 但沒有裝好）一律算 `partial`。還原指令含 `.adf`：安裝前的狀態是 `not_installed`，代表原本就沒有 `.adf/`，移除是安全的。
   - 成功後重新偵測專案，Git 分頁提示建議提交訊息 `chore: 安裝 ADF <tag>`；起始規範（5.2）不在本版，畫面提示「可以接著安裝起始規範（之後提供）」。
 
 #### 13.11.5 對話內容可選取（已完成 `ea58850`）
@@ -1401,7 +1401,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 **使用者限制（2026-12-11，具約束力）**：議題單的看板**只有 ADF 看板**：帶 `adf::ticket` 標籤的議題，依 `adf-status::` 標籤分欄。App **不讀、不改 GitLab 上任何其他看板**；畫面與文件提到的 GitLab 看板，一律指選用建立的「ADF 議題單」看板，不引導使用者去看 GitLab 既有的任何其他看板。（App 建立「ADF 議題單」看板時，只呼叫這個專案的看板清單來找同名看板，不使用其他看板的內容。）
 
 **已實作**：
-- 安裝畫面：進度分頁版本列依**專案狀態**（不是版本狀態：`partial` 專案的版本狀態也是 `not_installed`）顯示；`not_installed` 且 `can_install` 的工程師有「安裝 ADF <tag>」，其他角色顯示請通知工程師；`partial` 顯示「ADF 安裝未完成，需要工程師先還原」，工程師可複製 `git status`、`git clean -fd -- .claude/skills .agents/skills`、`git checkout -- skills-lock.json`。前置檢查（不通過一次列出）→ 確認對話框（版本、寫入範圍、提交提醒）→ 與更新共用的輸出畫面（不能 Esc、沒有取消）→ 結果 `ok`／`not_started`／`partial`／`refused`（顯示腳本最後的輸出）。`PROJECT_STATE` 補上 `partial`。
+- 安裝畫面：進度分頁版本列依**專案狀態**（不是版本狀態：`partial` 專案的版本狀態也是 `not_installed`）顯示；`not_installed` 且 `can_install` 的工程師有「安裝 ADF <tag>」，其他角色顯示請通知工程師；`partial` 顯示「ADF 安裝未完成，需要工程師先還原」，工程師可複製 `git status`、`git clean -fd -- .claude/skills .agents/skills .adf`、`git checkout -- skills-lock.json`。前置檢查（不通過一次列出）→ 確認對話框（版本、寫入範圍、提交提醒）→ 與更新共用的輸出畫面（不能 Esc、沒有取消）→ 結果 `ok`／`not_started`／`partial`／`refused`（顯示腳本最後的輸出）。`PROJECT_STATE` 補上 `partial`。
 - 「議題單」分頁（`data-tab="tickets"`，與「待確認」分開）：未連線／失效時顯示說明與「連線設定」（開 13.10 對話框）；看板 9 欄（含空欄）橫向在看板區塊內捲動，不造成整頁橫向捲動；卡片、「異常關閉」與原因、`truncated` 提示；類型篩選與文字搜尋（前端）；設定選單（建立議題單標籤、建立「ADF 議題單」看板，結果逐項顯示）。
 - 提出需求表單（類型必選、標題 255 字、說明、附件清單與移除、超過 10 MB 標紅且停用送出、專案內檔案需勾選確認、送出中防重複、失敗保留內容、成功顯示單號與「在 GitLab 開啟」並重讀看板）與詳細視窗（說明與留言先跳脫再轉 markdown，連結與圖片以外部瀏覽器開啟，不載入遠端圖片）。GitLab 來的文字一律 `textContent` 或跳脫後的 markdown。
 - 測試：`tests.test_tickets` 37 項通過；`tests.test_update`（除需要網路的 `test_check_project`）28 項、9 項略過，`test_install_via_api` 在負載高時曾因等待 end 事件超過 30 秒而失敗，單獨執行通過（72 秒，機器慢，非程式問題）；`tests.test_gitlab` 的 ApiGitLabTest、GitLabConnectTest、ProjectsTest、GitAuthEnvTest、CloneTest 75 項通過（推送與 hooks 類別沒有跑）；`tests.test_core` 仍是既有的 6 個 ERROR（基準）；畫面自測（假 GitLab、暫存專案、`--agent mock`）`steps.tickets` 全部通過、沒有 console error 與 dialog：看板 9 欄與各欄張數、篩選、提出需求（連按兩次只建立一張）、詳細視窗不執行假造的 `<img onerror>`／`<script>`、1360 與 1040 寬沒有整頁橫向捲動，以及安裝畫面（非工程師說明、工程師按鈕與確認對話框、安裝未完成說明）。

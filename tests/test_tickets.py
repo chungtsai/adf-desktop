@@ -226,6 +226,16 @@ class CreateTest(TicketsBase):
                            "dev", "1")
         self.assertEqual(self.fake.issues, [])
 
+    def test_create_upload_fail_names_file(self):
+        self.fake.upload_fail["b.txt"] = 500
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.create(self.base, self.tok, self.pid, "bug", "x", "", [("a.txt", b"1"), ("b.txt", b"2")],
+                           "dev", "1")
+        self.assertEqual(c.exception.kind, "http")
+        self.assertIn("b.txt", c.exception.message)
+        self.assertNotIn("a.txt", c.exception.message)
+        self.assertEqual(self.fake.issues, [])
+
     def test_create_limits(self):
         with self.assertRaises(ValueError):
             tickets.create(self.base, self.tok, self.pid, "bug", "x", "", [("a", b"1")] * 11, "dev", "1")
@@ -348,10 +358,6 @@ class CreateBoardTest(TicketsBase):
                     tickets.create_board(self.base, self.tok, self.pid)
                 self.assertEqual(c.exception.kind, "board_unavailable")
                 self.assertEqual(self.fake.boards, [])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class _FakeWindow:
@@ -480,7 +486,7 @@ class ApiTicketTest(TicketsBase):
         self.api.ticket_create(self.proj, "bug", "b", "", [])
         self.assertFalse(any(x.startswith("adf-from") for x in self.fake.issues[1]["labels"]))
 
-    def test_401_403_404(self):
+    def test_401_marks_invalid(self):
         self.fake.token = "glpat-changed"
         r = self.api.ticket_board(self.proj)
         self.assertEqual(r["kind"], "unauthorized")
@@ -499,6 +505,11 @@ class ApiTicketTest(TicketsBase):
         r = self.api.ticket_board(nope)
         self.assertEqual(r["kind"], "not_found")
         self.assertEqual(r["error"], "GitLab 上找不到這個專案，或你不是成員")
+
+    def test_detail_404_message(self):
+        r = self.api.ticket_detail(self.proj, 999)
+        self.assertEqual(r["kind"], "not_found")
+        self.assertEqual(r["error"], "找不到這張議題單，可能已被刪除")
 
     def test_labels_and_board_pass_through(self):
         self.fake.forbid.add("labels")
@@ -538,3 +549,7 @@ class ApiTicketTest(TicketsBase):
         self.assertEqual(r["kind"], "error")
         self.no_token(r)
         self.assertIn("boom", r["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

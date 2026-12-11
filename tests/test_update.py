@@ -601,10 +601,44 @@ class InstallTest(HomeMixin, unittest.TestCase):
         r = updater.run(proj.detect(self.empty("n")), "v5.9.0", lambda e: None,
                         repo=(self.tmp / "nothing").as_uri(), mode="install")
         self.assertEqual(r["outcome"], "not_started")
-        # 結束碼非 0 且沒有留下 adf-*：refused
-        shutil.rmtree(Path(p, ".claude"))
-        with mock.patch.object(updater.proj, "detect", lambda path: {"state": "not_installed", "path": path}):
-            self.assertEqual(updater.install_outcome(1, p), "refused")
+
+    def test_install_outcome_classification(self):
+        # 結束碼非 0、仍是 not_installed 且 git 乾淨：refused（確定沒留下東西）
+        p = self.empty()
+        self.assertEqual(updater.install_outcome(1, p), "refused")
+        # 結束碼 0 但沒有裝好：不算成功
+        self.assertEqual(updater.install_outcome(0, p), "partial")
+        # 只留下 .adf/：偵測為 legacy，仍要當作留下檔案
+        q = self.empty("legacy")
+        Path(q, ".adf").mkdir()
+        Path(q, ".adf", "x.json").write_text("{}", "utf-8")
+        self.assertEqual(proj.detect(q)["state"], "legacy")
+        self.assertEqual(updater.install_outcome(1, q), "partial")
+        # 仍是 not_installed 但工作區不乾淨（腳本寫了別的檔案）：partial
+        d = self.empty("dirty")
+        Path(d, "stray.txt").write_text("x", "utf-8")
+        self.assertEqual(proj.detect(d)["state"], "not_installed")
+        self.assertEqual(updater.install_outcome(1, d), "partial")
+        # 檔案寫完才失敗（重新偵測為 installed）：partial，結束碼 0 才是 ok
+        i = self.empty("done")
+        Path(i, ".claude/skills/adf-project-install/scripts").mkdir(parents=True)
+        Path(i, ".claude/skills/adf-project-install/scripts/project.mjs").write_text("x", "utf-8")
+        Path(i, ".adf").mkdir()
+        Path(i, ".adf/migration.json").write_text("{}", "utf-8")
+        self.assertEqual(proj.detect(i)["state"], "installed")
+        self.assertEqual(updater.install_outcome(1, i), "partial")
+        self.assertEqual(updater.install_outcome(0, i), "ok")
+
+    def test_install_exit0_not_installed_is_not_ok(self):
+        p = self.empty()
+        fake = {"state": "not_installed", "path": p}
+        with mock.patch.object(updater.proj, "detect", lambda path: fake), \
+                mock.patch.object(updater.subprocess, "Popen") as po:
+            po.return_value.__enter__.return_value.stdout = iter(["done\n"])
+            po.return_value.__enter__.return_value.wait.return_value = 0
+            with mock.patch.object(updater, "download_script", return_value=Path(p) / "i.sh"):
+                r = updater.run(fake, "v5.9.0", lambda e: None, mode="install")
+        self.assertEqual((r["ok"], r["outcome"], r["code"]), (False, "partial", 0))
 
     @unittest.skipUnless(BASH, "假的安裝腳本是 bash")
     def test_install_via_api(self):
