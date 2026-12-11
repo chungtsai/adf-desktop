@@ -1384,7 +1384,7 @@ PoC 期間的發現：
 - 條件：專案狀態為 `not_installed`（5.1）且使用者角色為 `dev`；其他角色看到「這個專案還沒有安裝 ADF，請通知專案的工程師安裝」。`legacy` 狀態照舊只顯示 SOP 說明，不提供安裝。
 - **新增狀態 `partial`（安裝未完成）**：`project.detect` 目前只看 `.adf`、`modules`、`standards`，但官方 `install.sh`（第 77–89 行）只要看到任何 Skill 資料夾中的 `adf-*`、`skills-lock.json` 含 ADF 紀錄、或 `CLAUDE.md`／`AGENTS.md` 含舊版引用就拒絕安裝。安裝中途失敗時（`npx skills add` 之後 PLAN／VERIFY／比對失敗，腳本**不會自動還原**）會留下 `adf-*` Skill 而沒有 `.adf/migration.json`。`detect` 加上這些條件：有 `adf-*` Skill 或 `skills-lock.json` 的 ADF 紀錄、但不是 `installed` 時為 `partial`。畫面顯示「ADF 安裝未完成，需要工程師先還原」，工程師看到可複製的 `git status`、`git clean -fd -- <Skill 目錄>` 與 `git checkout -- skills-lock.json` 說明，不提供安裝按鈕，App 不自動清除。`CLAUDE.md`／`AGENTS.md` 含舊版引用的判斷交給腳本（App 不抄規則），腳本拒絕時顯示它的訊息。
 - 比照 12.8.3 的更新流程；`updater.precheck`（第 69 行）與 `versions.check`（第 242 行）目前只接受 `installed`，要擴充或另寫安裝用的版本（實作者決定共用方式）：
-  - 版本：最新正式版（`versions.remote_tags`，不含測試版；勾「顯示測試版」時可選最新測試版）；只接受畫面提供的目標版本。
+  - 版本：最新正式版（`versions.remote_tags`，不含測試版；已開啟「顯示測試版」設定（在已安裝專案的版本列勾選）時為最新測試版）；只接受畫面提供的目標版本。
   - 前置檢查（`adf_install_check`，不寫入）：角色、AI 沒有在處理、`node`（18 以上）、`npx`、`git`，macOS 另需 `bash`、`curl`、`tar`（`install.sh` 第 45–47、108–109 行），Windows 為 `powershell`（`install.ps1` 對應的需求實作前確認）；專案是 git repo 且工作區沒有未提交修改（安裝會新增大量檔案，從乾淨狀態開始才看得清楚、也方便還原）。不通過的原因一次列出。
   - 確認對話框：目標版本、會寫入的範圍（`.claude/skills/`、`skills-lock.json`、`.adf/`；不寫 `standards/`、`modules/`、`CLAUDE.md`、`AGENTS.md`）、提醒「安裝結果要提交進版控，全團隊共用」。
   - 執行（`adf_install`，再檢查一次）：下載目標 tag 的 `scripts/install.sh`（Windows `install.ps1`）到 `~/.adf-desktop/cache/<tag>/`，以 `--project <dir> --version <tag> --agent <agent> --yes`（PowerShell 為 `-Project`／`-Version`／`-Agent`／`-Yes`）加上模式參數執行；環境、輸出串流、記錄（`adf-install-<時間>-<專案>-<tag>.log`）、專案鎖、沒有取消，都與更新相同。
@@ -1398,7 +1398,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 
 #### 13.11.7 實作狀態（2026-12-11）
 
-**使用者限制（2026-12-11，具約束力）**：議題單的看板**只有 ADF 看板**：帶 `adf::ticket` 標籤的議題，依 `adf-status::` 標籤分欄。App **不讀、不改 GitLab 上任何其他看板**；畫面與文件提到的 GitLab 看板，一律指選用建立的「ADF 議題單」看板，不引導使用者去看 GitLab 既有的任何其他看板。（App 建立「ADF 議題單」看板時，只呼叫這個專案的看板清單來找同名看板，不使用其他看板的內容。）
+**使用者限制（2026-12-11，具約束力）**：議題單的看板**只有 ADF 看板**：帶 `adf::ticket` 標籤的議題，依 `adf-status::` 標籤分欄。App **只用看板名稱找「ADF 議題單」，不使用也不更動 GitLab 上任何其他看板**；畫面與文件提到的 GitLab 看板，一律指選用建立的「ADF 議題單」看板，不引導使用者去看 GitLab 既有的任何其他看板。（App 建立「ADF 議題單」看板時，只呼叫這個專案的看板清單來找同名看板，不使用其他看板的內容。）
 
 **已實作**：
 - 安裝畫面：進度分頁版本列依**專案狀態**（不是版本狀態：`partial` 專案的版本狀態也是 `not_installed`）顯示；`not_installed` 且 `can_install` 的工程師有「安裝 ADF <tag>」，其他角色顯示請通知工程師；`partial` 顯示「ADF 安裝未完成，需要工程師先還原」，工程師可複製 `git status`、`git clean -fd -- .claude/skills .agents/skills .adf`、`git checkout -- skills-lock.json`。前置檢查（不通過一次列出）→ 確認對話框（版本、寫入範圍、提交提醒）→ 與更新共用的輸出畫面（不能 Esc、沒有取消）→ 結果 `ok`／`not_started`／`partial`／`refused`（顯示腳本最後的輸出）。`PROJECT_STATE` 補上 `partial`。
