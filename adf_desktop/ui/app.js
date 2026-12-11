@@ -788,6 +788,7 @@ function installEnd(e, mine) {
     notice(path, `ADF ${e.tag} 已安裝。這個專案的 AI 連線已關閉，下一則訊息會開始新的對話。` +
                  (e.changes ? `本機有 ${e.changes} 個檔案變更，請提交到 git（建議訊息：${e.commit_message}）。` : ''));
   } else if (e.outcome === 'partial') notice(path, `⚠ ADF 安裝沒有完成（${e.tag}），專案留下一部分檔案，請先不要提交，並請工程師還原。完整記錄：${e.log}`);
+  else if (e.outcome === 'failed') notice(path, `⚠ ADF 安裝過程中發生錯誤（${e.tag}），不確定專案有沒有被修改，請先不要提交並檢查 git status。${e.error ? '錯誤：' + e.error + '。' : ''}完整記錄：${e.log || '（無）'}`);
   else notice(path, `⚠ ADF 沒有安裝（${e.tag}）。完整記錄：${e.log}`);
   if (path === current) { setState(chatOf(path).state); loadStatus(); loadGlossary(); loadGit(); }
   renderProjects();
@@ -806,6 +807,9 @@ function installEnd(e, mine) {
   } else if (e.outcome === 'partial') {
     para('❌ 安裝沒有完成，專案留下一部分檔案。請先不要提交這些變更，需要工程師先還原。');
     f.append(restoreBox(eng));
+  } else if (e.outcome === 'failed') {  // 安裝過程中程式本身出錯：不知道有沒有寫入檔案，不能說「沒有留下檔案」
+    para('⚠ 安裝過程中發生錯誤，無法確認專案有沒有被修改。請先不要提交，並確認這個專案進度分頁的版本列與 git status（若有留下 adf-* Skill，版本列會顯示「ADF 安裝未完成」）。');
+    const er = document.createElement('pre'); er.textContent = e.error || '（沒有錯誤訊息）'; f.append(er);
   } else {
     para('⚠ 官方安裝腳本拒絕安裝，沒有留下任何檔案。腳本最後的輸出：');
     const pre = document.createElement('pre'); pre.textContent = $('upLog').textContent.trim().split('\n').slice(-12).join('\n'); f.append(pre);
