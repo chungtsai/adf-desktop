@@ -33,10 +33,17 @@ class FakeGitLab:
         self.notes: dict[int, list[dict]] = {}  # iid -> [{id, body, system, author, created_at}]
         self.uploads: list[dict] = []       # {filename, data, markdown}
         self.boards: list[dict] = []        # {id, name, lists:[{id, label, position}]}
-        self.forbid: set[str] = set()       # 其中的動作 POST 時回 403："labels"、"boards"、"lists"、"issues"、"uploads"
+        self.forbid: set[str] = set()       # 其中的動作 POST 時回 403："labels"、"boards"、"lists"、"issues"、"uploads"；"update" 表示 PUT 議題時回 403
         self.board_post_status: int | None = None  # 設定後建立看板的 POST 回此 HTTP 狀態（如 404／405）
         self.upload_fail: dict[str, int] = {}  # 檔名 -> 回應的 HTTP 狀態（302 帶 Location）
         self.now = "2026-12-10T00:00:00Z"   # 新建 Issue 的 created_at／updated_at
+        self.puts: list[dict] = []          # 收到的 PUT issues/:iid 本文（含 iid）
+        self.note_fail = False              # True 時 POST notes 回 500
+        self.members: list[dict] = [        # members/all 的成員
+            {"id": 1, "username": "wang.xm", "name": "王小明", "state": "active"},
+            {"id": 7, "username": "lee.dh", "name": "李大華", "state": "active"},
+            {"id": 8, "username": "chen.zz", "name": "陳小章", "state": "blocked"}]
+        self._tick = itertools.count(1)     # PUT 後 updated_at 遞增用
         self._ids = itertools.count(1)
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -107,7 +114,45 @@ class FakeGitLab:
                     lab = {"id": next(fake._ids), "name": name, "color": (body or {}).get("color")}
                     fake.labels.append(lab)
                     return self._send(201, lab) or True
+                if res == "members" and rest[1:] == ["all"] and method == "GET":
+                    qs = (q.get("query") or [""])[0].lower()
+                    items = [m for m in fake.members if qs in m["name"].lower() or qs in m["username"].lower()]
+                    return self._paged(items, q) or True
                 if res == "issues":
+                    if len(rest) == 2 and rest[1].isdigit() and method == "PUT":
+                        if "update" in fake.forbid:
+                            return self._send(403, {"message": "403 Forbidden"}) or True
+                        issue = next((i for i in fake.issues if i["iid"] == int(rest[1])), None)
+                        if issue is None:
+                            return self._send(404, {"message": "404 Not found"}) or True
+                        b = body or {}
+                        fake.puts.append({"iid": issue["iid"], **b})
+                        labels = list(issue["labels"])
+                        for n in [x for x in (b.get("remove_labels") or "").split(",") if x]:
+                            labels = [x for x in labels if x != n]
+                        for n in [x for x in (b.get("add_labels") or "").split(",") if x]:
+                            if n not in labels:
+                                labels.append(n)
+                        issue["labels"] = labels
+                        if b.get("state_event") == "close":
+                            issue["state"] = "closed"
+                        elif b.get("state_event") == "reopen":
+                            issue["state"] = "opened"
+                        if "assignee_ids" in b:
+                            issue["assignees"] = [m for m in fake.members if m["id"] in b["assignee_ids"]]
+                        n = next(fake._tick)
+                        issue["updated_at"] = f"2026-12-11T{n // 3600:02d}:{n // 60 % 60:02d}:{n % 60:02d}Z"
+                        return self._send(200, issue) or True
+                    if len(rest) == 3 and rest[1].isdigit() and rest[2] == "notes" and method == "POST":
+                        iid = int(rest[1])
+                        if not any(i["iid"] == iid for i in fake.issues):
+                            return self._send(404, {"message": "404 Not found"}) or True
+                        if fake.note_fail:
+                            return self._send(500, {"message": "500 boom"}) or True
+                        note = {"id": next(fake._ids), "body": (body or {}).get("body", ""), "system": False,
+                                "author": {"username": "wang.xm", "name": "王小明"}, "created_at": fake.now}
+                        fake.notes.setdefault(iid, []).append(note)
+                        return self._send(201, note) or True
                     if len(rest) == 1 and method == "GET":
                         items = list(fake.issues)
                         st = (q.get("state") or ["all"])[0]
@@ -205,6 +250,22 @@ class FakeGitLab:
                     body = {}
                 self._project_api("POST", u, q, body, tok)
 
+            def do_PUT(self):
+                u = urlparse(self.path)
+                q = parse_qs(u.query)
+                tok = self.headers.get("PRIVATE-TOKEN")
+                fake.requests.append(Request("PUT", u.path, u.query, tok, self.headers.get("Authorization")))
+                self._raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))  # 先讀完本文再回應
+                if tok != fake.token:
+                    return self._send(401, {"message": "401 Unauthorized"})
+                if not u.path.startswith("/api/v4/projects/"):
+                    return self._send(404, {"message": "404 Not Found"})
+                try:
+                    body = json.loads(self._raw or b"{}")
+                except ValueError:
+                    body = {}
+                self._project_api("PUT", u, q, body, tok)
+
             def do_GET(self):
                 u = urlparse(self.path)
                 q = parse_qs(u.query)
@@ -224,7 +285,7 @@ class FakeGitLab:
                     return self._send(200, {"name": "ADF Desktop", "scopes": fake.scopes,
                                             "expires_at": fake.expires_at, "active": True})
                 if u.path == "/api/v4/user":
-                    return self._send(200, {"username": "wang.xm", "name": "王小明"})
+                    return self._send(200, {"id": 1, "username": "wang.xm", "name": "王小明"})
                 if u.path == "/api/v4/projects":
                     items = fake.projects
                     s = (q.get("search") or [""])[0]

@@ -25,6 +25,39 @@ BOARD_NAME = "ADF 議題單"
 LABEL_MSG = "這個專案還沒有議題單標籤，請專案的 Maintainer 在『議題單』分頁按『建立議題單標籤』"
 BOARD_MSG = "GitLab 不允許在這個專案新增看板（版本限制或權限不足），App 不會改動既有看板"
 UNKNOWN_NAME = "狀態不明"
+NOTE_MAX = 10000
+CONFLICT_MSG = "這張單剛被別人改過，已重新載入，請再確認一次"
+NOT_TICKET_MSG = "這不是 ADF 議題單"
+INVALID_ACTION_MSG = "這張單目前的狀態不能做這個動作，已重新載入"
+NOTE_FAIL_MSG = "狀態已改，留言沒有送出"
+COMMENT_REQUIRED_MSG = "這個動作需要填寫留言"
+COMMENT_TOO_LONG_MSG = f"留言不可超過 {NOTE_MAX} 字"
+MEMBER_MAX = 20
+
+# 動作表（設計 13.12.1）：to＝目標狀態（None 表示狀態不變）、state_event＝要把 Issue 關閉／重開（None 表示不動）
+ACTIONS: dict[str, dict] = {
+    "confirm": {"name": "確認", "to": "confirmed", "state_event": None, "comment": "optional"},
+    "need_info": {"name": "退回補充", "to": "need-info", "state_event": None, "comment": "required"},
+    "reject": {"name": "不處理", "to": "rejected", "state_event": "close", "comment": "required"},
+    "resubmit": {"name": "重新送出", "to": "new", "state_event": None, "comment": "optional"},
+    "start": {"name": "開始處理", "to": "in-progress", "state_event": None, "comment": "optional"},
+    "wait": {"name": "等待中", "to": "waiting", "state_event": None, "comment": "required"},
+    "finish": {"name": "完成，請驗收", "to": "done", "state_event": None, "comment": "optional"},
+    "resume": {"name": "繼續處理", "to": "in-progress", "state_event": None, "comment": "optional"},
+    "accept": {"name": "驗收結案", "to": "closed", "state_event": "close", "comment": "optional"},
+    "rework": {"name": "退回處理", "to": "in-progress", "state_event": None, "comment": "required"},
+    "reopen": {"name": "重新開啟", "to": "new", "state_event": "reopen", "comment": "required"},
+    "reopen_keep": {"name": "重新開啟（維持狀態）", "to": None, "state_event": "reopen", "comment": "optional"},
+    "close_anomaly": {"name": "確認結案", "to": "closed", "state_event": None, "comment": "optional"},
+    "close_open": {"name": "補上關閉", "to": None, "state_event": "close", "comment": "optional"},
+    "fix_status": {"name": "修正狀態", "to": None, "state_event": None, "comment": "optional"},
+}
+_OPEN_ACTIONS = {
+    "new": ["confirm", "need_info", "reject"], "need-info": ["resubmit", "reject"],
+    "confirmed": ["start", "reject"], "in-progress": ["wait", "finish"], "waiting": ["resume"],
+    "done": ["accept", "rework"], "closed": ["close_open", "reopen"], "rejected": ["close_open", "reopen"],
+}
+_FINAL = ("done", "closed", "rejected")
 
 _STATUS_KEYS = [k for k, _ in STATUSES]
 _STATUS_NAMES = dict(STATUSES)
@@ -166,6 +199,15 @@ def _person(p) -> str:
     return (p.get("name") or p.get("username") or "") if isinstance(p, dict) else ""
 
 
+def actions_for(status: str | None, state: str, reason: str | None) -> list[str]:
+    """這張單目前可以做的動作 id（設計 13.12.1）；reason 非 None 表示狀態不明。"""
+    if reason is not None or status not in _STATUS_NAMES:
+        return ["fix_status"]
+    if state == "closed":
+        return ["reopen"] if status in _FINAL else ["reopen_keep", "close_anomaly"]
+    return list(_OPEN_ACTIONS[status])
+
+
 def columns(issues: list[dict]) -> list[dict]:
     cols = [{"key": "unknown", "name": UNKNOWN_NAME, "cards": []}]
     cols += [{"key": k, "name": n, "cards": []} for k, n in STATUSES]
@@ -174,6 +216,7 @@ def columns(issues: list[dict]) -> list[dict]:
         labels = [x for x in (it.get("labels") or []) if isinstance(x, str)]
         status, reason = _status_of(labels)
         anomaly = False
+        open_closed = it.get("state") != "closed" and status in ("closed", "rejected")
         if status is None:
             key = "unknown"
         elif it.get("state") == "closed" and status not in ("done", "closed", "rejected"):
@@ -191,7 +234,7 @@ def columns(issues: list[dict]) -> list[dict]:
             "type_name": TYPES.get(kind, "未標示"), "author": _person(it.get("author")),
             "assignee": _person(assignees[0]) if assignees else "未指派",
             "updated_at": it.get("updated_at", ""), "web_url": it.get("web_url", ""),
-            "anomaly": anomaly, "reason": reason if (anomaly or key == "unknown") else None})
+            "anomaly": anomaly, "open_closed": open_closed, "reason": reason if (anomaly or key == "unknown") else None})
     for c in cols:
         c["cards"].sort(key=lambda x: x["updated_at"], reverse=True)
     return cols
@@ -241,18 +284,143 @@ def _strip_block(text: str) -> str:
     return "\n".join(lines).rstrip()
 
 
+def _person_obj(p) -> dict | None:
+    if not isinstance(p, dict) or p.get("id") is None:
+        return None
+    return {"id": p.get("id"), "name": p.get("name") or p.get("username") or "", "username": p.get("username") or ""}
+
+
+def _issue(base: str, token: str, pid: str, iid: int) -> dict:
+    issue, _h = gitlab.api(base, token, "GET", f"/projects/{_pid(pid)}/issues/{int(iid)}")
+    issue = issue if isinstance(issue, dict) else {}
+    if "adf::ticket" not in (issue.get("labels") or []):
+        raise gitlab.GitLabError("not_ticket", NOT_TICKET_MSG)
+    return issue
+
+
+def _view(issue: dict) -> tuple[list[str], str | None, str | None, str, list[str]]:
+    labels = [x for x in (issue.get("labels") or []) if isinstance(x, str)]
+    status, reason = _status_of(labels)
+    state = "closed" if issue.get("state") == "closed" else "opened"
+    return labels, status, reason, state, actions_for(status, state, reason)
+
+
 def detail(base: str, token: str, pid: str, iid: int) -> dict:
     p = _pid(pid)
-    issue, _h = gitlab.api(base, token, "GET", f"/projects/{p}/issues/{int(iid)}")
-    issue = issue if isinstance(issue, dict) else {}
+    issue = _issue(base, token, pid, iid)
     notes = _paged(base, token, f"/projects/{p}/issues/{int(iid)}/notes", {"sort": "asc", "per_page": 100})
-    labels = [x for x in (issue.get("labels") or []) if isinstance(x, str)]
-    status, _r = _status_of(labels)
+    labels, status, _r, state, acts = _view(issue)
+    anomaly = state == "closed" and status is not None and status not in _FINAL
+    assignees = issue.get("assignees") or []
     return {"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status, "labels": labels,
             "description": _strip_block(issue.get("description") or ""), "web_url": issue.get("web_url", ""),
+            "state": state, "assignee": _person_obj(assignees[0]) if assignees else None,
+            "author": _person(issue.get("author")), "updated_at": issue.get("updated_at", ""),
+            "anomaly": anomaly, "open_closed": state != "closed" and status in ("closed", "rejected"),
+            "actions": [{"id": a, "name": ACTIONS[a]["name"], "comment": ACTIONS[a]["comment"]} for a in acts],
             "notes": [{"author": _person(n.get("author")), "body": n.get("body", ""),
                        "created_at": n.get("created_at", "")}
                       for n in notes if isinstance(n, dict) and not n.get("system")]}
+
+
+# ── 處理議題單（設計 13.12.2）──────────────────────────
+
+def _check_comment(text: str, required: bool) -> str:
+    text = text or ""
+    if len(text) > NOTE_MAX:
+        raise gitlab.GitLabError("comment_too_long", COMMENT_TOO_LONG_MSG)
+    if required and not text.strip():
+        raise gitlab.GitLabError("comment_required", COMMENT_REQUIRED_MSG)
+    return text
+
+
+def _post_note(base: str, token: str, pid: str, iid: int, text: str) -> str | None:
+    """寫入留言；失敗回錯誤訊息（unauthorized 仍往上拋）。"""
+    try:
+        gitlab.api(base, token, "POST", f"/projects/{_pid(pid)}/issues/{int(iid)}/notes", body={"body": text})
+    except gitlab.GitLabError as e:
+        if e.kind == "unauthorized":
+            raise
+        return NOTE_FAIL_MSG
+    return None
+
+
+def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at: str, comment: str = "",
+        assignee_id: int | None = None, to_status: str | None = None) -> dict:
+    spec = ACTIONS.get(action)
+    if spec is None:
+        raise gitlab.GitLabError("invalid_action", INVALID_ACTION_MSG)
+    text = _check_comment(comment, spec["comment"] == "required")
+    issue = _issue(base, token, pid, iid)
+    if (issue.get("updated_at") or "") != (seen_updated_at or ""):
+        raise gitlab.GitLabError("conflict", CONFLICT_MSG)
+    labels, _status, _reason, state, allowed = _view(issue)
+    if action not in allowed:
+        raise gitlab.GitLabError("invalid_action", INVALID_ACTION_MSG)
+    target, event = spec["to"], spec["state_event"]
+    if action == "fix_status":
+        if to_status not in _STATUS_NAMES:
+            raise gitlab.GitLabError("invalid_action", INVALID_ACTION_MSG)
+        target = to_status
+        event = "close" if target in ("closed", "rejected") else "reopen"
+    put: dict = {}
+    if target is not None:
+        res = ensure_labels(base, token, pid, [f"adf-status::{target}"])
+        if any(r["result"] == "forbidden" for r in res):
+            raise gitlab.GitLabError("labels", LABEL_MSG)
+        old = [x for x in labels if x.startswith("adf-status::") and x != f"adf-status::{target}"]
+        put["add_labels"] = f"adf-status::{target}"
+        if old:
+            put["remove_labels"] = ",".join(old)
+    if (event == "close" and state != "closed") or (event == "reopen" and state == "closed"):
+        put["state_event"] = event
+    has_assignee = bool(issue.get("assignees"))
+    if assignee_id is not None:
+        put["assignee_ids"] = [int(assignee_id)]
+    elif action == "start" and not has_assignee:
+        me, _h = gitlab.api(base, token, "GET", "/user")
+        if isinstance(me, dict) and me.get("id") is not None:
+            put["assignee_ids"] = [int(me["id"])]
+    if action == "start":
+        text = "開始處理" + ("\n" + text if text.strip() else "")
+    if put:
+        gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
+    if text.strip():
+        err = _post_note(base, token, pid, iid, text)
+        if err:
+            return {"ok": True, "note_error": err}
+    return {"ok": True}
+
+
+def members(base: str, token: str, pid: str, query: str) -> list[dict]:
+    data, _h = gitlab.api(base, token, "GET", f"/projects/{_pid(pid)}/members/all",
+                          {"query": (query or "").strip(), "per_page": 100})
+    out = []
+    for m in data if isinstance(data, list) else []:
+        if isinstance(m, dict) and m.get("state") == "active" and m.get("id") is not None:
+            out.append({"id": m["id"], "name": m.get("name") or m.get("username") or "",
+                        "username": m.get("username") or ""})
+    return out[:MEMBER_MAX]
+
+
+def _open_ticket(base: str, token: str, pid: str, iid: int) -> None:
+    issue = _issue(base, token, pid, iid)
+    if issue.get("state") == "closed":
+        raise gitlab.GitLabError("invalid_action", INVALID_ACTION_MSG)
+
+
+def assign(base: str, token: str, pid: str, iid: int, assignee_id: int | None) -> dict:
+    _open_ticket(base, token, pid, iid)
+    gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}",
+               body={"assignee_ids": [] if assignee_id is None else [int(assignee_id)]})
+    return {"ok": True}
+
+
+def comment(base: str, token: str, pid: str, iid: int, body: str) -> dict:
+    text = _check_comment(body, True)
+    _open_ticket(base, token, pid, iid)
+    gitlab.api(base, token, "POST", f"/projects/{_pid(pid)}/issues/{int(iid)}/notes", body={"body": text})
+    return {"ok": True}
 
 
 # ── 建立 GitLab 看板 ──────────────────────────────────

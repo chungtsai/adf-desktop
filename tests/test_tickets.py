@@ -551,5 +551,242 @@ class ApiTicketTest(TicketsBase):
         self.assertIn("boom", r["error"])
 
 
+class ActionTest(TicketsBase):
+    def setUp(self):
+        super().setUp()
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def mk(self, labels, state="opened", iid=1, **kw):
+        return self.make_issue(iid, ["adf::ticket", *labels], state, **kw)
+
+    def act(self, issue, action, **kw):
+        kw.setdefault("seen_updated_at", issue["updated_at"])
+        return tickets.act(self.base, self.tok, self.pid, issue["iid"], action, **kw)
+
+    def err(self, issue, action, **kw):
+        with self.assertRaises(gitlab.GitLabError) as c:
+            self.act(issue, action, **kw)
+        return c.exception
+
+    def test_actions_for_table(self):
+        rows = [(("new", "opened", None), ["confirm", "need_info", "reject"]),
+                (("need-info", "opened", None), ["resubmit", "reject"]),
+                (("confirmed", "opened", None), ["start", "reject"]),
+                (("in-progress", "opened", None), ["wait", "finish"]),
+                (("waiting", "opened", None), ["resume"]),
+                (("done", "opened", None), ["accept", "rework"]),
+                (("done", "closed", None), ["reopen"]),
+                (("closed", "opened", None), ["close_open", "reopen"]),
+                (("rejected", "opened", None), ["close_open", "reopen"]),
+                (("rejected", "closed", None), ["reopen"]),
+                (("in-progress", "closed", None), ["reopen_keep", "close_anomaly"]),
+                ((None, "opened", "沒有 adf-status 標籤"), ["fix_status"]),
+                ((None, "closed", "有多個 adf-status 狀態標籤"), ["fix_status"])]
+        for args, want in rows:
+            self.assertEqual(tickets.actions_for(*args), want, args)
+
+    def test_detail_fields_and_not_ticket(self):
+        self.mk(["adf-status::confirmed"], assignees=[{"id": 7, "name": "李大華", "username": "lee.dh"}])
+        d = tickets.detail(self.base, self.tok, self.pid, 1)
+        self.assertEqual(d["state"], "opened")
+        self.assertEqual(d["assignee"], {"id": 7, "name": "李大華", "username": "lee.dh"})
+        self.assertEqual(d["updated_at"], "2026-12-01T00:00:00Z")
+        self.assertEqual(d["author"], "王小明")
+        self.assertFalse(d["anomaly"])
+        self.assertEqual([a["id"] for a in d["actions"]], ["start", "reject"])
+        self.assertEqual(d["actions"][1], {"id": "reject", "name": "不處理", "comment": "required"})
+        self.make_issue(2, ["bug"])
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.detail(self.base, self.tok, self.pid, 2)
+        self.assertEqual(c.exception.kind, "not_ticket")
+        self.assertEqual(c.exception.message, tickets.NOT_TICKET_MSG)
+
+    def test_detail_anomaly(self):
+        self.mk(["adf-status::in-progress"], "closed", 1)
+        self.mk(["adf-status::rejected"], "opened", 2)
+        a = tickets.detail(self.base, self.tok, self.pid, 1)
+        self.assertTrue(a["anomaly"])
+        self.assertFalse(a["open_closed"])
+        self.assertIsNone(a["assignee"])
+        o = tickets.detail(self.base, self.tok, self.pid, 2)
+        self.assertFalse(o["anomaly"])
+        self.assertTrue(o["open_closed"])
+
+    def test_act_removes_all_old_status(self):
+        i = self.mk(["adf-status::new", "adf-status::waiting"])
+        self.assertEqual(self.act(i, "fix_status", to_status="in-progress"), {"ok": True})
+        put = self.fake.puts[0]
+        self.assertEqual(put["add_labels"], "adf-status::in-progress")
+        self.assertEqual(sorted(put["remove_labels"].split(",")), ["adf-status::new", "adf-status::waiting"])
+        self.assertEqual([x for x in i["labels"] if x.startswith("adf-status::")], ["adf-status::in-progress"])
+        self.assertEqual(len(self.fake.puts), 1)
+
+    def test_act_reject_closes_and_requires_comment(self):
+        i = self.mk(["adf-status::new"])
+        for blank in ("", "  \n\t"):
+            self.assertEqual(self.err(i, "reject", comment=blank).kind, "comment_required")
+        self.assertEqual(self.fake.puts, [])
+        self.assertEqual(self.act(i, "reject", comment="重複的需求"), {"ok": True})
+        self.assertEqual(self.fake.puts[0]["state_event"], "close")
+        self.assertEqual(self.fake.puts[0]["add_labels"], "adf-status::rejected")
+        self.assertEqual(self.fake.notes[1][-1]["body"], "重複的需求")
+        self.assertEqual(i["state"], "closed")
+
+    def test_act_conflict_no_write(self):
+        i = self.mk(["adf-status::new"])
+        e = self.err(i, "confirm", seen_updated_at="2026-11-30T00:00:00Z")
+        self.assertEqual(e.kind, "conflict")
+        self.assertEqual(e.message, tickets.CONFLICT_MSG)
+        self.assertEqual(self.fake.puts, [])
+        self.assertEqual(self.fake.notes, {})
+
+    def test_act_invalid_after_reread(self):
+        i = self.mk(["adf-status::closed"], "closed")
+        self.assertEqual(self.err(i, "finish").kind, "invalid_action")
+        self.assertEqual(self.err(i, "nope").kind, "invalid_action")
+        j = self.mk(["adf-status::new"], iid=2)
+        self.assertEqual(self.err(j, "fix_status", to_status="new").kind, "invalid_action")
+        self.assertEqual(self.fake.puts, [])
+
+    def test_act_not_ticket(self):
+        i = self.make_issue(1, ["bug"])
+        self.assertEqual(self.err(i, "confirm").kind, "not_ticket")
+        self.assertEqual(self.fake.puts, [])
+
+    def test_act_start_assigns_self(self):
+        i = self.mk(["adf-status::confirmed"])
+        self.act(i, "start")
+        self.assertEqual(self.fake.puts[0]["assignee_ids"], [1])
+        self.assertEqual(self.fake.notes[1][-1]["body"], "開始處理")
+        j = self.mk(["adf-status::confirmed"], iid=2, assignees=[{"id": 7, "name": "李大華", "username": "lee.dh"}])
+        self.act(j, "start", comment="先看日誌")
+        self.assertNotIn("assignee_ids", self.fake.puts[1])
+        self.assertEqual(self.fake.notes[2][-1]["body"], "開始處理\n先看日誌")
+
+    def test_confirm_keeps_assignee(self):
+        i = self.mk(["adf-status::new"])
+        self.act(i, "confirm")
+        self.assertNotIn("assignee_ids", self.fake.puts[0])
+        self.assertNotIn("state_event", self.fake.puts[0])
+        self.assertEqual(self.fake.notes, {})
+        j = self.mk(["adf-status::new"], iid=2)
+        self.act(j, "confirm", assignee_id=7)
+        self.assertEqual(self.fake.puts[1]["assignee_ids"], [7])
+
+    def test_fix_status_state(self):
+        i = self.mk([], "closed")
+        self.act(i, "fix_status", to_status="in-progress")
+        self.assertEqual(self.fake.puts[0]["state_event"], "reopen")
+        self.assertNotIn("remove_labels", self.fake.puts[0])
+        j = self.mk(["adf-status::new", "adf-status::done"], iid=2)
+        self.act(j, "fix_status", to_status="rejected")
+        self.assertEqual(self.fake.puts[1]["state_event"], "close")
+        k = self.mk([], iid=3)
+        self.act(k, "fix_status", to_status="waiting")
+        self.assertNotIn("state_event", self.fake.puts[2])
+
+    def test_state_event_only_when_needed(self):
+        i = self.mk(["adf-status::rejected"])  # 開著的 rejected：reopen 不需要重開
+        self.act(i, "reopen", comment="再看一次")
+        self.assertNotIn("state_event", self.fake.puts[0])
+        self.assertEqual(self.fake.puts[0]["add_labels"], "adf-status::new")
+        j = self.mk(["adf-status::closed"], iid=2)
+        self.act(j, "close_open")
+        self.assertEqual(self.fake.puts[1], {"iid": 2, "state_event": "close"})
+        k = self.mk(["adf-status::in-progress"], "closed", iid=3)
+        self.act(k, "reopen_keep")
+        self.assertEqual(self.fake.puts[2], {"iid": 3, "state_event": "reopen"})
+        m = self.mk(["adf-status::in-progress"], "closed", iid=4)
+        self.act(m, "close_anomaly")
+        self.assertEqual(self.fake.puts[3]["add_labels"], "adf-status::closed")
+        self.assertNotIn("state_event", self.fake.puts[3])
+
+    def test_act_creates_missing_label_or_fails(self):
+        self.fake.labels.clear()
+        i = self.mk(["adf-status::new"])
+        self.act(i, "confirm")
+        self.assertIn("adf-status::confirmed", [x["name"] for x in self.fake.labels])
+        self.fake.labels.clear()
+        self.fake.forbid = {"labels"}
+        e = self.err(self.mk(["adf-status::new"], iid=2), "confirm")
+        self.assertEqual((e.kind, e.message), ("labels", tickets.LABEL_MSG))
+        self.assertEqual(len(self.fake.puts), 1)
+
+    def test_act_note_fails_partial(self):
+        self.fake.note_fail = True
+        i = self.mk(["adf-status::in-progress"])
+        r = self.act(i, "wait", comment="等 DBA")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["note_error"], tickets.NOTE_FAIL_MSG)
+        self.assertIn("adf-status::waiting", i["labels"])
+
+    def test_act_comment_too_long(self):
+        i = self.mk(["adf-status::new"])
+        self.assertEqual(self.err(i, "confirm", comment="字" * 10001).kind, "comment_too_long")
+        self.assertEqual(self.fake.puts, [])
+        self.act(i, "confirm", comment="字" * 10000)
+        self.assertEqual(len(self.fake.puts), 1)
+
+    def test_act_forbidden(self):
+        self.fake.forbid = {"update"}
+        i = self.mk(["adf-status::new"])
+        self.assertEqual(self.err(i, "confirm").kind, "forbidden")
+
+    def test_members_active_only(self):
+        r = tickets.members(self.base, self.tok, self.pid, "")
+        self.assertEqual([m["username"] for m in r], ["wang.xm", "lee.dh"])
+        self.assertEqual(set(r[0]), {"id", "name", "username"})
+        self.assertEqual([m["id"] for m in tickets.members(self.base, self.tok, self.pid, "李")], [7])
+        self.assertEqual(tickets.members(self.base, self.tok, self.pid, "chen"), [])
+        self.fake.members = [{"id": n, "username": f"u{n}", "name": f"n{n}", "state": "active"} for n in range(30)]
+        self.assertEqual(len(tickets.members(self.base, self.tok, self.pid, "")), 20)
+
+    def test_assign_and_unassign(self):
+        i = self.mk(["adf-status::confirmed"])
+        tickets.assign(self.base, self.tok, self.pid, 1, 7)
+        self.assertEqual(self.fake.puts[0]["assignee_ids"], [7])
+        self.assertEqual(i["updated_at"] != "2026-12-01T00:00:00Z", True)
+        tickets.assign(self.base, self.tok, self.pid, 1, None)
+        self.assertEqual(self.fake.puts[1]["assignee_ids"], [])
+        self.assertEqual(i["assignees"], [])
+
+    def test_comment_and_assign_no_conflict_check(self):
+        self.mk(["adf-status::confirmed"])
+        self.assertEqual(tickets.comment(self.base, self.tok, self.pid, 1, "第一則"), {"ok": True})
+        self.fake.issues[0]["updated_at"] = "2026-12-05T00:00:00Z"
+        self.assertEqual(tickets.comment(self.base, self.tok, self.pid, 1, "第二則"), {"ok": True})
+        self.assertEqual([n["body"] for n in self.fake.notes[1]], ["第一則", "第二則"])
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.comment(self.base, self.tok, self.pid, 1, "  ")
+        self.assertEqual(c.exception.kind, "comment_required")
+
+    def test_comment_on_closed_rejected(self):
+        self.mk(["adf-status::done"], "closed")
+        for fn in (lambda: tickets.comment(self.base, self.tok, self.pid, 1, "hi"),
+                   lambda: tickets.assign(self.base, self.tok, self.pid, 1, 7)):
+            with self.assertRaises(gitlab.GitLabError) as c:
+                fn()
+            self.assertEqual(c.exception.kind, "invalid_action")
+        self.make_issue(2, ["bug"])
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.comment(self.base, self.tok, self.pid, 2, "hi")
+        self.assertEqual(c.exception.kind, "not_ticket")
+        self.assertEqual(self.fake.puts, [])
+        self.assertEqual(self.fake.notes, {})
+
+    def test_columns_open_closed_flag(self):
+        base = {"title": "t", "updated_at": "2026-12-01T00:00:00Z", "author": {"name": "A"}, "assignees": [], "web_url": ""}
+        cols = tickets.columns([
+            {**base, "iid": 1, "labels": ["adf-status::closed"], "state": "opened"},
+            {**base, "iid": 2, "labels": ["adf-status::rejected"], "state": "closed"},
+            {**base, "iid": 3, "labels": ["adf-status::new"], "state": "opened"}])
+        cards = {c["iid"]: c for col in cols for c in col["cards"]}
+        self.assertTrue(cards[1]["open_closed"])
+        self.assertFalse(cards[1]["anomaly"])
+        self.assertFalse(cards[2]["open_closed"])
+        self.assertFalse(cards[3]["open_closed"])
+        self.assertIsNone(cards[1]["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
