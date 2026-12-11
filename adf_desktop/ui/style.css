@@ -464,3 +464,21 @@ blockquote p { margin:.2em 0; }
 .tk-body pre, .tk-nb pre { background:#f3f5f8; padding:8px; border-radius:6px; overflow-x:auto; font:12px Menlo,Consolas,monospace; }
 .tk-notes h4 { margin:8px 0 4px; font-size:13px; }
 .tk-note-i { border-top:1px solid var(--line); padding:6px 0; }
+.tk-fs { border:0; padding:0; margin:0; min-width:0; }
+.tk-acts { display:flex; gap:6px; flex-wrap:wrap; align-items:center; border-top:1px solid var(--line); padding-top:8px; }
+.tk-acts button { font-size:12px; }
+.tk-form { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-top:8px; display:flex; flex-direction:column; gap:6px; background:#fbfcfd; }
+.tk-form h4 { margin:0; font-size:13px; }
+.tk-form label { font-size:12px; }
+.tk-form textarea { width:100%; box-sizing:border-box; resize:vertical; font:13px inherit; }
+.tk-form select { align-self:flex-start; max-width:100%; }
+.tk-assrow { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:12px; overflow-wrap:anywhere; }
+.tk-pick { display:flex; flex-direction:column; gap:4px; }
+.tk-pq { font-size:12px; padding:3px 8px; }
+.tk-plist { display:flex; flex-direction:column; gap:3px; max-height:150px; overflow-y:auto; }
+.tk-mem { text-align:left; font-size:12px; overflow-wrap:anywhere; }
+.tk-pst { font-size:12px; }
+.tk-who { font-size:12px; align-self:center; overflow-wrap:anywhere; }
+.tk-ok { font-size:12px; background:#eef8f0; border:1px solid #b7dfc0; border-radius:8px; padding:6px 10px; overflow-wrap:anywhere; }
+#tkdMsg { margin-top:6px; }
+#tkdMsg[hidden], .tk-form[hidden] { display:none; }

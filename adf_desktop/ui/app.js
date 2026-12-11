@@ -1987,6 +1987,7 @@ function tkCard(k) {
   const d = tkEl('div', 'tk-card' + (k.anomaly ? ' anomaly' : '')); d.tabIndex = 0; d.setAttribute('role', 'button'); d.dataset.iid = k.iid;
   const top = tkEl('div', 'tk-c1'); top.append(tkEl('span', 'tk-iid', '#' + k.iid), tkEl('span', 'tag tk-type ' + (k.type || 'none'), k.type_name));
   if (k.anomaly) top.append(tkEl('span', 'tag BLOCKED', '異常關閉'));
+  if (k.open_closed) top.append(tkEl('span', 'tag gray', 'Issue 未關閉'));
   d.append(top, tkEl('div', 'tk-c2', k.title));
   if (k.reason) d.append(tkEl('div', 'tk-reason', k.reason));
   d.append(tkEl('div', 'tk-c3 mute', `提出人：${k.author || '未知'}・負責人：${k.assignee}`), tkEl('div', 'tk-c3 mute', fmtTime(k.updated_at)));
@@ -2100,17 +2101,24 @@ function tkMarkdown(el, text, web) {  // 先跳脫（md 內部）再轉 markdown
     img.replaceWith(a);
   });
 }
-async function openTicket(iid) {
+TK.dseq = 0; TK.cur = null;
+async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯示在動作列上方；opts.noteText = 留言沒送出的文字（開啟只送留言的留言框）
   const path = TK.path; if (!path) return;
+  const my = ++TK.dseq; TK.cur = null;
   $('tkdTitle').textContent = `#${iid} 讀取中…`; $('tkdMeta').innerHTML = ''; $('tkdBody').innerHTML = ''; $('tkdNotes').innerHTML = '';
+  $('tkdActs').innerHTML = ''; tkdCloseForm(); tkdShowMsg(null);
   $('tkdOpen').hidden = true; if (!$('tkDetailDlg').open) $('tkDetailDlg').showModal();
   let r; try { r = await api().ticket_detail(path, iid); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
-  if (!$('tkDetailDlg').open || path !== TK.path) return;
+  if (!$('tkDetailDlg').open || path !== TK.path || my !== TK.dseq) return;
   if (r.error) { $('tkdTitle').textContent = `#${iid}`; const p = tkEl('p', 'gl-err', '⚠ ' + r.error); $('tkdBody').append(p); return; }
+  TK.cur = {iid: r.iid, r};
   const web = (TK.ctx?.web_url || r.web_url || '').replace(/\/-\/issues\/\d+.*$/, '');
   $('tkdTitle').textContent = `#${r.iid} ${r.title}`;
   const meta = $('tkdMeta'), stName = (TK.ctx?.statuses || []).find(x => x.key === r.status)?.name || '狀態不明';
-  meta.append(tkEl('span', 'tag tk-st', stName));
+  meta.append(tkEl('span', 'tag tk-st', stName), tkEl('span', 'tag ' + (r.state === 'closed' ? 'gray' : 'READY') + ' tk-gl', r.state === 'closed' ? 'GitLab 已關閉' : 'GitLab 開啟中'));
+  if (r.anomaly) meta.append(tkEl('span', 'tag BLOCKED', '異常關閉'));
+  if (r.open_closed) meta.append(tkEl('span', 'tag gray', 'Issue 未關閉'));
+  meta.append(tkEl('span', 'tk-who mute', `負責人：${r.assignee ? (r.assignee.name || r.assignee.username) : '未指派'}・提出人：${r.author || '未知'}`));
   for (const l of r.labels || []) meta.append(tkEl('span', 'tag gray', l));
   tkMarkdown($('tkdBody'), r.description, web);
   if (!r.description) $('tkdBody').append(tkEl('p', 'mute', '（沒有說明）'));
@@ -2121,8 +2129,112 @@ async function openTicket(iid) {
   }
   if (!(r.notes || []).length) notes.append(tkEl('p', 'mute', '（沒有留言）'));
   if (r.web_url) { $('tkdOpen').hidden = false; $('tkdOpen').onclick = () => api().open_external(r.web_url); }
+  tkdActions(r); tkdShowMsg(msg);
+  if (opts && opts.noteText !== undefined) tkdOpenForm('comment', null, opts.noteText);
 }
-$('tkdClose').onclick = () => $('tkDetailDlg').close();
+$('tkdClose').onclick = () => { if (!TK.sending) $('tkDetailDlg').close(); };
+$('tkDetailDlg').addEventListener('cancel', ev => { if (TK.sending) ev.preventDefault(); });
+
+// 詳細視窗的處理按鈕（設計 13.12.3）：動作按鈕、留言框、指派。所有寫入都由按鈕觸發；GitLab 來的文字一律 textContent。
+const TK_FIRST = {pm: ['confirm', 'need_info', 'reject', 'resubmit', 'accept'], sa: ['confirm', 'need_info', 'reject', 'resubmit', 'accept'],
+                  dev: ['start', 'wait', 'finish', 'resume']};
+function tkSortActs(acts) {  // 角色只決定排列：pm／sa 確認類在前、dev 處理類在前，其餘照原順序
+  const first = TK_FIRST[TK.ctx?.role] || [], rank = a => first.includes(a.id) ? 0 : 1;
+  return acts.map((a, i) => [a, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).map(x => x[0]);
+}
+function tkdShowMsg(m) {
+  const e = $('tkdMsg'); e.innerHTML = ''; e.hidden = !m; if (!m) return;
+  e.className = m.bad ? 'gl-err' : 'tk-ok'; e.append(document.createTextNode(m.text));
+  if (m.auth) e.append(document.createElement('br'), tkBtn('連線設定', () => openGitlab(true, m.text)));
+}
+function tkdActions(r) {
+  const row = $('tkdActs'); row.innerHTML = '';
+  for (const a of tkSortActs(r.actions || [])) { const b = tkBtn(a.name, () => tkdOpenForm('action', a), 'tk-actb'); b.dataset.act = a.id; row.append(b); }
+  if (r.state !== 'closed') {
+    const g = tkBtn('指派…', () => tkdOpenForm('assign')), c = tkBtn('留言…', () => tkdOpenForm('comment'));
+    g.id = 'tkdAssignBtn'; c.id = 'tkdCommentBtn'; g.style.marginLeft = 'auto'; row.append(g, c);
+  }
+}
+function tkdCloseForm() { const f = $('tkdForm'); f.innerHTML = ''; f.hidden = true; }
+function tkPicker(onPick) {  // 可搜尋的成員清單：輸入停 300ms 再查
+  const box = tkEl('div', 'tk-pick'), q = tkEl('input'), st = tkEl('div', 'mute tk-pst'), list = tkEl('div', 'tk-plist');
+  q.placeholder = '搜尋姓名或帳號'; q.className = 'tk-pq';
+  let timer = 0, seq = 0;
+  const load = async () => {
+    const mine = ++seq, path = TK.path; st.textContent = '搜尋中…';
+    let r; try { r = await api().ticket_members(path, q.value.trim()); } catch (e) { r = {error: `讀取失敗：${e}`}; }
+    if (mine !== seq || path !== TK.path) return;
+    list.innerHTML = '';
+    if (r.error) { st.textContent = '⚠ ' + r.error; return; }
+    st.textContent = (r.members || []).length ? '' : '沒有符合的成員';
+    for (const m of r.members || []) { const b = tkBtn(`${m.name}（@${m.username}）`, () => onPick(m), 'tk-mem'); b.dataset.id = m.id; list.append(b); }
+  };
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
+  box.append(q, st, list); load(); return box;
+}
+function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment
+  const r = TK.cur?.r; if (!r || TK.sending) return;
+  const box = $('tkdForm'); box.innerHTML = ''; box.hidden = false;
+  const req = kind === 'comment' || (kind === 'action' && act.comment === 'required');
+  box.append(tkEl('h4', '', kind === 'assign' ? '指派負責人' : kind === 'comment' ? '留言' : act.name));
+  const err = tkEl('div', 'gl-err'); err.hidden = true;
+  const st = {toStatus: '', assignee: null}; let ta = null, send = null;
+  const closedHint = kind === 'comment' && r.state === 'closed';
+  const refresh = () => { if (send) send.disabled = TK.sending || closedHint || (req && !ta.value.trim()) || (act?.id === 'fix_status' && !st.toStatus); };
+  const cancel = tkBtn('取消', () => { if (!TK.sending) tkdCloseForm(); }); cancel.id = 'tkdCancel';
+  if (kind === 'assign') {
+    box.append(tkPicker(m => tkdSubmit((p, i) => api().ticket_assign(p, i, m.id), {err, board: true})));
+    const row = tkEl('div', 'btnrow');
+    if (r.assignee) { const un = tkBtn('取消指派', () => tkdSubmit((p, i) => api().ticket_assign(p, i, null), {err, board: true})); un.id = 'tkdUnassign'; row.append(un); }
+    row.append(cancel); box.append(row, err);
+  } else {
+    if (act?.id === 'fix_status') {
+      const sel = tkEl('select'); sel.id = 'tkdToStatus'; sel.add(new Option('請選擇新的狀態', ''));
+      for (const s of TK.ctx?.statuses || []) sel.add(new Option(s.name, s.key));
+      sel.onchange = () => { st.toStatus = sel.value; refresh(); }; box.append(tkEl('label', '', '修正成'), sel);
+    }
+    if (act?.id === 'confirm') {
+      const who = tkEl('span', 'mute', '不指定（保留目前的負責人）'), clr = tkBtn('清除', () => { st.assignee = null; who.textContent = '不指定（保留目前的負責人）'; }, 'link');
+      const row = tkEl('div', 'tk-assrow'); row.append(tkEl('span', '', '負責人（選填）：'), who, clr); box.append(row);
+      box.append(tkPicker(m => { st.assignee = m; who.textContent = `${m.name}（@${m.username}）`; }));
+    }
+    if (closedHint) {
+      const h = tkEl('div', 'gl-err', 'Issue 已關閉，留言請到 GitLab 補上（下面的文字可以複製）。');
+      if (r.web_url) h.append(document.createElement('br'), tkBtn('在 GitLab 開啟', () => api().open_external(r.web_url), 'link'));
+      box.append(h);
+    }
+    box.append(tkEl('label', '', kind === 'comment' || act.comment === 'required' ? '留言（必填）' : '留言（選填）'));
+    ta = tkEl('textarea'); ta.id = 'tkdText'; ta.rows = 4; ta.maxLength = 10000; ta.value = preText || ''; ta.oninput = refresh; box.append(ta);
+    send = tkBtn('送出', () => {
+      if (send.disabled) return;
+      if (kind === 'comment') return tkdSubmit((p, i) => api().ticket_comment(p, i, ta.value), {err, send, refresh, text: ta.value});
+      const a = act.id;
+      tkdSubmit((p, i) => api().ticket_act(p, i, a, r.updated_at, ta.value, a === 'confirm' ? (st.assignee ? st.assignee.id : null) : null, a === 'fix_status' ? st.toStatus : null),
+                {err, send, refresh, text: ta.value, board: true});
+    }, 'primary'); send.id = 'tkdSend';
+    const row = tkEl('div', 'btnrow'); row.append(send, cancel); box.append(row, err); refresh();
+    if (preText !== undefined && preText !== null) ta.focus();
+  }
+  box.scrollIntoView({block: 'nearest'});
+}
+async function tkdSubmit(call, ui) {
+  if (TK.sending || !TK.cur) return;
+  const path = TK.path, iid = TK.cur.iid;
+  TK.sending = true; $('tkdFs').disabled = true; ui.err.hidden = true; if (ui.send) ui.send.textContent = '送出中…';
+  let r; try { r = await call(path, iid); } catch (e) { r = {error: `送出失敗：${e}`, kind: 'error'}; }
+  finally { TK.sending = false; $('tkdFs').disabled = false; if (ui.send) { ui.send.textContent = '送出'; ui.refresh(); } }
+  if (path !== TK.path || !$('tkDetailDlg').open || TK.cur?.iid !== iid) return;
+  if (r.error) {
+    if (['conflict', 'invalid_action', 'not_ticket', 'not_found'].includes(r.kind)) { tkdCloseForm(); return openTicket(iid, {text: '⚠ ' + r.error, bad: true}); }
+    ui.err.hidden = false; ui.err.innerHTML = ''; ui.err.append(document.createTextNode('⚠ ' + r.error));  // 其他錯誤：保留文字，可以再送
+    if (glAuthKind(r.kind)) ui.err.append(document.createElement('br'), tkBtn('連線設定', () => openGitlab(true, r.error)));
+    return;
+  }
+  tkdCloseForm();
+  if (ui.board) tkBoard();
+  if (r.note_error) return openTicket(iid, {text: '⚠ ' + r.note_error, bad: true}, {noteText: ui.text || ''});  // 狀態已改：留言留在框內，改為只送留言
+  openTicket(iid, {text: '已完成'});
+}
 
 // ---------- AI 登入狀態與引導 ----------
 const agentStatus = {};

@@ -8,7 +8,8 @@ responses.jsonl，請用暫存 clone）→ Git 分頁、詞彙分頁 →（ADF_D
 ADF_DESKTOP_SELFTEST_GITLAB（假 GitLab，用 `python tests/fake_gitlab.py` 啟動，內有預先放好的議題單）另外跑 steps.tickets：
 建一個 origin 指向假 GitLab 的暫存專案（尚未安裝 ADF）→ 安裝畫面（非工程師的說明、工程師的按鈕與確認對話框，不執行安裝、
 安裝未完成的還原說明）→ 議題單分頁（未連線、看板 9 欄與各欄張數、篩選、提出需求、詳細視窗不執行假造的 HTML）→ 1360／1040 寬沒有
-整頁橫向捲動。安裝畫面需要 ADF_FRAMEWORK_REPO 指向假 repo（tests/fake_framework.py），避免連到 GitHub。
+整頁橫向捲動。同一段裡的處理按鈕另記在 steps.ticket_actions（待確認 → 退回補充 → 重新送出 → 確認 → 開始處理 → 完成 →
+驗收結案、衝突、指派、留言、修正狀態）。安裝畫面需要 ADF_FRAMEWORK_REPO 指向假 repo（tests/fake_framework.py），避免連到 GitHub。
 
 更新流程只在 ADF_FRAMEWORK_REPO 是 file://（tests/fake_framework.py 建立的假 repo）時執行：假的 update.sh 只改
 專案的 skills-lock.json，自測結束時還原成原本的內容。
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -163,7 +165,149 @@ def _git(args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_GIT_ENV)
 
 
-def _tickets_flow(api, w, url: str) -> dict:
+def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
+    """詳細視窗的處理按鈕（設計 13.12.3）。對假 GitLab：開一張「待確認」→ 退回補充（必填留言）→ 重新送出 → 確認（選負責人）
+    → 開始處理 → 完成 → 驗收結案，每步確認詳細視窗與看板欄位；另測衝突、指派、留言、修正狀態、留言裡的 HTML 不執行。"""
+    js = w.evaluate_js
+    col = lambda i: ("(()=>{const c=document.querySelector('#tkBoard .tk-card[data-iid=\"" + str(i) + "\"]'); return c ? c.closest('.tk-col').dataset.key : ''})()")  # noqa: E731
+    status = "(document.querySelector('#tkdMeta .tk-st')||{}).textContent"
+    notes = "document.querySelectorAll('#tkdNotes .tk-note-i').length"
+    who = "(document.querySelector('#tkdMeta .tk-who')||{}).textContent"
+    done = lambda st: _wait(w, f"document.getElementById('tkdMsg').textContent === '已完成' && {status} === {json.dumps(st)} && 'ok'", 30)  # noqa: E731
+
+    def open_detail(i, act):
+        js(f"openTicket({i})")
+        return _wait(w, f"!!document.querySelector('#tkdActs [data-act={act}]') && {status} && 'ok'", 20)
+
+    def click_act(act):
+        js(f"document.querySelector('#tkdActs [data-act={act}]').click()")
+        return _wait(w, "!!document.getElementById('tkdText') && 'ok'", 10)
+
+    def send(text=None):
+        if text is not None:
+            js(f"(()=>{{const t=document.getElementById('tkdText'); t.value={json.dumps(text)}; t.oninput();}})()")
+        js("(()=>{const b=document.getElementById('tkdSend'); b.click(); b.click();})()")  # 連按兩次：只能送一次
+
+    dialogs0 = js("__dialogs.length")
+    # 角色排序（pm／sa 確認類在前）
+    a["sort_pm"] = js("(()=>{const o=TK.ctx.role; TK.ctx.role='pm'; const x=tkSortActs([{id:'reopen'},{id:'accept'},{id:'confirm'}]).map(z=>z.id).join(); TK.ctx.role=o; return x})()")
+    a["sort_dev"] = js("(()=>{const o=TK.ctx.role; TK.ctx.role='dev'; const x=tkSortActs([{id:'accept'},{id:'resume'},{id:'reopen'}]).map(z=>z.id).join(); TK.ctx.role=o; return x})()")
+    # 待確認 → 退回補充（必填留言）
+    a["open"] = open_detail(iid_new, "need_info")
+    a["buttons_new"] = js("[...document.querySelectorAll('#tkdActs button')].map(b => b.textContent).join('｜')")
+    a["meta_new"] = js("document.getElementById('tkdMeta').innerText")
+    a["comment_form_hidden"] = js("document.getElementById('tkdForm').hidden")
+    a["need_form"] = click_act("need_info")
+    a["need_label"] = js("[...document.querySelectorAll('#tkdForm label')].map(l => l.textContent).join('|')")
+    a["need_maxlength"] = js("document.getElementById('tkdText').maxLength")
+    a["need_send_disabled_blank"] = js("document.getElementById('tkdSend').disabled")
+    js("(()=>{const t=document.getElementById('tkdText'); t.value='   '; t.oninput();})()")
+    a["need_send_disabled_spaces"] = js("document.getElementById('tkdSend').disabled")
+    send('請補充報表欄位 <img src=x onerror="window.__xss=9"> 與範例')
+    a["need_done"] = done("退回補充")
+    a["need_notes"] = js(notes)
+    a["need_col"] = _wait(w, f"{col(iid_new)} === 'need-info' && 'need-info'", 30)
+    a["need_xss"] = json.loads(js("JSON.stringify({xss: window.__xss === undefined, imgs: document.querySelectorAll('#tkDetailDlg img').length,"
+                                  " literal: document.getElementById('tkdNotes').textContent.includes('<img src=x onerror=')})"))
+    # 退回補充 → 重新送出（選填，空白可送）
+    a["resubmit_form"] = click_act("resubmit")
+    a["resubmit_send_enabled_blank"] = js("!document.getElementById('tkdSend').disabled")
+    a["resubmit_label"] = js("[...document.querySelectorAll('#tkdForm label')].map(l => l.textContent).join('|')")
+    send()
+    a["resubmit_done"] = done("待確認")
+    a["resubmit_col"] = _wait(w, f"{col(iid_new)} === 'new' && 'new'", 30)
+    # 待確認 → 確認（選負責人：只列有效成員、可搜尋）
+    a["confirm_form"] = click_act("confirm")
+    a["members_all"] = _wait(w, "document.querySelectorAll('#tkdForm .tk-mem').length === 2 && 2", 10)
+    js("(()=>{const q=document.querySelector('#tkdForm .tk-pq'); q.value='李'; q.oninput();})()")
+    a["members_search"] = _wait(w, "document.querySelectorAll('#tkdForm .tk-mem').length === 1 && document.querySelector('#tkdForm .tk-mem').textContent", 10)
+    js("document.querySelector('#tkdForm .tk-mem').click()")
+    a["confirm_picked"] = js("document.querySelector('#tkdForm .tk-assrow').textContent")
+    send()
+    a["confirm_done"] = done("已確認")
+    a["confirm_who"] = js(who)
+    a["confirm_col"] = _wait(w, f"{col(iid_new)} === 'confirmed' && 'confirmed'", 30)
+    # 已確認 → 開始處理 → 完成 → 驗收結案
+    a["start_form"] = click_act("start")
+    send()
+    a["start_done"] = done("處理中")
+    a["start_col"] = _wait(w, f"{col(iid_new)} === 'in-progress' && 'in-progress'", 30)
+    a["start_notes"] = js(notes)
+    a["finish_form"] = click_act("finish")
+    send("做完了")
+    a["finish_done"] = done("待驗收")
+    a["finish_col"] = _wait(w, f"{col(iid_new)} === 'done' && 'done'", 30)
+    a["accept_form"] = click_act("accept")
+    send()
+    a["accept_done"] = done("已結案")
+    a["accept_col"] = _wait(w, f"{col(iid_new)} === 'closed' && 'closed'", 30)
+    a["closed_meta"] = js("document.getElementById('tkdMeta').innerText")
+    a["closed_buttons"] = js("[...document.querySelectorAll('#tkdActs button')].map(b => b.textContent).join('｜')")
+    a["closed_no_assign_comment"] = js("!document.getElementById('tkdAssignBtn') && !document.getElementById('tkdCommentBtn')")
+    # 衝突：開著詳細視窗時，別人（這裡用 API 直接指派）改了這張單
+    a["conflict_open"] = open_detail(1, "need_info")
+    api.ticket_assign(path, 1, 7)
+    click_act("need_info")
+    send("我也要退回")
+    a["conflict_msg"] = _wait(w, f"(()=>{{const m=document.getElementById('tkdMsg').textContent; return m.includes('剛被別人改過') && {who}.includes('李大華') && m}})()", 30)
+    a["conflict_form_closed"] = js("document.getElementById('tkdForm').hidden")
+    a["conflict_unchanged_col"] = js(col(1))
+    # 指派與取消指派、只留言（第 2 張，待確認）
+    a["assign_open"] = open_detail(2, "confirm")
+    js("document.getElementById('tkdAssignBtn').click()")
+    a["assign_list"] = _wait(w, "[...document.querySelectorAll('#tkdForm .tk-mem')].some(b => b.textContent.includes('王小明')) && 'ok'", 10)
+    a["unassign_hidden_when_none"] = js("!document.getElementById('tkdUnassign')")
+    js("[...document.querySelectorAll('#tkdForm .tk-mem')].find(b => b.textContent.includes('王小明')).click()")
+    a["assign_who"] = _wait(w, f"document.getElementById('tkdMsg').textContent === '已完成' && {who}.includes('王小明') && {who}", 30)
+    js("document.getElementById('tkdAssignBtn').click()")
+    a["unassign_button"] = _wait(w, "!!document.getElementById('tkdUnassign') && 'ok'", 10)
+    js("document.getElementById('tkdUnassign').click()")
+    a["unassign_who"] = _wait(w, f"document.getElementById('tkdMsg').textContent === '已完成' && {who}.includes('未指派') && {who}", 30)
+    js("document.getElementById('tkdCommentBtn').click()")
+    a["comment_form"] = _wait(w, "!!document.getElementById('tkdText') && 'ok'", 10)
+    a["comment_send_disabled_blank"] = js("document.getElementById('tkdSend').disabled")
+    send("自測的獨立留言")
+    a["comment_notes"] = _wait(w, f"document.getElementById('tkdMsg').textContent === '已完成' && {notes} === 1 && 1", 30)
+    a["comment_status_same"] = js(status)
+    # 狀態不明 → 修正狀態（第 11 張，沒有狀態標籤）
+    a["fix_open"] = open_detail(11, "fix_status")
+    a["fix_buttons"] = js("[...document.querySelectorAll('#tkdActs button')].map(b => b.textContent).join('｜')")
+    a["fix_form"] = click_act("fix_status")
+    a["fix_options"] = js("[...document.querySelectorAll('#tkdToStatus option')].length")
+    a["fix_send_disabled_nostatus"] = js("document.getElementById('tkdSend').disabled")
+    js("(()=>{const s=document.getElementById('tkdToStatus'); s.value='new'; s.onchange();})()")
+    a["fix_send_enabled"] = js("!document.getElementById('tkdSend').disabled")
+    send()
+    a["fix_done"] = done("待確認")
+    a["fix_col"] = _wait(w, f"{col(11)} === 'new' && 'new'", 30)
+    a["dialogs"] = js("__dialogs.length") - dialogs0
+    js("document.getElementById('tkdClose').click()")
+    sx = a["need_xss"]
+    a["pass"] = bool(
+        a["sort_pm"] == "accept,confirm,reopen" and a["sort_dev"] == "resume,accept,reopen"
+        and a["open"] and a["buttons_new"].startswith("確認｜退回補充｜不處理｜") and a["buttons_new"].endswith("指派…｜留言…")
+        and "GitLab 開啟中" in a["meta_new"] and "未指派" in a["meta_new"] and a["comment_form_hidden"]
+        and a["need_form"] and "必填" in a["need_label"] and a["need_maxlength"] == 10000
+        and a["need_send_disabled_blank"] and a["need_send_disabled_spaces"]
+        and a["need_done"] and a["need_notes"] == 1 and a["need_col"] and sx["xss"] and sx["imgs"] == 0 and sx["literal"]
+        and a["resubmit_form"] and a["resubmit_send_enabled_blank"] and "選填" in a["resubmit_label"]
+        and a["resubmit_done"] and a["resubmit_col"]
+        and a["confirm_form"] and a["members_all"] == 2 and a["members_search"] and "李大華" in a["members_search"]
+        and "李大華" in a["confirm_picked"] and a["confirm_done"] and "李大華" in (a["confirm_who"] or "") and a["confirm_col"]
+        and a["start_form"] and a["start_done"] and a["start_col"] and a["start_notes"] == 2
+        and a["finish_form"] and a["finish_done"] and a["finish_col"]
+        and a["accept_form"] and a["accept_done"] and a["accept_col"]
+        and "GitLab 已關閉" in a["closed_meta"] and a["closed_buttons"] == "重新開啟" and a["closed_no_assign_comment"]
+        and a["conflict_open"] and a["conflict_msg"] and a["conflict_form_closed"] and a["conflict_unchanged_col"] == "new"
+        and a["assign_open"] and a["assign_list"] and a["unassign_hidden_when_none"] and "王小明" in (a["assign_who"] or "")
+        and a["unassign_button"] and "未指派" in (a["unassign_who"] or "")
+        and a["comment_form"] and a["comment_send_disabled_blank"] and a["comment_notes"] == 1 and a["comment_status_same"] == "待確認"
+        and a["fix_open"] and a["fix_buttons"] == "修正狀態｜指派…｜留言…" and a["fix_form"] and a["fix_options"] == 9
+        and a["fix_send_disabled_nostatus"] and a["fix_send_enabled"] and a["fix_done"] and a["fix_col"]
+        and a["dialogs"] == 0)
+
+
+def _tickets_flow(api, w, url: str, actions: dict | None = None) -> dict:
     """安裝畫面與議題單（設計 13.11）。對假 GitLab（token glpat-good）與 origin 指向它的暫存專案；
     不執行安裝、不開系統檔案視窗；結束時移除暫存專案並中斷連線。"""
     from . import gitlab
@@ -265,6 +409,15 @@ def _tickets_flow(api, w, url: str) -> dict:
             " links: [...document.querySelectorAll('#tkdBody a')].map(a => a.textContent + (a.classList.contains('blocked') ? '(blocked)' : '') + (a.hasAttribute('href') ? '(href)' : '')).join(' | '),"
             " open_button: !document.getElementById('tkdOpen').hidden, status: document.querySelector('#tkdMeta .tk-st').textContent})"))
         js("document.getElementById('tkdClose').click()")
+        # ── 詳細視窗的處理按鈕（steps.ticket_actions）──
+        if actions is not None:
+            try:
+                m = re.search(r"#(\d+)", r["submitted"] or "")
+                _ticket_actions_flow(api, w, path, int(m.group(1)), actions)
+            except Exception as e:  # noqa: BLE001
+                actions["error"] = f"{type(e).__name__}: {e}"
+                actions["pass"] = False
+            js("(()=>{const d=document.getElementById('tkDetailDlg'); if(d.open) d.close();})()")
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -431,7 +584,8 @@ def run(api, out: str) -> None:
         gl_url = os.environ.get("ADF_DESKTOP_SELFTEST_GITLAB")
         if gl_url:
             result["steps"]["gitlab"] = _gitlab_flow(api, w, gl_url)
-            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url)
+            result["steps"]["ticket_actions"] = actions = {}
+            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions)
             if not api._store.projects:
                 raise _NoProject
         result["steps"]["projects"] = _wait(w, "document.querySelectorAll('.proj').length")
