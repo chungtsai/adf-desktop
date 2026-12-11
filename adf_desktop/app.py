@@ -650,15 +650,68 @@ class Api:
     def ticket_board(self, path: str) -> dict:
         return self._ticket(path, tickets.board)
 
-    def ticket_detail(self, path: str, iid: int) -> dict:
-        try:
-            iid = int(iid)
-        except (TypeError, ValueError):
-            return {"error": "議題編號不正確", "kind": "invalid"}
-        r = self._ticket(path, lambda b, t, p: tickets.detail(b, t, p, iid))
+    def _ticket_item(self, path: str, fn) -> dict:
+        """單張議題單的操作：404 是「這張單不在了」，不是「專案不存在」。"""
+        r = self._ticket(path, fn)
         if r.get("kind") == "not_found":
             r = {**r, "error": "找不到這張議題單，可能已被刪除"}
         return r
+
+    @staticmethod
+    def _ticket_iid(iid):
+        if isinstance(iid, bool):
+            return None
+        try:
+            return int(iid)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _ticket_bad(msg: str) -> dict:
+        return {"error": msg, "kind": "invalid"}
+
+    def ticket_detail(self, path: str, iid: int) -> dict:
+        iid = self._ticket_iid(iid)
+        if iid is None:
+            return self._ticket_bad("議題編號不正確")
+        return self._ticket_item(path, lambda b, t, p: tickets.detail(b, t, p, iid))
+
+    def ticket_act(self, path: str, iid: int, action: str, seen_updated_at: str, comment: str = "",
+                   assignee_id=None, to_status=None) -> dict:
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if not isinstance(action, str) or action not in tickets.ACTIONS:
+            return self._ticket_bad(tickets.INVALID_ACTION_MSG)
+        if not isinstance(seen_updated_at, str) or not isinstance(comment, str):
+            return self._ticket_bad("參數不正確")
+        if assignee_id is not None and (isinstance(assignee_id, bool) or not isinstance(assignee_id, int)):
+            return self._ticket_bad("負責人編號不正確")
+        if to_status is not None and not isinstance(to_status, str):
+            return self._ticket_bad("參數不正確")
+        return self._ticket_item(path, lambda b, t, p: tickets.act(
+            b, t, p, n, action, seen_updated_at, comment, assignee_id, to_status))
+
+    def ticket_members(self, path: str, query: str = "") -> dict:
+        if not isinstance(query, str):
+            return self._ticket_bad("參數不正確")
+        return self._ticket(path, lambda b, t, p: {"members": tickets.members(b, t, p, query)})
+
+    def ticket_assign(self, path: str, iid: int, assignee_id) -> dict:
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if assignee_id is not None and (isinstance(assignee_id, bool) or not isinstance(assignee_id, int)):
+            return self._ticket_bad("負責人編號不正確")
+        return self._ticket_item(path, lambda b, t, p: tickets.assign(b, t, p, n, assignee_id))
+
+    def ticket_comment(self, path: str, iid: int, body: str) -> dict:
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if not isinstance(body, str):
+            return self._ticket_bad("留言內容不正確")
+        return self._ticket_item(path, lambda b, t, p: tickets.comment(b, t, p, n, body))
 
     def ticket_setup_labels(self, path: str) -> dict:
         return self._ticket(path, lambda b, t, p: {

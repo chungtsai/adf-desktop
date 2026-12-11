@@ -550,6 +550,99 @@ class ApiTicketTest(TicketsBase):
         self.no_token(r)
         self.assertIn("boom", r["error"])
 
+    def _col(self, key):
+        cols = {c["key"]: c for c in self.api.ticket_board(self.proj)["columns"]}
+        return [c["iid"] for c in cols[key]["cards"]]
+
+    def test_act_via_api(self):
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+        i = self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        r = self.api.ticket_act(self.proj, 1, "confirm", i["updated_at"])
+        self.assertEqual(r, {"ok": True})
+        self.assertEqual(self._col("confirmed"), [1])
+        self.assertEqual(self._col("new"), [])
+        self.no_token(r)
+
+    def test_act_bad_args(self):
+        i = self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        before = self.n_requests()
+        a = self.api.ticket_act
+        u = i["updated_at"]
+        for r in (a(self.proj, "x", "confirm", u), a(self.proj, None, "confirm", u), a(self.proj, True, "confirm", u),
+                  a(self.proj, 1, "nope", u), a(self.proj, 1, 5, u), a(self.proj, 1, "confirm", None),
+                  a(self.proj, 1, "confirm", u, comment=5), a(self.proj, 1, "confirm", u, assignee_id="7"),
+                  a(self.proj, 1, "confirm", u, assignee_id=True), a(self.proj, 1, "confirm", u, to_status=3),
+                  self.api.ticket_members(self.proj, 5), self.api.ticket_assign(self.proj, "x", 7),
+                  self.api.ticket_assign(self.proj, 1, "7"), self.api.ticket_comment(self.proj, "x", "hi"),
+                  self.api.ticket_comment(self.proj, 1, 5)):
+            self.assertEqual(r["kind"], "invalid", r)
+        self.assertEqual(self.n_requests(), before)
+        self.assertEqual(self.fake.puts, [])
+
+    def test_act_conflict_message(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        r = self.api.ticket_act(self.proj, 1, "confirm", "2026-11-30T00:00:00Z")
+        self.assertEqual(r["kind"], "conflict")
+        self.assertEqual(r["error"], tickets.CONFLICT_MSG)
+        self.assertEqual(self.fake.puts, [])
+
+    def test_act_pass_through_kinds(self):
+        i = self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        r = self.api.ticket_act(self.proj, 1, "reject", i["updated_at"], comment="  ")
+        self.assertEqual(r["kind"], "comment_required")
+        r = self.api.ticket_act(self.proj, 1, "reject", i["updated_at"], comment="x" * (tickets.NOTE_MAX + 1))
+        self.assertEqual(r["kind"], "comment_too_long")
+        r = self.api.ticket_act(self.proj, 1, "start", i["updated_at"])
+        self.assertEqual(r["kind"], "invalid_action")
+        self.assertEqual(r["error"], tickets.INVALID_ACTION_MSG)
+        self.make_issue(2, ["bug"])
+        r = self.api.ticket_act(self.proj, 2, "confirm", "2026-12-01T00:00:00Z")
+        self.assertEqual(r["kind"], "not_ticket")
+        self.assertEqual(r["error"], tickets.NOT_TICKET_MSG)
+
+    def test_act_404_message(self):
+        msg = "找不到這張議題單，可能已被刪除"
+        for r in (self.api.ticket_act(self.proj, 999, "confirm", "x"), self.api.ticket_assign(self.proj, 999, 7),
+                  self.api.ticket_comment(self.proj, 999, "hi")):
+            self.assertEqual(r["kind"], "not_found")
+            self.assertEqual(r["error"], msg)
+
+    def test_act_401_marks_invalid(self):
+        i = self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        self.fake.token = "glpat-changed"
+        r = self.api.ticket_act(self.proj, 1, "confirm", i["updated_at"])
+        self.assertEqual(r["kind"], "unauthorized")
+        self.assertEqual(r["error"], gitlab.INVALID_MSG)
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self.no_token(r)
+
+    def test_members_and_assign_via_api(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::confirmed"])
+        r = self.api.ticket_members(self.proj)
+        self.assertEqual([m["username"] for m in r["members"]], ["wang.xm", "lee.dh"])
+        self.assertEqual([m["id"] for m in self.api.ticket_members(self.proj, "李")["members"]], [7])
+        self.assertEqual(self.api.ticket_assign(self.proj, 1, 7), {"ok": True})
+        self.assertEqual(self.fake.puts[-1]["assignee_ids"], [7])
+        self.assertEqual(self.api.ticket_assign(self.proj, 1, None), {"ok": True})
+        self.assertEqual(self.fake.puts[-1]["assignee_ids"], [])
+        self.assertEqual(self.api.ticket_comment(self.proj, 1, "你好"), {"ok": True})
+        self.assertEqual(self.fake.notes[1][-1]["body"], "你好")
+
+    def test_token_not_in_results(self):
+        from unittest import mock
+        i = self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        err = gitlab.GitLabError("network", "壞了 glpat-good 見")
+        for name, call in (("act", lambda: self.api.ticket_act(self.proj, 1, "confirm", i["updated_at"])),
+                           ("members", lambda: self.api.ticket_members(self.proj)),
+                           ("assign", lambda: self.api.ticket_assign(self.proj, 1, 7)),
+                           ("comment", lambda: self.api.ticket_comment(self.proj, 1, "hi"))):
+            with mock.patch.object(tickets, name, side_effect=err):
+                r = call()
+            self.assertEqual(r["kind"], "network", name)
+            self.no_token(r)
+        with mock.patch.object(tickets, "act", return_value={"ok": True, "note_error": "留言 glpat-good"}):
+            self.no_token(self.api.ticket_act(self.proj, 1, "confirm", i["updated_at"]))
+
 
 class ActionTest(TicketsBase):
     def setUp(self):
