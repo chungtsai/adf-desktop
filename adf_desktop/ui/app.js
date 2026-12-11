@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const STATE_TEXT = {idle: '待命中', thinking: '思考中…', working: '查資料／執行工具中…', asking: '等待你的確認', error: '發生錯誤'};
-const PROJECT_STATE = {installed: (v, ref) => 'ADF ' + (ref || 'v' + v), legacy: () => '舊版痕跡（需升級）', not_installed: () => '尚未安裝 ADF', missing: () => '找不到資料夾'};
+const PROJECT_STATE = {installed: (v, ref) => 'ADF ' + (ref || 'v' + v), legacy: () => '舊版痕跡（需升級）', not_installed: () => '尚未安裝 ADF', partial: () => 'ADF 安裝未完成', missing: () => '找不到資料夾'};
 const LEVEL_TEXT = {BLOCKED: '阻擋', ERROR: '錯誤', HUMAN: '待人確認', WARN: '提醒'};
 const TOOL_TEXT = {Bash: '執行指令', Write: '建立／覆寫檔案', Edit: '修改檔案', MultiEdit: '修改檔案', edit: '修改檔案', delete: '刪除檔案', move: '搬移檔案'};
 let S = null, current = null, chats = {}, statusCache = {};
@@ -339,7 +339,14 @@ async function loadStatus(quiet) {
   if (path !== current) return;
   statusCache[path] = r;
   const pi = S.projects.findIndex(x => x.path === path); if (pi >= 0 && r.info) { S.projects[pi] = r.info; renderProjects(); }
-  if (r.error) { box.innerHTML = `<p>⚠ </p>`; box.querySelector('p').append(r.error); renderIssues(); return; }
+  if (r.error) {
+    const st = r.info?.state;  // 看專案狀態（partial 的版本狀態也是 not_installed，錯誤訊息是「專案狀態不明」）
+    if (st === 'not_installed' || st === 'partial') {
+      box.innerHTML = '<div id="adfVer" class="ver"></div>'; renderVersion(path); if (st === 'not_installed') loadVersion(path);
+      renderIssues(); return;
+    }
+    box.innerHTML = `<p>⚠ </p>`; box.querySelector('p').append(r.error); renderIssues(); return;
+  }
   const t = r.report.totals, v = t.verdicts || {};
   const f = progFilter[path] || (progFilter[path] = {q: '', cur: '', done: '', verdict: '', sort: ''});
   const labels = [...new Map(r.report.modules.flatMap(m => m.stages).map(s => [s.key, s.label])).entries()];
@@ -543,6 +550,9 @@ async function loadVersion(path, refresh) {
 }
 function renderVersion(path) {
   const box = $('adfVer'), v = versionCache[path]; if (!box || path !== current) return;
+  const pst = S.projects.find(x => x.path === path)?.state;
+  if (pst === 'partial') return renderPartial(box);
+  if (pst === 'not_installed') return renderInstallRow(box, path, v);
   if (!v) { box.innerHTML = '<span class="mute">ADF 版本檢查中…</span>'; return; }
   if (!v.installed) { box.hidden = true; return; }
   box.hidden = false;
@@ -565,6 +575,43 @@ function renderVersion(path) {
   const t = v.checked_at ? fmtTime(v.checked_at) : '';
   box.querySelector('.vtime').textContent = v.offline ? (t ? `無法連線，以上為 ${t} 的結果` : '無法連線到版本來源') : (t ? `檢查時間 ${t}` : '');
   if (v.offline && v.error) box.querySelector('.vtime').title = v.error;
+}
+
+const RESTORE_CMDS = ['git status', 'git clean -fd -- .claude/skills .agents/skills', 'git checkout -- skills-lock.json'];
+function restoreBox(eng) {  // 安裝沒裝完時的還原說明：只有工程師看得到可複製的指令，App 不自動清除
+  const d = document.createElement('div'); d.className = 'restore';
+  const p = document.createElement('p');
+  p.textContent = eng ? '請在專案資料夾的終端機依序執行，先用 git status 確認要還原的內容：' : '請通知專案的工程師還原。';
+  d.appendChild(p);
+  if (eng) for (const c of RESTORE_CMDS) {
+    const row = document.createElement('div'); row.className = 'cmd'; const code = document.createElement('code'), b = document.createElement('button');
+    code.textContent = c; b.type = 'button'; b.textContent = '複製'; b.onclick = () => copyPlain(c, b); row.append(code, b); d.appendChild(row);
+  }
+  return d;
+}
+function renderPartial(box) {
+  box.hidden = false; box.className = 'ver warn'; box.innerHTML = '<div class="vmsg"></div>';
+  box.querySelector('.vmsg').textContent = '⚠ ADF 安裝未完成，需要工程師先還原';
+  box.append(restoreBox(S.settings.role === 'dev'));
+}
+function renderInstallRow(box, path, v) {
+  const eng = S.settings.role === 'dev';
+  box.hidden = false; box.className = 'ver warn';
+  box.innerHTML = '<div class="vline"><span class="vpair"></span><span class="vbtns"></span></div><div class="vmsg"></div>';
+  const pair = box.querySelector('.vpair'), btns = box.querySelector('.vbtns'), msg = box.querySelector('.vmsg');
+  pair.textContent = '這個專案還沒有安裝 ADF';
+  if (!eng) { msg.textContent = '這個專案還沒有安裝 ADF，請通知專案的工程師安裝'; return; }
+  if (!v) { msg.textContent = '檢查可安裝的版本中…'; return; }
+  const re = document.createElement('button'); re.type = 'button'; re.textContent = '重新檢查'; re.title = '不使用 6 小時內的快取，重新查詢可用的版本';
+  re.onclick = () => { msg.textContent = '重新檢查中…'; loadVersion(path, true); };
+  if (v.can_install) {
+    const go = document.createElement('button'); go.type = 'button'; go.className = 'primary';
+    go.textContent = updating[path] ? '安裝中…' : `安裝 ADF ${v.install_target}`; go.disabled = !!updating[path]; go.id = 'verInstall';
+    go.onclick = () => startInstall(path, v.install_target); btns.append(go);
+    msg.textContent = `會安裝最新${S.settings.show_prerelease ? '' : '正式'}版 ${v.install_target}。安裝前會先檢查環境，並請你確認。`;
+  } else msg.textContent = `⚠ 目前無法取得可以安裝的版本${v.offline ? '（連不上版本來源）' : ''}。`;
+  btns.append(re);
+  if (v.offline && v.error) msg.title = v.error;
 }
 
 function verPair(v) {  // 「目前 vX → 更新到 vY」；不能更新時也列出比較的版本
@@ -643,7 +690,7 @@ async function runUpdate(path, tag) {
 }
 
 function onJob(e) {
-  if (e.kind !== 'adf_update') return;
+  if (e.kind !== 'adf_update' && e.kind !== 'adf_install') return;
   const mine = upJob && upJob.job === e.job, log = $('upLog');
   if (e.phase === 'start' && mine) { log.hidden = false; log.textContent = ''; }
   if (e.phase === 'line' && mine) {
@@ -654,6 +701,7 @@ function onJob(e) {
   const path = e.project; delete updating[path];
   if (e.info) { const i = S.projects.findIndex(x => x.path === path); if (i >= 0) S.projects[i] = e.info; }
   delete versionCache[path]; delete glossaries[path];
+  if (e.kind === 'adf_install') return installEnd(e, mine);
   if (e.ok) {
     updateDone[path] = {tag: e.tag, msg: e.commit_message};
     const c = chatOf(path); c.botMsg = null;
@@ -683,6 +731,88 @@ function onJob(e) {
   upDialog({title: e.ok ? 'ADF 已更新' : '更新 ADF：沒有完成', body: null, result: f,
             buttons: [['開啟記錄資料夾', () => api().open_update_logs()], ['關閉', () => { $('updDlg').close(); upJob = null; }, 'primary']]});
 }
+function reasonList(reasons) {
+  const ul = document.createElement('ul'); ul.className = 'up-reasons';
+  for (const r of reasons || []) {
+    const li = document.createElement('li'); li.textContent = r.text;
+    if (r.detail) { const pre = document.createElement('pre'); pre.textContent = r.detail; li.appendChild(pre); }
+    ul.appendChild(li);
+  }
+  return ul;
+}
+async function startInstall(path, tag) {
+  const p = S.projects.find(x => x.path === path);
+  upDialog({title: '安裝 ADF：檢查中…', body: frag('<p class="mute">確認角色、目前沒有 AI 在處理，以及 node、npx、git 等工具與專案狀態…</p>'), log: false, result: false, buttons: [['取消', () => $('updDlg').close()]]});
+  const chk = await api().adf_install_check(path, tag);
+  if (!chk.ok) {
+    const f = frag('<p>目前不能安裝，原因：</p>'); f.append(reasonList(chk.reasons));
+    f.append(frag('<p class="mute">處理後再按一次安裝。如果不確定怎麼處理，請把這個畫面給工程師看。</p>'));
+    upDialog({title: '安裝 ADF：目前不能安裝', body: f, buttons: [['關閉', () => $('updDlg').close(), 'primary']]});
+    return;
+  }
+  const f = frag(`<div class="up-proj mute"></div><div class="up-ver">安裝 ADF <b class="tv"></b></div>
+    <ul class="up-list">
+      <li>會寫入：<code>.claude/skills/</code>、<code>skills-lock.json</code>、<code>.adf/</code>。<b>不會寫</b> <code>standards/</code>、<code>modules/</code>、<code>CLAUDE.md</code>、<code>AGENTS.md</code>。</li>
+      <li>執行 ADF 官方安裝腳本（下載自 <span class="tg"></span> 版本），一律安裝成 Claude Code 用的實體檔案（不建立符號連結）。過程需要網路（GitHub 與 npm），約需一到數分鐘。</li>
+      <li>安裝中不能取消；失敗時腳本不會自動還原，會留下需要工程師處理的檔案。</li>
+      <li><b>安裝結果要提交進版控，全團隊共用</b>；App 不代為提交。</li>
+      <li>安裝後這個專案的 AI 對話會重新開始（Skill 已改變）。</li>
+    </ul>`);
+  f.querySelector('.up-proj').textContent = `專案：${p?.name || ''}`;
+  f.querySelector('.tv').textContent = tag; f.querySelector('.tg').textContent = tag;
+  upDialog({title: '安裝 ADF', body: f, log: false, result: false,
+            buttons: [['取消', () => $('updDlg').close()], [`安裝 ADF ${tag}`, () => runInstall(path, tag), 'primary']]});
+}
+async function runInstall(path, tag) {
+  upDialog({title: `安裝 ADF ${tag}`, body: frag('<p class="mute">再次檢查後開始執行…</p>'), log: 'reset', result: false, buttons: [['安裝中…', null]]});
+  $('upActs').querySelector('button').disabled = true;
+  upJob = {path, tag, running: true, kind: 'install'};
+  updating[path] = true; renderProjects(); if (path === current) setState(chatOf(path).state);
+  const r = await api().adf_install(path, tag);
+  if (!r.ok) {
+    upJob = null; delete updating[path]; renderProjects(); if (path === current) setState(chatOf(path).state);
+    const f = frag('<p>沒有執行安裝：</p>'); f.append(reasonList(r.reasons));
+    upDialog({title: '安裝 ADF：沒有執行', body: f, log: false, buttons: [['關閉', () => $('updDlg').close(), 'primary']]});
+    return;
+  }
+  upJob.job = r.job;
+  $('upBody').innerHTML = '<p class="up-run">安裝中，請不要關閉 App…</p>';
+  notice(path, `開始安裝 ADF ${tag}（安裝期間暫停送出訊息）。`);
+}
+function installEnd(e, mine) {
+  const path = e.project;
+  if (e.ok) {
+    updateDone[path] = {tag: e.tag, msg: e.commit_message, install: true};
+    chatOf(path).botMsg = null;
+    notice(path, `ADF ${e.tag} 已安裝。這個專案的 AI 連線已關閉，下一則訊息會開始新的對話。` +
+                 (e.changes ? `本機有 ${e.changes} 個檔案變更，請提交到 git（建議訊息：${e.commit_message}）。` : ''));
+  } else if (e.outcome === 'partial') notice(path, `⚠ ADF 安裝沒有完成（${e.tag}），專案留下一部分檔案，請先不要提交，並請工程師還原。完整記錄：${e.log}`);
+  else notice(path, `⚠ ADF 沒有安裝（${e.tag}）。完整記錄：${e.log}`);
+  if (path === current) { setState(chatOf(path).state); loadStatus(); loadGlossary(); loadGit(); }
+  renderProjects();
+  if (!mine) return;
+  upJob.running = false;
+  const eng = S.settings.role === 'dev', f = document.createDocumentFragment();
+  const para = (t, cls) => { const p = document.createElement('p'); if (cls) p.className = cls; p.textContent = t; f.append(p); return p; };
+  if (e.ok) {
+    para(`✅ 已安裝 ADF ${e.tag}。`);
+    para(`接下來：請把 .claude/skills/、skills-lock.json 與 .adf/ 提交進版控，全團隊共用${e.changes ? `（本機有 ${e.changes} 個檔案變更）` : ''}，App 不代為提交。建議的提交訊息：`);
+    const row = document.createElement('div'); row.className = 'cmd'; const code = document.createElement('code'), b = document.createElement('button');
+    code.textContent = e.commit_message; b.type = 'button'; b.textContent = '複製'; b.onclick = () => copyPlain(e.commit_message, b); row.append(code, b); f.append(row);
+    para('可以接著安裝起始規範（之後提供）。', 'mute');
+  } else if (e.outcome === 'not_started') {
+    para('⚠ 無法開始安裝（下載或啟動官方腳本失敗），專案沒有被修改。');
+  } else if (e.outcome === 'partial') {
+    para('❌ 安裝沒有完成，專案留下一部分檔案。請先不要提交這些變更，需要工程師先還原。');
+    f.append(restoreBox(eng));
+  } else {
+    para('⚠ 官方安裝腳本拒絕安裝，沒有留下任何檔案。腳本最後的輸出：');
+    const pre = document.createElement('pre'); pre.textContent = $('upLog').textContent.trim().split('\n').slice(-12).join('\n'); f.append(pre);
+  }
+  para(`完整記錄：${e.log || ''}`, 'mute');
+  upDialog({title: e.ok ? 'ADF 已安裝' : '安裝 ADF：沒有完成', body: null, result: f,
+            buttons: [['開啟記錄資料夾', () => api().open_update_logs()], ['關閉', () => { $('updDlg').close(); upJob = null; }, 'primary']]});
+}
 function copyPlain(text, btn) {
   const done = () => { const t = btn.textContent; btn.textContent = '已複製'; setTimeout(() => btn.textContent = t, 1500); };
   if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done)); else fallbackCopy(text, done);
@@ -706,7 +836,10 @@ async function loadGit() {
   const ud = updateDone[path];
   if (ud && g.change_count) {
     $('gUpd').className = 'upd-commit';
-    $('gUpd').innerHTML = `<b>ADF 已更新到 ${esc(ud.tag)}，還沒提交</b><p class="mute">請提交 skills-lock.json 與 Skill 目錄，團隊拉取後才會一致（App 不代為提交）。建議的提交訊息：</p><div class="cmd"><code></code><button type="button">複製</button></div>`;
+    $('gUpd').innerHTML = ud.install
+      ? `<b>ADF ${esc(ud.tag)} 已安裝，還沒提交</b><p class="mute">請把 .claude/skills/、skills-lock.json 與 .adf/ 提交進版控，全團隊共用（App 不代為提交）。建議的提交訊息：</p>`
+      : `<b>ADF 已更新到 ${esc(ud.tag)}，還沒提交</b><p class="mute">請提交 skills-lock.json 與 Skill 目錄，團隊拉取後才會一致（App 不代為提交）。建議的提交訊息：</p>`;
+    $('gUpd').innerHTML += `<div class="cmd"><code></code><button type="button">複製</button></div>`;
     $('gUpd').querySelector('code').textContent = ud.msg;
     const b = $('gUpd').querySelector('button'); b.onclick = () => copyPlain(ud.msg, b);
   }
@@ -1502,7 +1635,7 @@ $('input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isC
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
 $('role').onchange = async () => {
   await saveSettings({role: $('role').value}); fillStyles(); fillApproval();
-  for (const k in versionCache) if (versionCache[k]) versionCache[k].can_run = S.settings.role === 'dev';  // 畫面提示；後端仍會檢查角色
+  for (const k in versionCache) if (versionCache[k]) { const dev = S.settings.role === 'dev'; versionCache[k].can_run = dev; versionCache[k].can_install = dev && !!versionCache[k].install_target; }  // 畫面提示；後端仍會檢查角色
   if (current) loadVersion(current);
   if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);
 };

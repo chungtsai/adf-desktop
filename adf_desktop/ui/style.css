@@ -408,3 +408,8 @@ blockquote p { margin:.2em 0; }
 .push-body .rm { word-break:break-all; color:var(--mute); }
 .side-actions { flex-wrap:wrap; } #btnGitlab { flex-basis:100%; }
 .gl-side { font-size:12px; color:#f5c26b; margin:6px 0; } .gl-side[hidden] { display:none; } .gl-side button { font-size:12px; padding:2px 8px; margin-top:4px; }
+
+/* 安裝 ADF（設計 13.11.4） */
+.restore { display:flex; flex-direction:column; gap:6px; margin-top:6px; font-size:13px; }
+.restore p { margin:0; }
+.restore .cmd code { overflow-wrap:anywhere; }
