@@ -166,8 +166,7 @@ class FakeGitLab:
                 return True
 
             def _upload(self, proj):
-                n = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(n)
+                raw = self._raw
                 ctype = self.headers.get("Content-Type") or ""
                 m = re.search(r"boundary=(\S+)", ctype)
                 part = raw.split(b"--" + m.group(1).encode())[1] if m else b""
@@ -189,17 +188,16 @@ class FakeGitLab:
                 q = parse_qs(u.query)
                 tok = self.headers.get("PRIVATE-TOKEN")
                 fake.requests.append(Request("POST", u.path, u.query, tok, self.headers.get("Authorization")))
+                self._raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))  # 先讀完本文再回應，避免連線被重設
                 if tok != fake.token:
-                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
                     return self._send(401, {"message": "401 Unauthorized"})
                 if not u.path.startswith("/api/v4/projects/"):
                     return self._send(404, {"message": "404 Not Found"})
                 if u.path.endswith("/uploads"):
-                    self._project_api("POST", u, q, None, tok)  # 上傳自己讀 multipart 本文
+                    self._project_api("POST", u, q, None, tok)  # 上傳自己解析 multipart 本文
                     return
-                n = int(self.headers.get("Content-Length") or 0)
                 try:
-                    body = json.loads(self.rfile.read(n) or b"{}")
+                    body = json.loads(self._raw or b"{}")
                 except ValueError:
                     body = {}
                 self._project_api("POST", u, q, body, tok)

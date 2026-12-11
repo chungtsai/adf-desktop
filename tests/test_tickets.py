@@ -6,7 +6,11 @@ import urllib.parse
 
 from tests.test_gitlab import GitLabBase
 
-from adf_desktop import gitlab  # noqa: E402
+import json
+import re
+from datetime import datetime, timezone
+
+from adf_desktop import gitlab, tickets  # noqa: E402
 
 
 class ProjectPathTest(unittest.TestCase):
@@ -142,6 +146,199 @@ class FakeEndpointsTest(GitLabBase):
         with self.assertRaises(gitlab.GitLabError) as c:
             self.call("GET", "/projects/nope%2Fnone/issues")
         self.assertEqual(c.exception.kind, "not_found")
+
+
+class TicketsBase(GitLabBase):
+    def setUp(self):
+        super().setUp()
+        self.base, self.tok, self.pid = self.fake.url, "glpat-good", "g/p1"
+
+    def add_labels(self, names):
+        for n in names:
+            self.fake.labels.append({"id": len(self.fake.labels) + 100, "name": n, "color": "#000000"})
+
+    def posts(self, suffix):
+        return [r for r in self.fake.requests if r.method == "POST" and r.path.endswith(suffix)]
+
+    def make_issue(self, iid, labels, state="opened", updated="2026-12-01T00:00:00Z", **kw):
+        d = {"id": 1000 + iid, "iid": iid, "title": f"t{iid}", "description": "", "labels": labels,
+             "state": state, "author": {"name": "王小明"}, "assignees": [], "created_at": updated,
+             "updated_at": updated, "web_url": f"{self.fake.url}/g/p1/-/issues/{iid}"}
+        d.update(kw)
+        self.fake.issues.append(d)
+        return d
+
+
+class RulesTest(unittest.TestCase):
+    def test_needed_labels(self):
+        self.assertEqual(tickets.needed_labels("feature", "pm"),
+                         ["adf::ticket", "adf-type::feature", "adf-status::new", "adf-from::pm"])
+        self.assertFalse(any(x.startswith("adf-from") for x in tickets.needed_labels("bug", "other")))
+        with self.assertRaises(ValueError):
+            tickets.needed_labels("epic", "pm")
+
+    def test_all_labels_status_colors_differ(self):
+        st = [x["color"] for x in tickets.all_labels() if x["name"].startswith("adf-status::")]
+        self.assertEqual(len(st), 8)
+        self.assertEqual(len(set(st)), 8)
+
+    def test_body_block_last(self):
+        t = tickets.body("內容", ["![a](/u/a)", "[b](/u/b)"], "bug", "qa", "1.2.3")
+        last = t.split("\n")[-1]
+        m = re.fullmatch(r"<!-- adf-desktop:ticket (\{.*\}) -->", last)
+        self.assertEqual(json.loads(m.group(1)), {"format": 1, "type": "bug", "from": "qa", "app": "1.2.3"})
+        self.assertIn("附件\n\n![a](/u/a)\n[b](/u/b)", t)
+        e = tickets.body("", [], "other", "other", "1")
+        self.assertTrue(e.startswith("<!-- adf-desktop:ticket "))
+        self.assertNotIn("附件", e)
+
+
+class CreateTest(TicketsBase):
+    def test_create_flow(self):
+        self.add_labels(["adf::ticket", "adf-type::feature"])
+        r = tickets.create(self.base, self.tok, self.pid, "feature", "新需求", "說明",
+                           [("a.png", b"1"), ("b.txt", b"2")], "pm", "9.9")
+        self.assertEqual(r["iid"], 1)
+        self.assertIn("/issues/1", r["web_url"])
+        self.assertEqual([x["name"] for x in self.fake.labels][2:], ["adf-status::new", "adf-from::pm"])
+        self.assertEqual([u["filename"] for u in self.fake.uploads], ["a.png", "b.txt"])
+        order = [x.path.rsplit("/", 1)[-1] for x in self.fake.requests if x.method == "POST"]
+        self.assertEqual(order, ["labels", "labels", "uploads", "uploads", "issues"])
+        issue = self.fake.issues[0]
+        self.assertEqual(issue["labels"], ["adf::ticket", "adf-type::feature", "adf-status::new", "adf-from::pm"])
+        for u in self.fake.uploads:
+            self.assertIn(u["markdown"], issue["description"])
+
+    def test_create_missing_label_forbidden(self):
+        self.add_labels(["adf::ticket", "adf-type::bug", "adf-status::new"])
+        self.fake.forbid = {"labels"}
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.create(self.base, self.tok, self.pid, "bug", "x", "", [("a", b"1")], "qa", "1")
+        self.assertEqual(c.exception.kind, "labels")
+        self.assertEqual(c.exception.message, tickets.LABEL_MSG)
+        self.assertEqual(self.posts("/uploads"), [])
+        self.assertEqual(self.posts("/issues"), [])
+
+    def test_create_upload_fail_no_issue(self):
+        self.fake.upload_fail["b.txt"] = 500
+        with self.assertRaises(gitlab.GitLabError):
+            tickets.create(self.base, self.tok, self.pid, "bug", "x", "", [("a.txt", b"1"), ("b.txt", b"2")],
+                           "dev", "1")
+        self.assertEqual(self.fake.issues, [])
+
+    def test_create_limits(self):
+        with self.assertRaises(ValueError):
+            tickets.create(self.base, self.tok, self.pid, "bug", "x", "", [("a", b"1")] * 11, "dev", "1")
+        with self.assertRaises(ValueError):
+            tickets.create(self.base, self.tok, self.pid, "bug", "x", "", [("a", b"1" * (tickets.MAX_BYTES + 1))],
+                           "dev", "1")
+        self.assertEqual(self.fake.uploads, [])
+
+    def test_create_upload_forbidden_large_body(self):
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+        self.fake.forbid = {"uploads"}
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.create(self.base, self.tok, self.pid, "bug", "x", "", [("a", b"1" * 2_000_000)], "dev", "1")
+        self.assertEqual(c.exception.kind, "forbidden")
+
+
+class ColumnsTest(unittest.TestCase):
+    def test_columns_unknown_status(self):
+        def iss(iid, labels, state="opened", upd="2026-12-01T00:00:00Z"):
+            return {"iid": iid, "title": f"t{iid}", "labels": labels, "state": state, "updated_at": upd,
+                    "author": {"name": "A"}, "assignees": [], "web_url": ""}
+        cols = tickets.columns([
+            iss(1, ["adf::ticket"]),
+            iss(2, ["adf-status::new", "adf-status::done"]),
+            iss(3, ["adf-status::in-progress", "adf-type::bug"], "closed"),
+            iss(4, ["adf-status::done"], "closed"),
+            iss(5, ["adf-status::new"], upd="2026-12-02T00:00:00Z"),
+            iss(6, ["adf-status::new"], upd="2026-12-03T00:00:00Z"),
+        ])
+        self.assertEqual([c["key"] for c in cols], ["unknown", "new", "need-info", "confirmed", "in-progress",
+                                                    "waiting", "done", "closed", "rejected"])
+        self.assertEqual([c["name"] for c in cols], ["狀態不明", "待確認", "退回補充", "已確認", "處理中", "等待",
+                                                    "待驗收", "已結案", "不處理"])
+        by = {c["key"]: c["cards"] for c in cols}
+        self.assertEqual([c["iid"] for c in by["unknown"]], [1, 2])
+        self.assertTrue(all(c["reason"] for c in by["unknown"]))
+        self.assertEqual([c["iid"] for c in by["new"]], [6, 5])
+        closed = {c["iid"]: c for c in by["closed"]}
+        self.assertTrue(closed[3]["anomaly"])
+        self.assertTrue(closed[3]["reason"])
+        self.assertEqual(closed[3]["type_name"], "問題")
+        self.assertFalse(closed[4]["anomaly"])
+        self.assertEqual(by["new"][0]["assignee"], "未指派")
+
+
+class BoardTest(TicketsBase):
+    def test_board_paging_and_truncate(self):
+        for i in range(620):
+            self.make_issue(i + 1, ["adf::ticket", "adf-status::new"], updated=f"2026-12-01T00:{i // 60:02d}:{i % 60:02d}Z")
+        self.make_issue(700, ["adf::ticket", "adf-status::done"], "closed", "2026-01-01T00:00:00Z")
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        r = tickets.board(self.base, self.tok, self.pid, now)
+        self.assertTrue(r["truncated"])
+        self.assertEqual(sum(len(c["cards"]) for c in r["columns"]), 500)
+        self.assertTrue(r["fetched_at"].startswith("2026-12-10"))
+
+    def test_board_closed_window(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        self.make_issue(2, ["adf::ticket", "adf-status::closed"], "closed", "2026-10-01T00:00:00Z")
+        self.make_issue(3, ["adf::ticket", "adf-status::closed"], "closed", "2026-06-01T00:00:00Z")
+        self.make_issue(4, ["other"], "opened")
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        r = tickets.board(self.base, self.tok, self.pid, now)
+        self.assertFalse(r["truncated"])
+        by = {c["key"]: c["cards"] for c in r["columns"]}
+        self.assertEqual([c["iid"] for c in by["closed"]], [2])
+        self.assertEqual([c["iid"] for c in by["new"]], [1])
+        q = [x.query for x in self.fake.requests if "state=closed" in x.query][0]
+        self.assertIn("updated_after=2026-09-11T00%3A00%3A00Z", q)
+
+
+class DetailTest(TicketsBase):
+    def test_detail_strips_block(self):
+        fake_block = '<!-- adf-desktop:ticket {"format":1,"type":"bug"} -->'
+        real = '<!-- adf-desktop:ticket {"format":1,"type":"feature","from":"pm","app":"1"} -->'
+        self.make_issue(1, ["adf::ticket", "adf-status::waiting"], description=f"前\n{fake_block}\n後\n\n{real}")
+        self.fake.notes[1] = [{"id": 1, "body": "sys", "system": True, "author": {"name": "S"}, "created_at": "a"},
+                              {"id": 2, "body": "hi", "system": False, "author": {"name": "B"}, "created_at": "b"}]
+        d = tickets.detail(self.base, self.tok, self.pid, 1)
+        self.assertEqual(d["description"], f"前\n{fake_block}\n後")
+        self.assertEqual(d["status"], "waiting")
+        self.assertEqual(d["notes"], [{"author": "B", "body": "hi", "created_at": "b"}])
+
+
+class CreateBoardTest(TicketsBase):
+    def lists(self, i=0):
+        return [x["label"]["name"] for x in self.fake.boards[i]["lists"]]
+
+    def test_create_board_new(self):
+        r = tickets.create_board(self.base, self.tok, self.pid)
+        self.assertEqual(self.fake.boards[0]["name"], "ADF 議題單")
+        self.assertEqual(self.lists(), [f"adf-status::{k}" for k, _ in tickets.STATUSES])
+        self.assertEqual(r["added"], self.lists())
+
+    def test_create_board_fills_missing(self):
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+        self.fake.boards.append({"id": 5, "name": "ADF 議題單", "lists": []})
+        for k, _ in tickets.STATUSES[:6]:
+            lab = next(x for x in self.fake.labels if x["name"] == f"adf-status::{k}")
+            self.fake.boards[0]["lists"].append({"id": 1, "label": lab, "position": 0})
+        r = tickets.create_board(self.base, self.tok, self.pid)
+        self.assertEqual(r["added"], ["adf-status::closed", "adf-status::rejected"])
+        self.assertEqual(len(self.lists()), 8)
+        self.assertEqual(len(self.fake.boards), 1)
+
+    def test_create_board_forbidden(self):
+        self.fake.boards.append({"id": 9, "name": "團隊看板", "lists": []})
+        self.fake.forbid = {"boards"}
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.create_board(self.base, self.tok, self.pid)
+        self.assertEqual(c.exception.kind, "board_unavailable")
+        self.assertEqual(self.posts("/lists"), [])
+        self.assertEqual(self.fake.boards[0]["lists"], [])
 
 
 if __name__ == "__main__":
