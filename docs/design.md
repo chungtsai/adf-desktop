@@ -1495,6 +1495,19 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - 確認類的危險動作（不處理、驗收結案、重新開啟）送出前不再另外確認：留言框本身就是第二步。
 - 所有 GitLab 來的文字（成員名稱、留言）一律 `textContent` 或跳脫後的 markdown。
 
+#### 13.12.5 實作狀態（2026-12-11）
+
+**已實作**：
+- 後端：`tickets.py` 的 `ACTIONS`、`actions_for`、`act`（衝突檢查、重算可用動作、先改狀態再留言、部分成功 `note_error`、開始處理自動指派、只有「確認」可同時指派）、`members`、`assign`、`comment`；`detail` 加 `state`、`assignee`、`author`、`updated_at`、`anomaly`、`open_closed`、`actions`；`app.py` 的 `ticket_act`、`ticket_members`、`ticket_assign`、`ticket_comment`。
+- 畫面：詳細視窗上方顯示狀態、GitLab 開啟／關閉、負責人、提出人、「異常關閉」與「Issue 未關閉」；動作列依 `actions` 產生按鈕並依角色排序；留言框（必填／選填、必填空白停用送出、`maxlength=10000`、修正狀態的 8 個狀態選單、確認的負責人選擇）；送出中整列停用（防連按）；成功後重讀詳細與看板；`conflict`／`invalid_action` 顯示訊息並重讀；`note_error` 顯示「狀態已改，留言沒有送出」並保留文字改為只送留言；指派（可搜尋成員清單，輸入停 300 ms 再查，含「取消指派」）；留言；看板卡片的「Issue 未關閉」。
+- 測試與自測結果見實作回報（`tests.test_tickets`、`tests.test_gitlab.ApiGitLabTest`、畫面自測 `steps.ticket_actions`）。
+
+**沒有驗證**：
+- 內網 GitLab 上 Reporter 角色能否改標籤、指派、關閉／重開別人建立的 Issue，以及 `members/all` 對 Reporter 是否可用；全部只以假 GitLab 驗證。
+- 部分成功（`note_error`）在畫面上的流程：假 GitLab 單獨啟動時無法由自測切換 `note_fail`，只有後端單元測試覆蓋。
+- 403（`forbid`）與 401 在詳細視窗的畫面呈現。
+- Windows 以外（macOS WebKit）的畫面。
+
 #### 13.12.4 安全、程式與驗證
 
 - 安全沿用 13.10／13.11.6：token 只在鑰匙圈；AI 不拿 token、不能呼叫這些動作；所有寫入都由使用者按鈕觸發；錯誤經 `_redact_obj`。
