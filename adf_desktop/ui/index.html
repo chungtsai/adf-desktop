@@ -63,6 +63,7 @@
   <nav class="tabs">
     <button data-tab="status" class="on">進度</button>
     <button data-tab="issues">待確認 <span id="issueCount" class="count"></span></button>
+    <button data-tab="tickets">議題單</button>
     <button data-tab="git">Git</button>
     <button data-tab="clips">補充詞 <span id="clipCount" class="count soft"></span></button>
     <button data-tab="glossary">詞彙</button>
@@ -70,6 +71,7 @@
   </nav>
   <div class="tab on" id="tab-status"><p class="mute">選擇專案後顯示。進度、待確認、Git、詞彙都不經 AI、不耗額度。</p></div>
   <div class="tab" id="tab-issues"></div>
+  <div class="tab" id="tab-tickets"></div>
   <div class="tab" id="tab-git"></div>
   <div class="tab" id="tab-clips">
     <input id="cSearch" placeholder="搜尋補充詞（內容、標題、Module）">
@@ -142,6 +144,32 @@
     </div>
     <div id="glErr" class="gl-err" hidden></div>
     <div class="actions"><button type="button" id="glClose">關閉</button></div>
+  </div>
+</dialog>
+
+<dialog id="tkNewDlg">
+  <div class="dlg">
+    <h3>提出需求</h3>
+    <label>類型（必選）<select id="tkKind"></select></label>
+    <label>標題（必填，最多 255 字）<input id="tkTitle" maxlength="255" autocomplete="off" placeholder="一句話說明想要什麼、哪裡有問題"></label>
+    <label>說明（選填）<textarea id="tkDesc" rows="6" placeholder="背景、希望的結果、遇到的情況…"></textarea></label>
+    <div class="tk-files">
+      <div class="tk-files-head"><button type="button" id="tkAddFile">加入附件</button><span class="mute">每個檔案 10 MB 以內，最多 10 個</span></div>
+      <ul id="tkFiles"></ul>
+    </div>
+    <p class="mute" style="margin:0">按「送出」才會寫到 GitLab，建立後就是專案團隊看得到的議題單。</p>
+    <div id="tkErr" class="gl-err" hidden></div>
+    <div class="actions"><button type="button" id="tkCancel">取消</button><button type="button" class="primary" id="tkSend" disabled>送出</button></div>
+  </div>
+</dialog>
+
+<dialog id="tkDetailDlg">
+  <div class="dlg">
+    <h3 id="tkdTitle"></h3>
+    <div id="tkdMeta" class="tk-meta"></div>
+    <div id="tkdBody" class="tk-body"></div>
+    <div id="tkdNotes" class="tk-notes"></div>
+    <div class="actions"><button type="button" id="tkdOpen">在 GitLab 開啟</button><button type="button" class="primary" id="tkdClose">關閉</button></div>
   </div>
 </dialog>
 

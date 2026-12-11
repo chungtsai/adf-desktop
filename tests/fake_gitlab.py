@@ -256,9 +256,55 @@ class FakeGitLab:
             self._httpd = None
 
 
+# 單獨啟動時預先放的議題單資料（專案 g/p1）：畫面自測的「議題單」流程依這份資料檢查各欄張數
+SEED_COLUMNS = {"unknown": 2, "new": 2, "need-info": 1, "confirmed": 1, "in-progress": 2,
+                "waiting": 1, "done": 1, "closed": 3, "rejected": 0}
+SEED_XSS_DESCRIPTION = ('<img src=x onerror="window.__xss=1">\n\n[壞連結](javascript:alert(1)) 與 [說明](https://example.com/a)\n\n'
+                        '![截圖](/uploads/abc/shot.png)\n\n<script>window.__xss=2</script>')
+
+
+def seed_tickets(fake: "FakeGitLab", project: str = "g/p1") -> None:
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+
+    def ago(days):
+        return (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    wang, lee = {"username": "wang.xm", "name": "王小明"}, {"username": "lee.dh", "name": "李大華"}
+    rows = [  # (標題, 標籤, 狀態, 負責人, 幾天前更新, 說明)
+        ("登入頁面要加驗證碼", ["adf-status::new", "adf-type::feature"], "opened", None, 1, "登入時多一道驗證碼。"),
+        ("報表匯出 Excel 錯誤", ["adf-status::new", "adf-type::bug"], "opened", None, 2, "匯出後欄位錯位。"),
+        ("請補充報表欄位", ["adf-status::need-info", "adf-type::feature"], "opened", None, 3, ""),
+        ("新增權限管理", ["adf-status::confirmed", "adf-type::feature"], "opened", lee, 4, ""),
+        ("批次匯入", ["adf-status::in-progress", "adf-type::feature"], "opened", lee, 5, ""),
+        ("查詢效能問題", ["adf-status::in-progress", "adf-type::bug"], "opened", lee, 6, ""),
+        ("查詢頁面調整", ["adf-status::done", "adf-type::other"], "opened", lee, 7, ""),
+        ("舊需求（已驗收）", ["adf-status::done", "adf-type::feature"], "closed", lee, 8, ""),
+        ("舊需求（已結案）", ["adf-status::closed", "adf-type::feature"], "closed", lee, 9, ""),
+        ("被誤關的議題", ["adf-status::in-progress", "adf-type::bug"], "closed", lee, 10, ""),
+        ("沒有狀態標籤", [], "opened", None, 11, ""),
+        ("兩個狀態標籤", ["adf-status::new", "adf-status::done"], "opened", None, 12, ""),
+        ("<b>含 HTML 的標題</b>", ["adf-status::waiting", "adf-type::feature"], "opened", None, 0, SEED_XSS_DESCRIPTION),
+    ]
+    for i, (title, labels, state, who, days, desc) in enumerate(rows, 1):
+        fake.issues.append({
+            "id": 1000 + i, "iid": i, "title": title, "description": desc + ("\n\n" if desc else "") +
+            '<!-- adf-desktop:ticket {"format":1,"type":"feature","from":"pm","app":"0.0.0"} -->',
+            "labels": ["adf::ticket", *labels], "state": state, "author": wang,
+            "assignees": [who] if who else [], "created_at": ago(days + 1), "updated_at": ago(days),
+            "web_url": f"{fake.url}/{project}/-/issues/{i}"})
+    fake.issues.append({"id": 2000, "iid": len(rows) + 1, "title": "不是議題單的一般議題", "description": "", "labels": ["bug"],
+                        "state": "opened", "author": wang, "assignees": [], "created_at": ago(2), "updated_at": ago(1),
+                        "web_url": f"{fake.url}/{project}/-/issues/{len(rows) + 1}"})
+    fake.notes[len(rows)] = [
+        {"id": 1, "body": "已確認，<img src=x onerror=\"window.__xss=3\"> 排入下週", "system": False, "author": lee, "created_at": ago(0)},
+        {"id": 2, "body": "changed label", "system": True, "author": lee, "created_at": ago(0)}]
+
+
 if __name__ == "__main__":  # 單獨啟動給畫面自測或手動檢查用：印出網址（token 為 glpat-good），Ctrl+C 結束
     import time
     srv = FakeGitLab().start()
+    seed_tickets(srv)
     print(srv.url, flush=True)
     try:
         while True:

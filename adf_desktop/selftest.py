@@ -5,6 +5,11 @@
 responses.jsonl，請用暫存 clone）→ Git 分頁、詞彙分頁 →（ADF_DESKTOP_SELFTEST_UPDATE=1）ADF 版本列與一鍵更新 →
 1360／1040 寬度的橫向捲動 → 輸出事件、畫面文字與 console 錯誤。
 
+ADF_DESKTOP_SELFTEST_GITLAB（假 GitLab，用 `python tests/fake_gitlab.py` 啟動，內有預先放好的議題單）另外跑 steps.tickets：
+建一個 origin 指向假 GitLab 的暫存專案（尚未安裝 ADF）→ 安裝畫面（非工程師的說明、工程師的按鈕與確認對話框，不執行安裝、
+安裝未完成的還原說明）→ 議題單分頁（未連線、看板 9 欄與各欄張數、篩選、提出需求、詳細視窗不執行假造的 HTML）→ 1360／1040 寬沒有
+整頁橫向捲動。安裝畫面需要 ADF_FRAMEWORK_REPO 指向假 repo（tests/fake_framework.py），避免連到 GitHub。
+
 更新流程只在 ADF_FRAMEWORK_REPO 是 file://（tests/fake_framework.py 建立的假 repo）時執行：假的 update.sh 只改
 專案的 skills-lock.json，自測結束時還原成原本的內容。
 """
@@ -86,6 +91,7 @@ def _gitlab_flow(api, w, url: str) -> dict:
     clone_parent = tempfile.mkdtemp(prefix="adf-selftest-clone-")
     r: dict = {}
     try:
+        _wait(w, "typeof S !== 'undefined' && !!S && !!GL.st", 60)  # init() 做完（GL.st 是最後一步），避免點太早
         js("document.getElementById('btnGitlab').click()")
         r["dialog_open"] = _wait(w, "document.getElementById('gitlabDlg').open", 10)
         r["conn_visible"] = _wait(w, "!document.getElementById('glConn').hidden && document.getElementById('glList').hidden", 10)
@@ -142,6 +148,177 @@ def _gitlab_flow(api, w, url: str) -> dict:
         except gitlab.GitLabError:
             base = ""
         r["keyring_cleaned"] = bool(base) and gitlab.get_token(base) is None
+    return r
+
+
+# 與 tests/fake_gitlab.py 的 SEED_COLUMNS 相同（單獨啟動時預先放的議題單資料）
+SEED_COLUMNS = {"unknown": 2, "new": 2, "need-info": 1, "confirmed": 1, "in-progress": 2,
+                "waiting": 1, "done": 1, "closed": 3, "rejected": 0}
+_COL_NAMES = "狀態不明｜待確認｜退回補充｜已確認｜處理中｜等待｜待驗收｜已結案｜不處理"
+_GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _git(args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_GIT_ENV)
+
+
+def _tickets_flow(api, w, url: str) -> dict:
+    """安裝畫面與議題單（設計 13.11）。對假 GitLab（token glpat-good）與 origin 指向它的暫存專案；
+    不執行安裝、不開系統檔案視窗；結束時移除暫存專案並中斷連線。"""
+    from . import gitlab
+    js = w.evaluate_js
+    r: dict = {}
+    proj = Path(tempfile.mkdtemp(prefix="adf-selftest-tk-"))
+    role_before = api._store.settings.get("role")
+    path = ""
+    set_role = lambda v: js(f"document.getElementById('role').value={json.dumps(v)}; document.getElementById('role').onchange()")  # noqa: E731
+    cards = "document.querySelectorAll('#tkBoard .tk-card').length"
+    try:
+        api.gitlab_disconnect()  # 從未連線開始（上一段若有殘留的連線也先清掉）
+        _git(["init", "-q"], proj)
+        _git(["remote", "add", "origin", url.rstrip("/") + "/g/p1.git"], proj)
+        (proj / "README.md").write_text("# 自測專案\n", "utf-8")
+        _git(["add", "."], proj)
+        _git(["commit", "-qm", "init"], proj)
+        info = api.add_project(str(proj))
+        path = info["path"]
+        r["state"] = info["state"]
+        js(f"(()=>{{S.projects.push({json.dumps(info)}); selectProject({json.dumps(path)});}})()")
+        # ── 安裝畫面 ──
+        js("document.querySelector('[data-tab=status]').click()")
+        set_role("pm")
+        r["install_not_engineer"] = _wait(w, "(()=>{const e=document.getElementById('adfVer'); return e && e.innerText.includes('請通知專案的工程師安裝')"
+                                             " && !document.getElementById('verInstall') ? e.innerText : ''})()", 60)
+        set_role("dev")
+        r["install_button"] = _wait(w, "(()=>{const b=document.getElementById('verInstall'); return b ? b.textContent : ''})()", 90)
+        js("document.getElementById('verInstall')?.click()")
+        r["install_dialog"] = _wait(w, "document.getElementById('updDlg').open && /^安裝 ADF/.test(document.getElementById('upTitle').textContent)"
+                                       " && document.getElementById('upTitle').textContent !== '安裝 ADF：檢查中…' && document.getElementById('upTitle').textContent", 60)
+        r["install_dialog_text"] = js("document.getElementById('upBody').innerText")
+        r["install_dialog_buttons"] = js("[...document.querySelectorAll('#upActs button')].map(b => b.textContent).join('｜')")
+        js("document.getElementById('updDlg').close()")  # 不按安裝：自測不執行安裝腳本
+        # 安裝未完成：有 adf-* Skill 但沒有完整安裝
+        (proj / ".claude/skills/adf-selftest").mkdir(parents=True)
+        js("loadStatus()")
+        r["partial_engineer"] = _wait(w, "(()=>{const e=document.getElementById('adfVer'); return e && e.innerText.includes('ADF 安裝未完成，需要工程師先還原')"
+                                         " && e.querySelectorAll('.restore .cmd code').length === 3 && !document.getElementById('verInstall') ? e.innerText : ''})()", 30)
+        r["partial_commands"] = js("[...document.querySelectorAll('#adfVer .restore .cmd code')].map(c => c.textContent).join(' | ')")
+        r["partial_state_label"] = js("document.querySelector('.proj.on small').textContent")
+        set_role("pm")
+        r["partial_other_role"] = _wait(w, "(()=>{const e=document.getElementById('adfVer'); return e && e.innerText.includes('ADF 安裝未完成')"
+                                          " && e.querySelectorAll('.restore .cmd code').length === 0 ? e.innerText : ''})()", 30)
+        shutil.rmtree(proj / ".claude")
+        js("loadStatus()")
+        r["partial_cleared"] = _wait(w, "(()=>{const e=document.getElementById('adfVer'); return e && !e.innerText.includes('安裝未完成') && e.innerText.includes('還沒有安裝')})()", 30)
+        # ── 議題單：未連線 ──
+        set_role("dev")
+        js("document.querySelector('[data-tab=tickets]').click()")
+        r["not_connected"] = _wait(w, "(()=>{const t=document.getElementById('tab-tickets'); return [...t.querySelectorAll('button')].some(x => x.textContent === '連線設定') ? t.innerText : ''})()", 20)
+        js("[...document.querySelectorAll('#tab-tickets button')].find(x => x.textContent === '連線設定').click()")
+        r["conn_dialog"] = _wait(w, "document.getElementById('gitlabDlg').open && !document.getElementById('glConn').hidden", 10)
+        js("document.getElementById('gitlabDlg').close()")
+        r["connect_error"] = api.gitlab_connect("glpat-good").get("error")
+        js("[...document.querySelectorAll('#tab-tickets button')].find(x => x.textContent === '重新讀取').click()")
+        # ── 看板 ──
+        r["columns_count"] = _wait(w, "document.querySelectorAll('#tkBoard .tk-col').length === 9 && 9", 30)
+        r["column_names"] = js("[...document.querySelectorAll('#tkBoard .tk-colh b')].map(b => b.textContent).join('｜')")
+        r["columns"] = json.loads(js("JSON.stringify(Object.fromEntries([...document.querySelectorAll('#tkBoard .tk-col')].map(c => [c.dataset.key, c.querySelectorAll('.tk-card').length])))"))
+        r["anomaly_cards"] = js("document.querySelectorAll('#tkBoard .tk-card.anomaly').length")
+        r["reason_lines"] = js("document.querySelectorAll('#tkBoard .tk-reason').length")
+        r["last_read"] = js("document.getElementById('tkTime').textContent")
+        r["total_before"] = js(cards)
+        js("const t=document.getElementById('tkType'); t.value='bug'; t.onchange()")
+        r["filter_bug"] = js(cards)
+        js("const t=document.getElementById('tkType'); t.value=''; t.onchange(); const q=document.getElementById('tkQ'); q.value='Excel'; q.oninput()")
+        r["filter_text"] = js(cards)
+        js("const q=document.getElementById('tkQ'); q.value=''; q.oninput()")
+        r["filter_cleared"] = js(cards)
+        # 設定選單：只顯示，不按（自測不寫 GitLab 的標籤與看板設定）
+        js("document.getElementById('tkSet').click()")
+        r["menu"] = js("document.getElementById('tkMenu').innerText")
+        js("document.getElementById('tkSet').click()")
+        # ── 提出需求（不加附件：自測無法開系統檔案視窗）──
+        js("document.querySelector('.tk-top .primary').click()")
+        r["form_open"] = _wait(w, "document.getElementById('tkNewDlg').open", 10)
+        r["send_disabled_empty"] = js("document.getElementById('tkSend').disabled")
+        js("const k=document.getElementById('tkKind'); k.value='feature'; k.onchange(); const t=document.getElementById('tkTitle'); t.value='自測提出的需求'; t.oninput();"
+           "document.getElementById('tkDesc').value='這是畫面自測送出的說明。'")
+        r["send_enabled_filled"] = js("!document.getElementById('tkSend').disabled")
+        js("const b=document.getElementById('tkSend'); b.click(); b.click()")  # 連按兩次：只能建立一張
+        r["sending_disabled"] = js("document.getElementById('tkSend').disabled")
+        r["submitted"] = _wait(w, "(()=>{const n=document.getElementById('tkNote'); return !n.hidden && n.innerText.includes('已送出，單號 #') ? n.innerText : ''})()", 30)
+        r["form_closed"] = js("!document.getElementById('tkNewDlg').open")
+        r["total_after"] = _wait(w, f"{cards} === {r['total_before'] + 1} && {cards}", 30)
+        r["new_column_after"] = js("document.querySelectorAll('#tkBoard .tk-col[data-key=new] .tk-card').length")
+        # ── 詳細視窗：假造的 HTML 只當文字 ──
+        js("document.querySelector('#tkBoard .tk-card[data-iid=\"13\"]').click()")
+        r["detail_open"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.querySelectorAll('#tkdNotes .tk-note-i').length && document.getElementById('tkdTitle').textContent", 20)
+        r["detail_checks"] = json.loads(js(
+            "JSON.stringify({xss: window.__xss === undefined, imgs: document.querySelectorAll('#tkDetailDlg img').length,"
+            " scripts: document.querySelectorAll('#tkDetailDlg script').length,"
+            " body_literal: document.getElementById('tkdBody').textContent.includes('<img src=x onerror='),"
+            " note_literal: document.getElementById('tkdNotes').textContent.includes('<img src=x onerror='),"
+            " title_literal: document.getElementById('tkdTitle').textContent.includes('<b>'),"
+            " bold_in_title: document.querySelectorAll('#tkdTitle b').length,"
+            " notes: document.querySelectorAll('#tkdNotes .tk-note-i').length,"
+            " links: [...document.querySelectorAll('#tkdBody a')].map(a => a.textContent + (a.classList.contains('blocked') ? '(blocked)' : '') + (a.hasAttribute('href') ? '(href)' : '')).join(' | '),"
+            " open_button: !document.getElementById('tkdOpen').hidden, status: document.querySelector('#tkdMeta .tk-st').textContent})"))
+        js("document.getElementById('tkdClose').click()")
+        # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
+        chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
+               "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
+               "return {width: innerWidth, page: d.scrollWidth - d.clientWidth, body: document.body.scrollWidth - document.body.clientWidth,"
+               " tab: t.scrollWidth - t.clientWidth, tabs: tabs.scrollWidth - tabs.clientWidth, dialog: bad.length}})())")
+        r["layout"] = {}
+        for width in (1360, 1040):
+            w.resize(width, 860)
+            time.sleep(0.8)
+            js("document.querySelector('[data-tab=tickets]').click()")
+            res = {"board": json.loads(js(chk))}
+            js("openTicketForm()")
+            time.sleep(0.3)
+            res["form"] = json.loads(js(chk))
+            js("document.getElementById('tkNewDlg').close(); openTicket(13)")
+            _wait(w, "document.getElementById('tkDetailDlg').open && document.querySelectorAll('#tkdNotes .tk-note-i').length", 20)
+            res["detail"] = json.loads(js(chk))
+            js("document.getElementById('tkDetailDlg').close()")
+            r["layout"][str(width)] = res
+        w.resize(1360, 860)
+        ok = lambda x: x["page"] <= 1 and x["body"] <= 1 and x["tab"] <= 1 and x["tabs"] <= 1 and x["dialog"] == 0  # noqa: E731
+        d = r["detail_checks"]
+        r["pass"] = bool(
+            r["state"] == "not_installed" and r["install_not_engineer"] and (r["install_button"] or "").startswith("安裝 ADF v")
+            and r["install_dialog"] and r["partial_engineer"] and r["partial_other_role"] and r["partial_cleared"]
+            and r["not_connected"] and r["conn_dialog"] and not r["connect_error"]
+            and r["columns_count"] == 9 and r["column_names"] == _COL_NAMES and r["columns"] == SEED_COLUMNS
+            and r["anomaly_cards"] == 1 and r["reason_lines"] == 3 and r["total_before"] == 13
+            and r["filter_bug"] == 3 and r["filter_text"] == 1 and r["filter_cleared"] == 13
+            and r["form_open"] and r["send_disabled_empty"] and r["send_enabled_filled"] and r["sending_disabled"]
+            and r["submitted"] and r["form_closed"] and r["total_after"] == 14 and r["new_column_after"] == 3
+            and r["detail_open"] and d["xss"] and d["imgs"] == 0 and d["scripts"] == 0 and d["body_literal"] and d["note_literal"]
+            and d["title_literal"] and d["bold_in_title"] == 0 and d["notes"] == 1 and d["open_button"]
+            and all(ok(v) for x in r["layout"].values() for v in x.values()))
+    except Exception as e:  # noqa: BLE001
+        r["error"] = f"{type(e).__name__}: {e}"
+    finally:
+        try:
+            js("['updDlg', 'tkNewDlg', 'tkDetailDlg', 'gitlabDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
+            if path:
+                js(f"(()=>{{S.projects = S.projects.filter(x => x.path !== {json.dumps(path)}); current = null; tkReset(); renderProjects();"
+                   " $('title').innerText = '請選擇或加入專案'; document.querySelector('[data-tab=status]').click();})()")
+                api.remove_project(path)
+            set_role(role_before)
+        except Exception as e:  # noqa: BLE001
+            r["cleanup_error"] = f"{type(e).__name__}: {e}"
+        api.gitlab_disconnect()
+        shutil.rmtree(proj, onerror=lambda f, p, _e: (os.chmod(p, 0o700), f(p)))  # .git 內的檔案是唯讀的
+        try:
+            base, _ = gitlab.base_url(api._store.settings)
+        except gitlab.GitLabError:
+            base = ""
+        r["keyring_cleaned"] = bool(base) and gitlab.get_token(base) is None
+        r["project_removed"] = not proj.exists() and not any(p["path"] == path for p in api._store.projects)
     return r
 
 
@@ -254,6 +431,7 @@ def run(api, out: str) -> None:
         gl_url = os.environ.get("ADF_DESKTOP_SELFTEST_GITLAB")
         if gl_url:
             result["steps"]["gitlab"] = _gitlab_flow(api, w, gl_url)
+            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url)
             if not api._store.projects:
                 raise _NoProject
         result["steps"]["projects"] = _wait(w, "document.querySelectorAll('.proj').length")
