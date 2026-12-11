@@ -774,6 +774,25 @@ class ActionTest(TicketsBase):
         self.assertEqual(self.fake.puts, [])
         self.assertEqual(self.fake.notes, {})
 
+    def test_assignee_only_with_confirm(self):
+        i = self.mk(["adf-status::new"])
+        self.assertEqual(self.err(i, "reject", comment="x", assignee_id=7).kind, "invalid_action")
+        j = self.mk(["adf-status::confirmed"], iid=2)
+        self.assertEqual(self.err(j, "start", assignee_id=7).kind, "invalid_action")
+        self.assertEqual(self.fake.puts, [])
+        self.assertEqual(self.fake.notes, {})
+
+    def test_assignee_id_validated(self):
+        i = self.mk(["adf-status::new"])
+        n = len(self.fake.requests)
+        for bad in (0, -1, True, "7", 1.5):
+            self.assertEqual(self.err(i, "confirm", assignee_id=bad).kind, "invalid", bad)
+            with self.assertRaises(gitlab.GitLabError) as c:
+                tickets.assign(self.base, self.tok, self.pid, 1, bad)
+            self.assertEqual(c.exception.kind, "invalid", bad)
+        self.assertEqual(len(self.fake.requests), n)
+        self.assertEqual(self.fake.puts, [])
+
     def test_columns_open_closed_flag(self):
         base = {"title": "t", "updated_at": "2026-12-01T00:00:00Z", "author": {"name": "A"}, "assignees": [], "web_url": ""}
         cols = tickets.columns([

@@ -33,6 +33,7 @@ NOTE_FAIL_MSG = "狀態已改，留言沒有送出"
 COMMENT_REQUIRED_MSG = "這個動作需要填寫留言"
 COMMENT_TOO_LONG_MSG = f"留言不可超過 {NOTE_MAX} 字"
 MEMBER_MAX = 20
+INVALID_ASSIGNEE_MSG = "負責人編號不正確"
 
 # 動作表（設計 13.12.1）：to＝目標狀態（None 表示狀態不變）、state_event＝要把 Issue 關閉／重開（None 表示不動）
 ACTIONS: dict[str, dict] = {
@@ -334,6 +335,14 @@ def _check_comment(text: str, required: bool) -> str:
     return text
 
 
+def _check_assignee(assignee_id) -> None:
+    """負責人編號只能是正整數（不含布林）或 None；否則 kind=invalid，不呼叫 GitLab。"""
+    if assignee_id is None:
+        return
+    if isinstance(assignee_id, bool) or not isinstance(assignee_id, int) or assignee_id <= 0:
+        raise gitlab.GitLabError("invalid", INVALID_ASSIGNEE_MSG)
+
+
 def _post_note(base: str, token: str, pid: str, iid: int, text: str) -> str | None:
     """寫入留言；失敗回錯誤訊息（unauthorized 仍往上拋）。"""
     try:
@@ -347,8 +356,9 @@ def _post_note(base: str, token: str, pid: str, iid: int, text: str) -> str | No
 
 def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at: str, comment: str = "",
         assignee_id: int | None = None, to_status: str | None = None) -> dict:
+    _check_assignee(assignee_id)
     spec = ACTIONS.get(action)
-    if spec is None:
+    if spec is None or (assignee_id is not None and action != "confirm"):  # 只有「確認」可同時指派
         raise gitlab.GitLabError("invalid_action", INVALID_ACTION_MSG)
     text = _check_comment(comment, spec["comment"] == "required")
     issue = _issue(base, token, pid, iid)
@@ -410,6 +420,7 @@ def _open_ticket(base: str, token: str, pid: str, iid: int) -> None:
 
 
 def assign(base: str, token: str, pid: str, iid: int, assignee_id: int | None) -> dict:
+    _check_assignee(assignee_id)
     _open_ticket(base, token, pid, iid)
     gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}",
                body={"assignee_ids": [] if assignee_id is None else [int(assignee_id)]})
