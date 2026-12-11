@@ -8,6 +8,8 @@
 |---|---|---|
 | 專案 | 「Clone 專案」輸入 repository 網址下載；「加入資料夾」加入電腦上已有的專案 | 否 |
 | ADF 版本與更新 | 進度分頁最上方顯示目前版本（`skills-lock.json` 的 ref）與可取得的最新版本（`git ls-remote --tags`，只認 `vX.Y.Z`、`-rc.N`、`-beta.N`，快取 6 小時，連不上時沿用上次結果並註明時間）；版本列與確認對話框寫出「目前 vX → 更新到 vY」並附版本說明連結（該版有 `docs/releases/` 時）；有新版時左側專案加小點。**只有角色為工程師的人有「更新到…」／「改用正式版…」按鈕**（其他角色顯示「需要由工程師執行更新」，後端也會拒絕），**絕不提示降版**，新版不接受專案設定（`compatible_tool_versions`）時改請工程師依升級 SOP。「顯示測試版」預設關閉。更新前檢查 AI 沒有在處理、Skill 目錄／`skills-lock.json`／`.adf/` 沒有未提交修改、`project.mjs VERIFY` 通過；確認後下載**目標版本**的官方 `update.sh`／`update.ps1` 執行（備份、比對、VERIFY、失敗自動還原都由官方腳本負責），輸出即時顯示，完整記錄存 `~/.adf-desktop/logs/`。成功後關閉這個專案的 AI 連線並提供建議提交訊息；App 不代為提交 | 否 |
+| 安裝 ADF（工程師） | 專案**還沒有安裝 ADF**（狀態 `not_installed`）時，進度分頁的版本列顯示：工程師有「安裝 ADF vX.Y.Z」按鈕（最新正式版；勾「顯示測試版」時為最新版），其他角色顯示「這個專案還沒有安裝 ADF，請通知專案的工程師安裝」。按下後先做前置檢查（角色、AI 沒有在處理、node 18 以上、npx、git，macOS 另需 bash／curl／tar，Windows 需要 powershell；專案要是 git repo 且工作區乾淨），不通過時一次列出全部原因；通過後的確認對話框列出目標版本、會寫入 `.claude/skills/`、`skills-lock.json`、`.adf/`（不寫 `standards/`、`modules/`、`CLAUDE.md`、`AGENTS.md`），並提醒「安裝結果要提交進版控，全團隊共用」。執行下載**目標版本**的官方 `install.sh`／`install.ps1`（一律 `--agent claude-code --copy`，只寫 `.claude/skills/` 的實體檔，不建符號連結），與更新共用輸出畫面（不能按 Esc、沒有取消）。結果：成功（顯示建議提交訊息 `chore: 安裝 ADF vX.Y.Z`，可以接著安裝起始規範，之後提供）、無法開始（沒有寫入）、寫入後失敗（`partial`，請先不要提交）、腳本拒絕（顯示腳本最後的輸出）。**安裝腳本不會自動還原**：專案留下 `adf-*` Skill 但沒裝完時狀態為「ADF 安裝未完成」，畫面提示需要工程師先還原，工程師可複製 `git status`、`git clean -fd -- .claude/skills .agents/skills`、`git checkout -- skills-lock.json`（App 不自動清除）。App 不代為提交 | 否 |
+| 議題單 | 右側「議題單」分頁：PM、SA 等所有角色都能提出需求，所有人都能依處理狀態看這個專案的議題單，不必進 GitLab 網頁。**只處理帶 `adf::ticket` 標籤的議題，依 `adf-status::` 標籤分成「狀態不明、待確認、退回補充、已確認、處理中、等待、待驗收、已結案、不處理」9 欄；App 不讀也不修改 GitLab 上任何其他看板**（也不從別的看板或 Open 欄抓議題），畫面與文件提到的 GitLab 看板只有 App 選用建立的「ADF 議題單」看板。需要先用「從 GitLab 取得」的連線設定連線，專案的 `origin` 要在這個 GitLab 上（https 或 ssh）；議題單只呼叫 GitLab API，git 不帶 token。「＋ 提出需求」選類型（需求／問題／其他）、填標題（255 字內）與說明、可加附件（每個 10 MB 內、最多 10 個；專案資料夾內的檔案要勾選確認），按「送出」才會寫到 GitLab，成功顯示單號與「在 GitLab 開啟」，附件任一個上傳失敗就不建立議題；缺少的 `adf::` 標籤會補建，沒有權限時說明請 Maintainer 在設定選單按「建立議題單標籤」。看板唯讀，有類型篩選與文字搜尋（在已讀取的資料中過濾）、最後讀取時間，只顯示開啟中的議題與最近 90 天更新的已關閉議題（最多 500 張）。沒有或有多個 `adf-status` 標籤的議題放在「狀態不明」並註明原因；已關閉但狀態不是待驗收／已結案／不處理的放在「已結案」並標「異常關閉」。點卡片看詳細內容（標題、狀態、標籤、說明、留言，內容先跳脫再轉 markdown，不執行任何 HTML，連結與圖片以外部瀏覽器開啟）。設定選單可建立議題單標籤，以及（選用）在 GitLab 建立名為「ADF 議題單」的看板；建立看板不被允許時停止並說明，不改既有看板。與「待確認」分頁（ADF 的待確認事項）是不同的東西 | 否 |
 | 進度 | 執行專案自己的 `report.mjs --json`：整體完成度、每個 Module 的階段、結案預檢結論、建議下一步；「開啟完整報表」以 `--out` 匯出離線報表網頁（不建立快照、不修改專案） | 否 |
 | 最後異動與節點 | 從 git 讀專案與每個 Module 的最後提交時間與帳號、本機未提交的檔案數；可依目前節點、已完成節點、結論搜尋與篩選；「查看節點」列出每個節點的狀態、完成時間與帳號（由 `manifest.yaml` 的 git 歷史推算），以及下一步由誰處理。專案可以是 repo 的子資料夾；淺層 clone 無法確定的時間會標示出來 | 否 |
 | 連結與文件 | AI 回覆與待確認事項中的網址、專案內檔案路徑（含 `:行號`、`#L行號`、`#標題`）自動變成連結：網址用系統瀏覽器開啟；md 在右側文件檢視器以「預覽／編輯／並排／原始內容」顯示，其他文字檔唯讀顯示並標示行號；圖片、PDF、Office 文件等允許清單內的類型用預設程式開啟，可執行檔與捷徑一律不開，資料夾改為在 Finder／檔案總管中顯示。只開專案資料夾內的檔案（拒絕 `..`、UNC 與 symlink 指到專案外），md 中的網路圖片不載入。編輯只限專案內的 `.md`（`.adf/`、`.claude/skills/`、`.agents/skills/`、`skills-lock.json` 唯讀）：保留編碼、BOM 與換行，儲存前顯示差異，檔案被 AI 或 git pull 改過時提示衝突而不覆蓋，儲存前的版本備份到 `~/.adf-desktop/backups/`（每個檔案保留 20 份，可復原上一版），已核准 Module 的文件要勾選確認才能編輯；App 不代為提交 | 否 |
@@ -126,6 +128,10 @@ ADF_FRAMEWORK_REPO=file:///tmp/adf-fw ADF_DESKTOP_SELFTEST_UPDATE=1 ADF_DESKTOP_
 
 版本來源固定是 `https://github.com/chungtsai/adf-framework`；`ADF_FRAMEWORK_REPO` 只供測試使用（指向假 repo），不是使用者設定。
 
+### 議題單與安裝畫面的自測
+
+畫面自測在 `ADF_DESKTOP_SELFTEST_GITLAB` 流程後面加跑 `steps.tickets`：建一個 `origin` 指向假 GitLab 的暫存專案（尚未安裝 ADF），檢查安裝畫面（非工程師的說明、工程師的按鈕與確認對話框、「安裝未完成」的還原說明；**不執行安裝**），再檢查議題單分頁（未連線、看板 9 欄與各欄張數、篩選、提出需求（不加附件，自測無法操作系統的檔案選擇視窗）、詳細視窗不執行假造的 `<img onerror>`、1360／1040 寬沒有整頁橫向捲動）。假 GitLab 單獨啟動時（`python tests/fake_gitlab.py`）預先放了議題單資料（`g/p1`，13 張議題單與 1 張一般議題）；安裝畫面需要 `ADF_FRAMEWORK_REPO` 指向 `tests/fake_framework.py` 建立的假 repo，避免連到 GitHub。結束時暫存專案會移除、GitLab 連線會中斷。
+
 ### GitLab 取得專案
 
 `tests/test_gitlab.py` 測試 GitLab 連線、專案清單、git 帶 token、clone、推送與 App 對畫面的介面：以 `tests/fake_gitlab.py`（本機假 GitLab）與記憶體鑰匙圈進行，不連真的 GitLab、不動系統鑰匙圈。
@@ -139,8 +145,9 @@ ADF_FRAMEWORK_REPO=file:///tmp/adf-fw ADF_DESKTOP_SELFTEST_UPDATE=1 ADF_DESKTOP_
 畫面自測（不需要專案）：先啟動假 GitLab，再設 `ADF_DESKTOP_SELFTEST_GITLAB=<假 GitLab 網址>` 執行。流程是開啟對話框 → 連線區塊 → 填 token 連線 → 清單 50 列 → 搜尋 → 載入更多 → 連線設定與測試連線 → 關閉，結果在 JSON 的 `steps.gitlab`；結束時中斷連線並刪除鑰匙圈項目。沒有專案時其餘步驟會略過。
 
 ```bash
-.venv/bin/python tests/fake_gitlab.py        # 印出網址，Ctrl+C 結束；token 是 glpat-good
-ADF_DESKTOP_TEST_ALLOW_HTTP=1 ADF_DESKTOP_GITLAB_URL=<網址> ADF_DESKTOP_SELFTEST_GITLAB=<網址> \
+.venv/bin/python tests/fake_gitlab.py        # 印出網址，Ctrl+C 結束；token 是 glpat-good；內有預先放好的議題單
+.venv/bin/python tests/fake_framework.py /tmp/adf-fw   # 印出 file:///tmp/adf-fw（安裝畫面的版本來源）
+ADF_FRAMEWORK_REPO=file:///tmp/adf-fw ADF_DESKTOP_TEST_ALLOW_HTTP=1 ADF_DESKTOP_GITLAB_URL=<網址> ADF_DESKTOP_SELFTEST_GITLAB=<網址> \
   ADF_DESKTOP_HOME=/tmp/adf-home ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop --agent mock
 ```
 

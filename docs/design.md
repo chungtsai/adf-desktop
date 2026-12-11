@@ -1396,6 +1396,22 @@ PoC 期間的發現：
 
 pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl+C／⌘C 複製。按鈕等介面維持不可選取。App 關閉了右鍵選單，所以複製以快捷鍵為主。
 
+#### 13.11.7 實作狀態（2026-12-11）
+
+**使用者限制（2026-12-11，具約束力）**：議題單的看板**只有 ADF 看板**：帶 `adf::ticket` 標籤的議題，依 `adf-status::` 標籤分欄。App **不讀、不改 GitLab 上任何其他看板**；畫面與文件提到的 GitLab 看板，一律指選用建立的「ADF 議題單」看板，不引導使用者去看 GitLab 既有的任何其他看板。（App 建立「ADF 議題單」看板時，只呼叫這個專案的看板清單來找同名看板，不使用其他看板的內容。）
+
+**已實作**：
+- 安裝畫面：進度分頁版本列依**專案狀態**（不是版本狀態：`partial` 專案的版本狀態也是 `not_installed`）顯示；`not_installed` 且 `can_install` 的工程師有「安裝 ADF <tag>」，其他角色顯示請通知工程師；`partial` 顯示「ADF 安裝未完成，需要工程師先還原」，工程師可複製 `git status`、`git clean -fd -- .claude/skills .agents/skills`、`git checkout -- skills-lock.json`。前置檢查（不通過一次列出）→ 確認對話框（版本、寫入範圍、提交提醒）→ 與更新共用的輸出畫面（不能 Esc、沒有取消）→ 結果 `ok`／`not_started`／`partial`／`refused`（顯示腳本最後的輸出）。`PROJECT_STATE` 補上 `partial`。
+- 「議題單」分頁（`data-tab="tickets"`，與「待確認」分開）：未連線／失效時顯示說明與「連線設定」（開 13.10 對話框）；看板 9 欄（含空欄）橫向在看板區塊內捲動，不造成整頁橫向捲動；卡片、「異常關閉」與原因、`truncated` 提示；類型篩選與文字搜尋（前端）；設定選單（建立議題單標籤、建立「ADF 議題單」看板，結果逐項顯示）。
+- 提出需求表單（類型必選、標題 255 字、說明、附件清單與移除、超過 10 MB 標紅且停用送出、專案內檔案需勾選確認、送出中防重複、失敗保留內容、成功顯示單號與「在 GitLab 開啟」並重讀看板）與詳細視窗（說明與留言先跳脫再轉 markdown，連結與圖片以外部瀏覽器開啟，不載入遠端圖片）。GitLab 來的文字一律 `textContent` 或跳脫後的 markdown。
+- 測試：`tests.test_tickets` 37 項通過；`tests.test_update`（除需要網路的 `test_check_project`）28 項、9 項略過，`test_install_via_api` 在負載高時曾因等待 end 事件超過 30 秒而失敗，單獨執行通過（72 秒，機器慢，非程式問題）；`tests.test_gitlab` 的 ApiGitLabTest、GitLabConnectTest、ProjectsTest、GitAuthEnvTest、CloneTest 75 項通過（推送與 hooks 類別沒有跑）；`tests.test_core` 仍是既有的 6 個 ERROR（基準）；畫面自測（假 GitLab、暫存專案、`--agent mock`）`steps.tickets` 全部通過、沒有 console error 與 dialog：看板 9 欄與各欄張數、篩選、提出需求（連按兩次只建立一張）、詳細視窗不執行假造的 `<img onerror>`／`<script>`、1360 與 1040 寬沒有整頁橫向捲動，以及安裝畫面（非工程師說明、工程師按鈕與確認對話框、安裝未完成說明）。
+
+**沒有驗證**：
+- 內網 GitLab 19.5.8（免費版）上的實際行為：標籤建立、上傳與看板的角色權限，以及是否允許新增看板（上方「實作前驗證」1–3）；全部只以假 GitLab 驗證。
+- Windows 的 `install.ps1` 參數與實際安裝（上方第 4 項）；畫面自測沒有執行安裝，只確認按鈕、檢查與確認對話框。安裝成功／失敗的結果畫面（`ok`、`partial`、`refused`、`not_started`）沒有在畫面上實際跑過（後端結果分類有單元測試）。
+- 真正附件上傳的畫面操作：自測無法操作系統的檔案選擇視窗，附件的清單、勾選與大小檢查只有程式碼層級的確認；上傳由 `tests.test_tickets` 以假 GitLab 驗證。
+- Windows 以外（macOS WebKit）的畫面。
+
 #### 13.11.6 安全、程式與驗證
 
 - 安全沿用 13.10：token 只在鑰匙圈、AI 不拿 token、App 所有寫入 GitLab 的動作都由使用者按鈕觸發；錯誤訊息經 `_redact_obj`；GitLab 來的文字一律 `textContent` 或跳脫後的 markdown。
