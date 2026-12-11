@@ -1422,3 +1422,79 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
   2. `POST /projects/:id/uploads` 的回應欄位（`markdown`、`full_path`）與 Reporter 是否可以上傳。
   3. 免費版是否允許同一專案有多個看板，以及建立看板、清單需要的角色。
   4. `install.ps1` 的參數名稱與 `install.sh` 一致（`-Project`／`-Version`／`-Agent`／`-Yes`），以及目標 tag 的腳本在 Windows 實際可執行。
+
+
+### 13.12 議題單（第二段）：在 App 處理議題單（2026-12-11，DRAFT）
+
+**目的**：議題單送出後是「待確認」。這一段讓 PM、SA、工程師、提出人**在 App 的詳細視窗按按鈕往下處理**（確認、退回補充、不處理、開始處理、等待、完成、驗收結案、重新開啟），並能指派與留言，不必再進 GitLab 網頁手動改 `adf-status::` 標籤。這是 13.7.3「確認前／確認後」按鈕的實作；收件匣與其他部分仍不做。
+
+**已決定（2026-12-11，使用者）**：
+
+1. 範圍是做法 A：**只在詳細視窗加處理按鈕、指派、留言**。收件匣（13.7.3 的分組、未讀、輪詢）、自動回填進度與 AI 工作循環（13.7.4）、統計（13.7.5）都不在這一段。
+2. 按鈕採做法 1：**依目前狀態只顯示可以走的下一步**（下表），不是任意切換的下拉選單，也不在看板上拖曳。
+3. 角色只決定按鈕排列順序，**不限制誰能按**；能不能做以 GitLab 專案權限為準（13.7.6）。「驗收結案」不限定提出人或 PM。
+4. 「已確認」不能退回「待確認」（要回頭用「不處理」或到 GitLab 網頁處理）。
+
+**做法比較**：
+
+| 做法 | 取捨 | 結果 |
+|---|---|---|
+| 1. 依狀態顯示下一步按鈕 | 流程不亂跳、需要原因的步驟強制留言、統計時間（13.7.5）有意義；流程外的修改要到 GitLab 網頁 | **採用** |
+| 2. 狀態下拉任意切換 | 最簡單，但容易跳過確認與驗收，等於手動改標籤換個地方 | 不採用 |
+| 3. App 看板拖曳換欄 | 直覺，但必填原因要再彈視窗、容易拖錯、實作最複雜 | 不採用 |
+
+#### 13.12.1 狀態與按鈕
+
+| 目前狀態 | 按鈕（動作 id） | 寫回 GitLab | 留言 |
+|---|---|---|---|
+| 待確認 `new` | 確認（`confirm`，可同時選負責人） | `confirmed` | 選填 |
+| | 退回補充（`need_info`） | `need-info` | **必填**（要補什麼） |
+| | 不處理（`reject`） | `rejected`＋關閉 Issue | **必填**（原因） |
+| 退回補充 `need-info` | 重新送出（`resubmit`） | `new` | 選填 |
+| | 不處理（`reject`） | `rejected`＋關閉 | **必填** |
+| 已確認 `confirmed` | 開始處理（`start`；沒有負責人時指派給自己） | `in-progress` | 自動「開始處理」，可再補充 |
+| | 不處理（`reject`） | `rejected`＋關閉 | **必填** |
+| 處理中 `in-progress` | 等待中（`wait`） | `waiting` | **必填**（等什麼、等誰） |
+| | 完成，請驗收（`finish`） | `done` | 選填 |
+| 等待中 `waiting` | 繼續處理（`resume`） | `in-progress` | 選填 |
+| 待驗收 `done` | 驗收結案（`accept`） | `closed`＋關閉 Issue | 選填 |
+| | 退回處理（`rework`） | `in-progress` | **必填**（哪裡不對） |
+| 已結案 `closed`／不處理 `rejected`（Issue 已關閉） | 重新開啟（`reopen`） | `new`＋重開 Issue | **必填**（原因） |
+| 異常關閉（已關閉但狀態不是 `done`／`closed`／`rejected`） | 重新開啟（`reopen_keep`） | 重開 Issue，狀態不變 | 選填 |
+| | 確認結案（`close_anomaly`） | `closed`（Issue 維持關閉） | 選填 |
+| 狀態不明（沒有或有多個 `adf-status::`） | 修正狀態（`fix_status`，選 8 個狀態之一） | 只留選定的一個 | 選填 |
+
+- `done` 的 Issue 若已被關閉（例如有人在網頁上關），仍算「待驗收」，`accept` 只改標籤（不重複關閉）。`closed`／`rejected` 但 Issue 仍開著：顯示「確認結案」（`close_anomaly` 同樣處理：補上關閉）。
+- 另外兩個隨時可用（Issue 未關閉時）：**留言**（`comment`）、**指派／改指派**（`assign`；免費版一張單一位負責人，可以「取消指派」）。
+- 留言必填的步驟：留言是空白或只有空白時不能送出。留言上限 10,000 字。
+- 角色排序：PM、SA 把確認類按鈕放前面；工程師把開始處理、等待、完成放前面；其他照表順序。全部按鈕都顯示。
+
+#### 13.12.2 寫回 GitLab 的方式
+
+- 一個動作 = **一次** `PUT /projects/:id/issues/:iid`：`add_labels`＝新狀態、`remove_labels`＝這張單目前所有其他 `adf-status::*`（免費版 `::` 不互斥，13.7.2），需要時加 `state_event=close|reopen`、`assignee_ids`；之後若有留言再 `POST .../notes`。
+- **先檢查再寫**：畫面送出時帶著開啟詳細視窗時看到的 `updated_at`。後端先重新 `GET` 這張單：
+  - `updated_at` 不同 → 不寫入，回 `kind: "conflict"`「這張單剛被別人改過，已重新載入，請再確認一次」，畫面重新載入詳細內容。
+  - 依**重新讀到的**狀態重算可用動作，送來的動作不在其中 → `kind: "invalid_action"`（不寫入）。
+  - 沒有 `adf::ticket` 標籤 → `kind: "not_ticket"`（App 只處理議題單；`ticket_detail` 也一併檢查）。
+- 目標狀態標籤不存在時先補建（沿用 `ensure_labels`）；沒有權限建立 → `LABEL_MSG`，不寫入。
+- 先改狀態、再留言：狀態成功但留言失敗 → 回 `{ok: true, note_error: "…"}`，畫面顯示「狀態已改，留言沒有送出」並把留言文字留在輸入框。
+- 「開始處理」沒有負責人時指派給自己：用 `GET /user` 取自己的 id（每次動作時取，不快取）。
+- 指派候選人：`GET /projects/:id/members/all?query=…&per_page=20`（含繼承自群組的成員），只列 `state == active`；畫面是可搜尋的清單，顯示名稱與帳號。
+- 錯誤對應沿用 13.10／13.11：401 停止並標記 token 失效；403「你在這個 GitLab 專案沒有需要的權限」；404 在詳細視窗是「找不到這張議題單，可能已被刪除」；其他經 `_redact_obj`。
+- 成功後重新讀取詳細內容與看板（看板只重讀一次，不輪詢）。
+
+#### 13.12.3 畫面
+
+- 詳細視窗下方一列動作按鈕（依 13.12.1），右側「指派…」「留言…」。按下需要留言的按鈕時，在詳細視窗內展開留言框（不另開視窗），標示必填或選填，按「送出」才寫入；送出中停用所有按鈕（防連按，比照 `TK.sending`）。
+- 詳細視窗補上：GitLab 的開啟／關閉狀態、負責人、提出人、異常關閉標示（修正 13.11 最終審閱留下的「詳細視窗看不出已關閉」）。
+- 確認類的危險動作（不處理、驗收結案、重新開啟）送出前不再另外確認：留言框本身就是第二步。
+- 所有 GitLab 來的文字（成員名稱、留言）一律 `textContent` 或跳脫後的 markdown。
+
+#### 13.12.4 安全、程式與驗證
+
+- 安全沿用 13.10／13.11.6：token 只在鑰匙圈；AI 不拿 token、不能呼叫這些動作；所有寫入都由使用者按鈕觸發；錯誤經 `_redact_obj`。
+- 程式：`tickets.py` 新增 `ACTIONS`（上表）、`actions_for(status, state, anomaly)`、`act(base, token, pid, iid, action, seen_updated_at, comment, assignee_id)`、`members(base, token, pid, query)`、`assign(...)`、`comment(...)`；`detail` 加 `state`、`assignee`、`author`、`updated_at`、`anomaly`、`actions`，並檢查 `adf::ticket`。`app.py` 新增 `ticket_act`、`ticket_members`、`ticket_assign`、`ticket_comment`（經 `_ticket`）。UI 改詳細視窗。
+- 測試：`tests/fake_gitlab.py` 加 `PUT issues/:iid`（`add_labels`、`remove_labels`、`state_event`、`assignee_ids`，更新 `updated_at`）、`GET /user`、`GET members/all`；`tests/test_tickets.py` 測每個狀態的可用動作、必填留言、移除多個舊狀態、`updated_at` 衝突不寫入、重讀後動作不合法、非議題單、留言失敗的部分成功、開始處理自動指派、403；畫面自測：開一張「待確認」→ 退回補充（必填留言）→ 重新送出 → 確認 → 開始處理 → 完成 → 驗收結案，看板欄位跟著移動。
+- **實作前驗證（內網 GitLab）**：Reporter 能否改標籤、指派、關閉／重開別人建立的 Issue（GitLab 文件說 Reporter 可以，實機確認）；`members/all` 對 Reporter 是否可用。
+
+**本段不做**：收件匣、未讀、輪詢；編輯單的說明與結構區塊、`adf-module` 標籤；`adf-loop::`；自動回填；統計；代外部建立；設定用 Issue；本機草稿；一次處理多張單。
