@@ -14,19 +14,21 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.parse
 import uuid
 from datetime import datetime
 from pathlib import Path
 
 import webview
 
-from . import auth, clips, files, gitlab, gitops, project as proj, prompts, responses, updater, versions
+from . import auth, clips, files, gitlab, gitops, project as proj, prompts, responses, tickets, updater, versions
 from .agents import AgentRunner, make_agent
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from . import config
 from .config import ROLES, Store, agents
 
 UI = Path(__file__).parent / "ui" / "index.html"
+APP_VERSION = "0.1.0"  # 寫進議題單的結構區塊（與 packaging 的 CFBundleShortVersionString 相同）
 
 
 class Api:
@@ -43,6 +45,7 @@ class Api:
         self._reports: dict[str, dict] = {}
         self._git_cache: dict[tuple, dict] = {}
         self._updating: dict[str, str] = {}  # 專案路徑 → 更新工作 id（更新期間停用送出）
+        self._ticket_picked: set[str] = set()  # ticket_pick_files 選過的檔案（正規化路徑）；建立成功後清空
 
     def _emit(self, event: dict) -> None:
         self._events.append(event)
@@ -551,6 +554,115 @@ class Api:
                 f.write(line + "\n")
         except Exception:  # noqa: BLE001  記錄失敗不影響推送結果
             pass
+
+    # ---- 議題單（設計 13.11.2–13.11.3）----
+    def _ticket(self, path: str, fn) -> dict:
+        """共用流程：已連線 → 由 origin 推得 GitLab 專案路徑 → fn(base, token, pid)。錯誤一律 {error, kind} 並遮掉 token。"""
+        try:
+            base, token = gitlab.connected(self._store.settings)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+            return {"error": self._redact_obj(e.message), "kind": "not_connected"}
+        except Exception as e:  # noqa: BLE001
+            return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
+        pid = gitlab.project_path(base, gitops.remote_url(path))
+        if not pid:
+            return {"error": "這個專案的 origin 不在已設定的 GitLab 上，無法使用議題單", "kind": "not_gitlab"}
+        try:
+            return self._redact_obj(fn(base, token, pid))
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                gitlab.mark_invalid(base)
+                return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+            if e.kind == "forbidden":
+                return {"error": "你在這個 GitLab 專案沒有需要的權限", "kind": "forbidden"}
+            if e.kind == "not_found":
+                return {"error": "GitLab 上找不到這個專案，或你不是成員", "kind": "not_found"}
+            return {"error": self._redact_obj(e.message), "kind": e.kind}  # labels、board_unavailable、network、cert…
+        except Exception as e:  # noqa: BLE001  pywebview 不該收到例外
+            return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
+
+    def _ticket_role(self) -> str:
+        role = self._store.settings.get("role")
+        return role if role in tickets.FROM_ROLES else "other"
+
+    def ticket_context(self, path: str) -> dict:
+        def run(base, token, pid):
+            info, _h = gitlab.api(base, token, "GET", f"/projects/{urllib.parse.quote(pid, safe='')}")
+            info = info if isinstance(info, dict) else {}
+            return {"ok": True, "project_path": pid, "web_url": info.get("web_url", ""),
+                    "role": self._ticket_role(), "types": dict(tickets.TYPES),
+                    "statuses": [{"key": k, "name": n} for k, n in tickets.STATUSES]}
+        return self._ticket(path, run)
+
+    def ticket_pick_files(self, path: str) -> dict:
+        """開系統檔案選擇視窗（可多選）。只有在這裡選過的路徑，ticket_create 才接受。"""
+        if not self._window:
+            return {"files": []}
+        chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True)
+        root = os.path.normcase(os.path.abspath(path or "."))
+        out = []
+        for f in chosen or []:
+            try:
+                size = os.path.getsize(f)
+            except OSError:
+                continue
+            full = os.path.normcase(os.path.abspath(f))
+            self._ticket_picked.add(full)
+            out.append({"path": str(f), "name": os.path.basename(str(f)), "size": size,
+                        "too_big": size > tickets.MAX_BYTES,
+                        "in_project": full == root or full.startswith(root.rstrip("\\/") + os.sep)})
+        return {"files": out}
+
+    def ticket_create(self, path: str, kind: str, title: str, description: str, files: list[str]) -> dict:
+        def bad(msg, k="invalid"):
+            return {"error": msg, "kind": k}
+        title = (title or "").strip()
+        if not title:
+            return bad("請填寫標題")
+        if len(title) > 255:
+            return bad("標題不可超過 255 個字")
+        if kind not in tickets.TYPES:
+            return bad("請選擇類型")
+        files = list(files or [])
+        if len(files) > tickets.MAX_FILES:
+            return bad(f"附件最多 {tickets.MAX_FILES} 個")
+        norm = [os.path.normcase(os.path.abspath(str(f))) for f in files]
+        if any(n not in self._ticket_picked for n in norm):
+            return bad("附件必須用「選擇檔案」按鈕挑選", "file_not_picked")
+        try:
+            if any(os.path.getsize(f) > tickets.MAX_BYTES for f in files):
+                return bad("附件每個不可超過 10 MB", "file_too_big")
+            data = []
+            for f in files:
+                with open(f, "rb") as fh:
+                    data.append((os.path.basename(str(f)), fh.read()))
+        except OSError:
+            return bad("讀不到選取的附件，請重新選擇", "file_read")
+        role = self._ticket_role()
+        r = self._ticket(path, lambda b, t, p: {"ok": True, **tickets.create(
+            b, t, p, kind, title, description or "", data, role, APP_VERSION)})
+        if r.get("ok"):
+            self._ticket_picked.clear()
+        return r
+
+    def ticket_board(self, path: str) -> dict:
+        return self._ticket(path, tickets.board)
+
+    def ticket_detail(self, path: str, iid: int) -> dict:
+        try:
+            iid = int(iid)
+        except (TypeError, ValueError):
+            return {"error": "議題編號不正確", "kind": "invalid"}
+        return self._ticket(path, lambda b, t, p: tickets.detail(b, t, p, iid))
+
+    def ticket_setup_labels(self, path: str) -> dict:
+        return self._ticket(path, lambda b, t, p: {
+            "results": tickets.ensure_labels(b, t, p, [x["name"] for x in tickets.all_labels()])})
+
+    def ticket_setup_board(self, path: str) -> dict:
+        return self._ticket(path, tickets.create_board)
 
     # ---- GitLab（設計 13.10）----
     def _gl(self, fn) -> dict:

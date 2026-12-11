@@ -352,3 +352,189 @@ class CreateBoardTest(TicketsBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeWindow:
+    def __init__(self, files=None):
+        self.files = files or []
+        self.calls = []
+
+    def create_file_dialog(self, *a, **kw):
+        self.calls.append((a, kw))
+        return tuple(self.files)
+
+
+class ApiTicketTest(TicketsBase):
+    def setUp(self):
+        super().setUp()
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from adf_desktop import config
+        from adf_desktop.app import Api
+        self.api = Api(config.Store())
+        self.api._store.update_settings({"gitlab_url": self.fake.url, "role": "pm"})
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.work = Path(td.name)
+        self.proj = self.make_repo(f"{self.fake.url}/g/p1.git")
+        self.win = _FakeWindow()
+        self.api._window = self.win
+
+    def make_repo(self, url, name="repo"):
+        import subprocess
+        d = self.work / name
+        subprocess.run(["git", "init", "-q", "--initial-branch=main", str(d)], check=True)
+        subprocess.run(["git", "-C", str(d), "remote", "add", "origin", url], check=True)
+        return str(d)
+
+    def mkfile(self, name, size=3, where=None):
+        p = (where or self.work) / name
+        p.write_bytes(b"x" * size)
+        return str(p)
+
+    def pick(self, *paths):
+        self.win.files = list(paths)
+        return self.api.ticket_pick_files(self.proj)
+
+    def n_requests(self):
+        return len(self.fake.requests)
+
+    def no_token(self, r):
+        self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))
+
+    def test_context_kinds(self):
+        r = self.api.ticket_context(self.proj)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["project_path"], "g/p1")
+        self.assertEqual(r["role"], "pm")
+        self.assertIn("web_url", r)
+        gh = self.make_repo("https://github.com/o/r.git", "gh")
+        r = self.api.ticket_context(gh)
+        self.assertEqual(r["kind"], "not_gitlab")
+        self.assertIn("無法使用議題單", r["error"])
+        ssh = self.make_repo("git@127.0.0.1:g/p2.git", "ssh")
+        r = self.api.ticket_context(ssh)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["project_path"], "g/p2")
+        gitlab.disconnect(self.api._store.settings)
+        self.assertEqual(self.api.ticket_context(self.proj)["kind"], "not_connected")
+
+    def test_create_validation(self):
+        ok = self.mkfile("ok.txt")
+        big = self.mkfile("big.bin", tickets.MAX_BYTES + 1)
+        other = self.mkfile("other.txt")
+        self.pick(ok, big)
+        before = self.n_requests()
+        c = self.api.ticket_create
+        self.assertIn("error", c(self.proj, "bug", "", "d", []))
+        self.assertIn("error", c(self.proj, "bug", "   \t", "d", []))
+        self.assertIn("error", c(self.proj, "bug", "x" * 256, "d", []))
+        many = [self.mkfile(f"m{i}.txt") for i in range(tickets.MAX_FILES + 1)]
+        self.pick(*many)
+        self.assertIn("error", c(self.proj, "bug", "t", "d", many))
+        self.pick(ok, big)
+        self.assertIn("error", c(self.proj, "bug", "t", "d", [big]))
+        r = c(self.proj, "bug", "t", "d", [other])
+        self.assertEqual(r["kind"], "file_not_picked")
+        r = c(self.proj, "bug", "t", "d", [ok, other])
+        self.assertEqual(r["kind"], "file_not_picked")
+        self.assertEqual(self.n_requests(), before)  # 驗證失敗不呼叫 GitLab
+        self.assertEqual(self.fake.issues, [])
+        r = c(self.proj, "bug", "t", "d", [ok])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.api._ticket_picked, set())
+        self.assertEqual(self.fake.uploads[0]["data"], b"xxx")
+        # 成功後再用同一檔需重新選
+        self.assertEqual(c(self.proj, "bug", "t", "d", [ok])["kind"], "file_not_picked")
+
+    def test_pick_in_project_flag(self):
+        inside = self.mkfile("in.txt", where=__import__("pathlib").Path(self.proj))
+        outside = self.mkfile("out.txt")
+        big = self.mkfile("big.bin", tickets.MAX_BYTES + 1)
+        r = self.pick(inside, outside, big)
+        by = {f["name"]: f for f in r["files"]}
+        self.assertTrue(by["in.txt"]["in_project"])
+        self.assertFalse(by["out.txt"]["in_project"])
+        self.assertTrue(by["big.bin"]["too_big"])
+        self.assertFalse(by["in.txt"]["too_big"])
+        self.assertEqual(by["in.txt"]["size"], 3)
+
+    def test_create_ok_and_role(self):
+        from adf_desktop import app
+        self.api._store.update_settings({"role": "sa"})
+        r = self.api.ticket_create(self.proj, "feature", " 新需求 ", "說明", [])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["iid"], 1)
+        issue = self.fake.issues[0]
+        self.assertEqual(issue["title"], "新需求")
+        self.assertIn("adf-from::sa", issue["labels"])
+        self.assertIn("adf::ticket", issue["labels"])
+        last = issue["description"].split("\n")[-1]
+        m = re.fullmatch(r"<!-- adf-desktop:ticket (\{.*\}) -->", last)
+        blk = json.loads(m.group(1))
+        self.assertEqual(blk["app"], app.APP_VERSION)
+        self.assertEqual(blk["from"], "sa")
+        self.api._store.update_settings({"role": "other"})
+        self.api.ticket_create(self.proj, "bug", "b", "", [])
+        self.assertFalse(any(x.startswith("adf-from") for x in self.fake.issues[1]["labels"]))
+
+    def test_401_403_404(self):
+        self.fake.token = "glpat-changed"
+        r = self.api.ticket_board(self.proj)
+        self.assertEqual(r["kind"], "unauthorized")
+        self.assertEqual(r["error"], gitlab.INVALID_MSG)
+        self.assertTrue(self.api.gitlab_status()["invalid"])
+        self.assertEqual(self.api.ticket_board(self.proj)["kind"], "unauthorized")  # 已失效：不再連網
+        self.no_token(r)
+
+    def test_403_404(self):
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+        self.fake.forbid.add("issues")
+        r = self.api.ticket_create(self.proj, "bug", "t", "", [])
+        self.assertEqual(r["kind"], "forbidden")
+        self.assertEqual(r["error"], "你在這個 GitLab 專案沒有需要的權限")
+        nope = self.make_repo(f"{self.fake.url}/g/nope.git", "nope")
+        r = self.api.ticket_board(nope)
+        self.assertEqual(r["kind"], "not_found")
+        self.assertEqual(r["error"], "GitLab 上找不到這個專案，或你不是成員")
+
+    def test_labels_and_board_pass_through(self):
+        self.fake.forbid.add("labels")
+        r = self.api.ticket_create(self.proj, "bug", "t", "", [])
+        self.assertEqual(r["kind"], "labels")
+        self.assertEqual(r["error"], tickets.LABEL_MSG)
+        r = self.api.ticket_setup_labels(self.proj)
+        self.assertEqual({x["result"] for x in r["results"]}, {"forbidden"})
+        self.fake.forbid.clear()
+        r = self.api.ticket_setup_labels(self.proj)
+        self.assertEqual(len(r["results"]), len(tickets.all_labels()))
+        self.fake.board_post_status = 405
+        r = self.api.ticket_setup_board(self.proj)
+        self.assertEqual(r["kind"], "board_unavailable")
+        self.assertEqual(r["error"], tickets.BOARD_MSG)
+        self.fake.board_post_status = None
+        r = self.api.ticket_setup_board(self.proj)
+        self.assertIn("board_id", r)
+        self.assertEqual(len(r["added"]), 8)
+
+    def test_board_and_detail(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        r = self.api.ticket_board(self.proj)
+        self.assertIn("columns", r)
+        d = self.api.ticket_detail(self.proj, 1)
+        self.assertEqual(d["iid"], 1)
+        self.assertEqual(self.api.ticket_detail(self.proj, "x")["kind"], "invalid")
+
+    def test_errors_redacted(self):
+        from unittest import mock
+        with mock.patch.object(tickets, "board", side_effect=gitlab.GitLabError("network", "壞了 glpat-good 見")):
+            r = self.api.ticket_board(self.proj)
+        self.assertEqual(r["kind"], "network")
+        self.no_token(r)
+        with mock.patch.object(tickets, "board", side_effect=RuntimeError("boom glpat-good")):
+            r = self.api.ticket_board(self.proj)
+        self.assertEqual(r["kind"], "error")
+        self.no_token(r)
+        self.assertIn("boom", r["error"])
