@@ -259,7 +259,8 @@ def create_board(base: str, token: str, pid: str) -> dict:
         try:
             b, _h = gitlab.api(base, token, "POST", f"/projects/{p}/boards", body={"name": BOARD_NAME})
         except gitlab.GitLabError as e:
-            if e.kind == "forbidden":
+            # 免費版／舊版 GitLab 建立看板可能回 403、404 或 405（gitlab.py 將 405 表示為 kind=http、訊息含 HTTP 405）
+            if e.kind in ("forbidden", "not_found") or (e.kind == "http" and "HTTP 405" in e.message):
                 raise gitlab.GitLabError("board_unavailable", BOARD_MSG) from None
             raise
     b = b if isinstance(b, dict) else {}

@@ -34,6 +34,7 @@ class FakeGitLab:
         self.uploads: list[dict] = []       # {filename, data, markdown}
         self.boards: list[dict] = []        # {id, name, lists:[{id, label, position}]}
         self.forbid: set[str] = set()       # 其中的動作 POST 時回 403："labels"、"boards"、"lists"、"issues"、"uploads"
+        self.board_post_status: int | None = None  # 設定後建立看板的 POST 回此 HTTP 狀態（如 404／405）
         self.upload_fail: dict[str, int] = {}  # 檔名 -> 回應的 HTTP 狀態（302 帶 Location）
         self.now = "2026-12-10T00:00:00Z"   # 新建 Issue 的 created_at／updated_at
         self._ids = itertools.count(1)
@@ -149,6 +150,8 @@ class FakeGitLab:
                     if len(rest) == 1 and method == "GET":
                         return self._paged(fake.boards, q) or True
                     if len(rest) == 1 and method == "POST":
+                        if fake.board_post_status:
+                            return self._send(fake.board_post_status, {"message": "unsupported"}) or True
                         b = {"id": next(fake._ids), "name": (body or {}).get("name", ""), "lists": []}
                         fake.boards.append(b)
                         return self._send(201, b) or True

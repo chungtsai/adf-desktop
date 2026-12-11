@@ -340,6 +340,15 @@ class CreateBoardTest(TicketsBase):
         self.assertEqual(self.posts("/lists"), [])
         self.assertEqual(self.fake.boards[0]["lists"], [])
 
+    def test_create_board_404_405_are_board_unavailable(self):
+        for status in (404, 405):
+            with self.subTest(status=status):
+                self.fake.board_post_status = status
+                with self.assertRaises(gitlab.GitLabError) as c:
+                    tickets.create_board(self.base, self.tok, self.pid)
+                self.assertEqual(c.exception.kind, "board_unavailable")
+                self.assertEqual(self.fake.boards, [])
+
 
 if __name__ == "__main__":
     unittest.main()
