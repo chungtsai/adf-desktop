@@ -214,6 +214,33 @@ class ToolsTest(ServerBase):
             tools.install("git", self.noprog)
         self.assertEqual(cm.exception.kind, "bad_archive")
 
+    def test_rename_retries_while_locked(self):
+        real = Path.rename
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(src.name)
+            if len(calls) <= 2:
+                raise PermissionError(5, "存取被拒")
+            return real(src, dst)
+        self.serve("node", "/n.zip", self.good_node())
+        with mock.patch.object(Path, "rename", flaky), mock.patch.object(tools.time, "sleep"):
+            tools.install("node", self.noprog)
+        self.assertEqual(calls, [".tmp-node"] * 3)
+        self.assertTrue((self.root / "node").is_dir())
+
+    def test_rename_gives_up_and_leaves_nothing(self):
+        def locked(src, dst):
+            raise PermissionError(5, "存取被拒")
+        self.serve("node", "/n.zip", self.good_node())
+        clock = iter(range(0, 1000, 10))
+        with mock.patch.object(Path, "rename", locked), mock.patch.object(tools.time, "sleep"), \
+                mock.patch.object(tools.time, "monotonic", lambda: next(clock)):
+            with self.assertRaises(tools.ToolError) as cm:
+                tools.install("node", self.noprog)
+        self.assertEqual(cm.exception.kind, "io")
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_stale_tmp_cleared(self):
         (self.root / ".tmp-node").mkdir(parents=True)
         (self.root / ".tmp-node" / "junk").write_bytes(b"x")

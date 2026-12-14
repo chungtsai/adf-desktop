@@ -13,6 +13,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -298,6 +299,20 @@ def _rmtree(p: Path) -> None:
     shutil.rmtree(p, onexc=onerr) if sys.version_info >= (3, 12) else shutil.rmtree(p, onerror=onerr)
 
 
+def _rename(src: Path, dst: Path, wait: float = 30.0) -> None:
+    """改名資料夾。剛解壓的檔案常被防毒或索引服務短暫開著，Windows 會回「存取被拒」：重試到 wait 秒。"""
+    delay, end = 0.25, time.monotonic() + wait
+    while True:
+        try:
+            src.rename(dst)
+            return
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 2.0)
+
+
 def install(name: str, progress: Callable[[str, int, int], None]) -> None:
     spec = TOOLS[name]
     root = tools_root()
@@ -319,12 +334,12 @@ def install(name: str, progress: Callable[[str, int, int], None]) -> None:
         try:
             if final.exists():
                 old = root / f".old-{name}-{uuid.uuid4().hex[:8]}"
-                final.rename(old)
+                _rename(final, old)
             try:
-                tmp.rename(final)
+                _rename(tmp, final)
             except OSError:
                 if old is not None and not final.exists():
-                    old.rename(final)
+                    _rename(old, final)
                     old = None
                 raise
         except OSError as e:
