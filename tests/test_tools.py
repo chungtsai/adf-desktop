@@ -339,6 +339,7 @@ class ApiToolsTest(ServerBase):
                 mock.patch.object(tools, "missing", return_value=["git", "node"]):
             st = self.api.tools_status()
         self.assertEqual(st["missing"], ["git", "node"])
+        self.assertEqual(st["location"], str(self.root))
         self.assertEqual([i["label"] for i in st["items"]], ["Git", "Node.js"])
         self.assertTrue(all(i["version"] and i["size_mb"] > 0 for i in st["items"]))
 

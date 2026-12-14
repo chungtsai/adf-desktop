@@ -390,7 +390,7 @@ class Api:
 
     def tools_status(self) -> dict:
         miss = self._missing_tools()
-        return {"missing": miss, "windows": _is_windows(),
+        return {"missing": miss, "windows": _is_windows(), "location": str(tools.tools_root()),
                 "items": [{"name": n, "label": TOOL_LABELS.get(n, n), "version": tools.TOOLS[n]["version"],
                            "size_mb": round(tools.TOOLS[n]["size"] / 1048576)} for n in miss if n in tools.TOOLS]}
 

@@ -37,13 +37,13 @@ function showEnv() {
 }
 
 // ---------- 缺少 Git／Node.js：提示與一鍵安裝 ----------
-const TL = {items: [], busy: false, dismissed: false};
+const TL = {items: [], busy: false, dismissed: false, location: ''};
 const TOOLS_PAGES = [['Git 下載頁（git-scm.com）', 'https://git-scm.com/download/win'], ['Node.js 下載頁（nodejs.org）', 'https://nodejs.org/en/download']];
 const mb = n => (n / 1048576).toFixed(1);
 
 async function toolsCheck() {
   let st; try { st = await api().tools_status(); } catch (_) { return; }
-  TL.items = st.items || [];
+  TL.items = st.items || []; TL.location = st.location || '';
   renderToolsBar();
 }
 function renderToolsBar() {
@@ -68,7 +68,7 @@ function openToolsDlg() {
   $('tlMsg').textContent = '將從官方網站下載下列項目（會核對檔案雜湊值）：';
   const ul = $('tlList'); ul.innerHTML = '';
   for (const i of TL.items) { const li = document.createElement('li'); li.textContent = `${i.label} ${i.version}（下載約 ${i.size_mb} MB）`; ul.appendChild(li); }
-  $('tlNote').textContent = '安裝位置：App 自己的工具資料夾（%LOCALAPPDATA%\ADF Desktop\tools）。不需要系統管理員權限，不會改動電腦上已經安裝的版本。';
+  $('tlNote').textContent = `安裝位置：${TL.location}（App 自己的工具資料夾）。不需要系統管理員權限，不會改動電腦上已經安裝的版本。`;
   $('tlProg').hidden = true; $('tlErr').hidden = true;
   $('tlGo').textContent = '開始安裝'; $('tlGo').hidden = false; $('tlClose').textContent = '取消';
   toolsSetBusy(false);
@@ -78,8 +78,10 @@ async function toolsGo() {
   if (TL.busy) return;
   $('tlErr').hidden = true; $('tlProg').hidden = false; $('tlProg').textContent = '準備下載…';
   toolsSetBusy(true);
-  const r = await api().tools_install(TL.items.map(i => i.name));
-  if (r && r.error) toolsFail(r.error);
+  try {
+    const r = await api().tools_install(TL.items.map(i => i.name));
+    if (r && r.error) toolsFail(r.error);
+  } catch (err) { toolsFail(String(err && err.message || err)); }
 }
 function toolsFail(text) {
   toolsSetBusy(false);

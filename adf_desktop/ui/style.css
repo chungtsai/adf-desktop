@@ -368,6 +368,7 @@ blockquote p { margin:.2em 0; }
 
 /* 本次異動、差異與提交／推送提醒 */
 .git-nag { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0; padding: 6px 10px; border: 1px solid #fcd34d; background: #fffbeb; border-radius: 8px; font-size: 13px; }
+.git-nag[hidden] { display: none; }
 .git-nag .t { flex: 1 1 220px; min-width: 0; }
 .git-nag .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .chg-acts { margin: 4px 0 6px; }
