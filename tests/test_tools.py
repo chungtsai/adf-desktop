@@ -1,0 +1,283 @@
+"""tools.py 與 __main__ 內嵌模式設定的測試（只用本機假的 HTTP 伺服器，不連外網）。"""
+import hashlib
+import http.server
+import io
+import os
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+from adf_desktop import tools
+
+
+def make_zip(entries: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def make_tar(entries: dict, extra=None) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tf:
+        for name, data in entries.items():
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        for ti in extra or []:
+            tf.addfile(ti)
+    return buf.getvalue()
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    files: dict = {}
+
+    def do_GET(self):
+        data = self.files.get(self.path)
+        if data is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+class ToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(5)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "tools"
+        env = mock.patch.dict(os.environ, {"ADF_DESKTOP_TOOLS_DIR": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+        _Handler.files = {}
+        self.addCleanup(_Handler.files.clear)
+
+    def serve(self, name, path, data, **override):
+        """提供 data，並把 TOOLS[name] 換成本機網址與（預設正確的）雜湊。"""
+        _Handler.files[path] = data
+        spec = dict(tools.TOOLS[name])
+        spec.update(url=f"http://127.0.0.1:{self.port}{path}",
+                    sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+        spec.update(override)
+        p = mock.patch.dict(tools.TOOLS, {name: spec})
+        p.start()
+        self.addCleanup(p.stop)
+        return spec
+
+    def noprog(self, *a):
+        pass
+
+    def good_node(self, content=b"v1"):
+        top = tools.TOOLS["node"]["bin"][0]
+        return make_zip({f"{top}/node.exe": content, f"{top}/npm.cmd": b""})
+
+    def good_git(self, content=b""):
+        return make_tar({"cmd/git.exe": b"", "bin/bash.exe": content})
+
+    def test_install_zip_and_paths(self):
+        self.serve("node", "/node.zip", self.good_node())
+        tools.install("node", self.noprog)
+        self.assertTrue((self.root / "node").is_dir())
+        node_bin = str(self.root / "node" / tools.TOOLS["node"]["bin"][0])
+        self.assertIn(node_bin, tools.own_paths())
+        env = {"PATH": os.pathsep.join(["C:\\a", "C:\\b"])}
+        tools.apply_env(env)
+        self.assertEqual(env["PATH"].split(os.pathsep)[0], node_bin)
+        tools.apply_env(env)
+        self.assertEqual(env["PATH"].split(os.pathsep).count(node_bin), 1)
+        self.assertEqual(env["PATH"].split(os.pathsep)[1:], ["C:\\a", "C:\\b"])
+
+    def test_install_tar_bz2_git_env(self):
+        self.serve("git", "/git.tar.bz2", self.good_git())
+        tools.install("git", self.noprog)
+        bash = str(self.root / "git" / "bin" / "bash.exe")
+        env = {"PATH": "C:\\a"}
+        tools.apply_env(env)
+        self.assertEqual(env["CLAUDE_CODE_GIT_BASH_PATH"], bash)
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "http.sslBackend")
+        self.assertEqual(env["GIT_CONFIG_VALUE_0"], "schannel")
+        tools.apply_env(env)  # 重複呼叫不重複加
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+        env2 = {"PATH": "C:\\a", "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "false"}
+        tools.apply_env(env2)
+        self.assertEqual(env2["GIT_CONFIG_COUNT"], "2")
+        self.assertEqual(env2["GIT_CONFIG_KEY_0"], "core.autocrlf")
+        self.assertEqual(env2["GIT_CONFIG_KEY_1"], "http.sslBackend")
+        self.assertEqual(env2["GIT_CONFIG_VALUE_1"], "schannel")
+
+    def test_env_only_for_own_git(self):
+        env = {"PATH": "C:\\a"}
+        tools.apply_env(env)
+        self.assertEqual(env, {"PATH": "C:\\a"})
+
+    def test_sha_mismatch_leaves_nothing(self):
+        self.serve("git", "/git.tar.bz2", self.good_git(), sha256="0" * 64)
+        with self.assertRaises(tools.ToolError) as cm:
+            tools.install("git", self.noprog)
+        self.assertEqual(cm.exception.kind, "sha_mismatch")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_extract_rejects_traversal(self):
+        self.serve("node", "/evil.zip", make_zip({"../evil.txt": b"x", "ok.txt": b"y"}))
+        with self.assertRaises(tools.ToolError) as cm:
+            tools.install("node", self.noprog)
+        self.assertEqual(cm.exception.kind, "bad_archive")
+        self.assertFalse((self.root.parent / "evil.txt").exists())
+        self.assertEqual(list(self.root.iterdir()), [])
+
+        link = tarfile.TarInfo("link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc/passwd"
+        hard = tarfile.TarInfo("hard")
+        hard.type = tarfile.LNKTYPE
+        hard.linkname = "ok.txt"
+        for label, data in {
+            "abs": make_tar({"/abs.txt": b"x"}),
+            "dotdot": make_tar({"a/../../x.txt": b"x"}),
+            "symlink": make_tar({"ok.txt": b"y"}, extra=[link]),
+            "hardlink": make_tar({"ok.txt": b"y"}, extra=[hard]),
+        }.items():
+            with self.subTest(label):
+                self.serve("git", f"/{label}.tar.bz2", data)
+                with self.assertRaises(tools.ToolError) as cm:
+                    tools.install("git", self.noprog)
+                self.assertEqual(cm.exception.kind, "bad_archive")
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_extract_failure_leaves_nothing(self):
+        self.serve("node", "/bad.zip", b"this is not a zip")
+        with self.assertRaises(tools.ToolError) as cm:
+            tools.install("node", self.noprog)
+        self.assertEqual(cm.exception.kind, "bad_archive")
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.serve("git", "/badtar.tar.bz2", b"BZh9garbage-not-bzip2-data")
+        with self.assertRaises(tools.ToolError) as cm:
+            tools.install("git", self.noprog)
+        self.assertEqual(cm.exception.kind, "bad_archive")
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.serve("node", "/good.zip", self.good_node())
+        tools.install("node", self.noprog)
+        self.assertTrue((self.root / "node").is_dir())
+        self.assertEqual([p.name for p in self.root.iterdir()], ["node"])
+
+    def test_reinstall_replaces(self):
+        top = tools.TOOLS["node"]["bin"][0]
+        self.serve("node", "/n1.zip", make_zip({f"{top}/node.exe": b"old", "stale.txt": b"s"}))
+        tools.install("node", self.noprog)
+        self.serve("node", "/n2.zip", self.good_node(b"new"))
+        tools.install("node", self.noprog)
+        self.assertEqual((self.root / "node" / top / "node.exe").read_bytes(), b"new")
+        self.assertFalse((self.root / "node" / "stale.txt").exists())
+        self.assertEqual([p.name for p in self.root.iterdir()], ["node"])
+
+    def test_network_error(self):
+        self.serve("git", "/exists.tar.bz2", b"x")
+        with mock.patch.dict(tools.TOOLS["git"], {"url": f"http://127.0.0.1:{self.port}/nope"}):
+            with self.assertRaises(tools.ToolError) as cm:
+                tools.install("git", self.noprog)
+        self.assertEqual(cm.exception.kind, "network")
+        self.assertIn("無法下載", cm.exception.message)
+        self.assertEqual(list(self.root.iterdir()), [])
+        # 連不上（埠已關閉）
+        s = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+        dead = s.server_address[1]
+        s.server_close()
+        with mock.patch.dict(tools.TOOLS["git"], {"url": f"http://127.0.0.1:{dead}/x"}):
+            with self.assertRaises(tools.ToolError) as cm:
+                tools.install("git", self.noprog)
+        self.assertEqual(cm.exception.kind, "network")
+        self.assertIn("無法下載", cm.exception.message)
+
+    def test_progress_called(self):
+        big = make_zip({"node-x/a.bin": os.urandom(700_000), "node-x/b.txt": b"b"})
+        self.serve("node", "/big.zip", big)
+        calls = []
+        tools.install("node", lambda stage, done, total: calls.append((stage, done, total)))
+        dl = [c for c in calls if c[0] == "download"]
+        self.assertTrue(dl)
+        self.assertTrue(any(c[0] == "extract" for c in calls))
+        sizes = [c[1] for c in dl]
+        self.assertEqual(sizes, sorted(sizes))
+        self.assertGreater(len(set(sizes)), 2)
+        self.assertEqual(dl[-1][1], len(big))
+        self.assertEqual(dl[-1][2], len(big))
+
+    def test_missing(self):
+        with mock.patch("shutil.which", side_effect=lambda n: None if n == "node" else "C:\\git.exe"):
+            self.assertEqual(tools.missing(), ["node"])
+        with mock.patch("shutil.which", return_value=None):
+            self.assertEqual(tools.missing(), ["git", "node"])
+        with mock.patch("shutil.which", return_value="x"):
+            self.assertEqual(tools.missing(), [])
+
+    def test_is_bundled(self):
+        app = Path(self.tmp.name) / "app"
+        py = app / "python"
+        py.mkdir(parents=True)
+        (py / "pythonw.exe").write_bytes(b"")
+        with mock.patch.object(sys, "prefix", str(py)), mock.patch.object(sys, "platform", "win32"):
+            self.assertFalse(tools.is_bundled())
+            (app / tools.BUNDLED_MARKER).write_bytes(b"")
+            self.assertTrue(tools.is_bundled())
+        with mock.patch.object(sys, "prefix", str(py)), mock.patch.object(sys, "platform", "linux"):
+            self.assertFalse(tools.is_bundled())
+
+    def test_bundled_logging(self):
+        from adf_desktop import __main__ as m
+        home = Path(self.tmp.name) / "home"
+        saved = sys.stdout, sys.stderr
+        try:
+            sys.stdout = sys.stderr = None
+            with mock.patch.object(m, "_set_app_user_model_id") as aumid:
+                m.setup_bundled(home)
+                aumid.assert_called_once()
+            print("hello-out")
+            print("hello-err", file=sys.stderr)
+            log_file = sys.stdout
+            log_file.flush()
+            log_file.close()
+            text = (home / "logs" / "app.log").read_text("utf-8")
+            self.assertIn("啟動", text)
+            self.assertIn("hello-out", text)
+            self.assertIn("hello-err", text)
+            # 超過 5,000,000 bytes 時先改名
+            (home / "logs" / "app.log").write_bytes(b"x" * 5_000_001)
+            sys.stdout = sys.stderr = None
+            with mock.patch.object(m, "_set_app_user_model_id"):
+                m.setup_bundled(home)
+            sys.stdout.close()
+            self.assertEqual((home / "logs" / "app.log.1").stat().st_size, 5_000_001)
+            self.assertLess((home / "logs" / "app.log").stat().st_size, 1000)
+        finally:
+            sys.stdout, sys.stderr = saved
+
+
+if __name__ == "__main__":
+    unittest.main()
