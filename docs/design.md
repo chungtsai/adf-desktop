@@ -1517,3 +1517,69 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - Windows 以外（macOS WebKit）的畫面。
 
 **本段不做**：收件匣、未讀、輪詢；編輯單的說明與結構區塊、`adf-module` 標籤；`adf-loop::`；自動回填；統計；代外部建立；設定用 Issue；本機草稿；一次處理多張單。
+
+
+### 13.13 Windows 安裝程式（給 PM、SA）（2026-12-14，DRAFT）
+
+**目的**：PM、SA 同事在 Windows 上用安裝程式裝好 ADF Desktop，不需要自己裝 Python；缺少 Git、Node.js 時由 App 在啟動時協助安裝。做好並確認可以安裝、啟動之後，才推送並建立 `poc/desktop-chat → main` 的 PR。
+
+**已決定（2026-12-14，使用者）**：
+
+1. 對象是 PM、SA 同事，要**安裝程式**（不是壓縮檔）。
+2. Python 用 python.org 官方的 **Windows embeddable** 套件，內嵌在 App 裡。
+3. Git、Node.js **不放進安裝程式**；部分同事沒有，**App 啟動時檢查，缺少時協助安裝**。
+4. **先不做程式碼簽章**；安裝說明教同事在「Windows 已保護您的電腦」按「其他資訊 → 仍要執行」。
+5. 建置採做法 1：PowerShell 打包腳本＋Inno Setup。
+
+**做法比較**：
+
+| 做法 | 取捨 | 結果 |
+|---|---|---|
+| 1. `build_win.ps1` 組出內嵌 Python 的資料夾，再以 Inno Setup 產生安裝程式 | 符合 Python embeddable 的決定，結構與 `build_mac.sh` 對照；建置的電腦要裝 Inno Setup | **採用** |
+| 2. PyInstaller 產生 exe，再用 Inno Setup | 有真正的 exe，但不是 embeddable；未簽章的 PyInstaller exe 常被防毒誤判 | 不採用 |
+| 3. 只給壓縮檔 | 最簡單，但沒有捷徑與解除安裝，不符合「要安裝程式」 | 不採用 |
+
+#### 13.13.1 打包（`packaging/build_win.ps1`）
+
+- 只在 Windows x64 執行。產生 `dist\win\ADF Desktop\`（App 資料夾）與 `dist\ADF-Desktop-Setup-<版本>.exe`。
+- **Python**：下載 python.org 的 `python-3.12.x-embed-amd64.zip`（固定一個 3.12 修補版，SHA256 寫在腳本裡核對，不符就刪除並停止），快取在 `packaging\.cache\`。解壓到 `ADF Desktop\python\`；改寫 `python312._pth` 加入 `Lib\site-packages` 並啟用 `import site`（embeddable 預設不讀 site-packages）。
+- **套件**：不從開發用的 `.venv` 複製（這台開發機的 `.venv` 是 3.11，`.pyd` 版本不合），改以 `pip install -r requirements.txt --target <python\Lib\site-packages> --platform win_amd64 --python-version 3.12 --only-binary=:all: --implementation cp` 取得 3.12／win_amd64 的 wheel；不含 pip、setuptools。Claude Agent SDK 的 wheel 內附 `claude.exe`。
+- **App 程式**：複製 `adf_desktop\`（不含 `__pycache__`），預先 `compileall`。
+- **自我檢查**：用內嵌的 `python.exe -s -c "import webview, clr, keyring, claude_agent_sdk, adf_desktop.app"` 確認載得起來，並確認 `sys.prefix` 在 App 資料夾內。
+- **圖示**：`packaging\adf-desktop.ico`（專案還沒有，建置者做一個簡單的圖示並提交）。
+- **安裝程式**：`packaging\adf-desktop.iss`（Inno Setup 6），由腳本呼叫 `ISCC.exe`；找不到 Inno Setup 時停止並說明「請先安裝 Inno Setup 6（`winget install JRSoftware.InnoSetup`）」。
+- **版本號**：`0.1.0`（與 Mac 版一致）；安裝程式的版本資訊同此，檔名帶版本。
+
+#### 13.13.2 安裝與啟動
+
+- **只裝給目前使用者**：`PrivilegesRequired=lowest`，安裝到 `%LOCALAPPDATA%\Programs\ADF Desktop`，不需要系統管理員權限。開始功能表與（選用的）桌面捷徑；可從「設定 → 應用程式」解除安裝。解除安裝**不刪** `~\.adf-desktop\`（設定、專案清單、記錄）、鑰匙圈中的 token，以及 `%LOCALAPPDATA%\ADF Desktop\tools\`。
+- **捷徑**指向 `python\pythonw.exe -s -m adf_desktop`（沒有命令列視窗），工作目錄為 App 資料夾，圖示用 `adf-desktop.ico`，並設定 `AppUserModelID = local.adf-desktop`。
+- **App 端（`__main__.py`）**：在 Windows 內嵌模式（`sys.prefix` 在 App 資料夾內，或 `sys.executable` 是 `pythonw.exe`）時：
+  - 呼叫 `SetCurrentProcessExplicitAppUserModelID("local.adf-desktop")`，工作列顯示為 ADF Desktop 而不是 Python。
+  - `pythonw` 沒有主控台：把 stdout／stderr 寫到 `~\.adf-desktop\logs\app.log`（超過 5 MB 時換成 `app.log.1`，與 Mac 啟動器相同），每次啟動寫一行時間。
+  - 把 `%LOCALAPPDATA%\ADF Desktop\tools\` 下已安裝的 Git、Node.js 路徑**加在 PATH 最前面**（只影響 App 與它啟動的子程序；開發模式也一樣適用，方便測試）。
+- **WebView2**：pywebview 在 Windows 用 Edge WebView2；Windows 10（新版）與 11 內建。啟動失敗時 `app.log` 會有錯誤；安裝說明列出「沒有 WebView2 時到微軟網站安裝 Evergreen Runtime」。
+- 使用者環境變數（`ADF_DESKTOP_GITLAB_URL`、`ADF_DESKTOP_CA_FILE` 等）由 Windows 直接傳給 App，不需要像 Mac 讀登入 shell。
+
+#### 13.13.3 啟動時協助安裝 Git、Node.js
+
+- **檢查**：App 啟動時（只在 Windows）看 `git`、`node` 找不找得到（含 `tools\` 下 App 自己裝的）。都有就不顯示任何東西。
+- **缺少時**：主畫面上方顯示一列提示「這台電腦缺少 Git／Node.js，部分功能（從 GitLab 取得專案、讀取 ADF 進度）無法使用」與按鈕「自動安裝」「稍後」。「稍後」本次啟動不再提示。
+- **自動安裝**（按下才做）：
+  - Git：git-for-windows 官方的 **MinGit** 64 位元 zip；Node.js：nodejs.org 官方的 **LTS** `node-v<版本>-win-x64.zip`。版本、網址、SHA256 固定寫在程式裡（`adf_desktop/tools.py`），只從這兩個網址下載（https）。
+  - 下載到暫存檔 → 核對 SHA256（不符就刪除、顯示錯誤、不解壓）→ 解壓到 `%LOCALAPPDATA%\ADF Desktop\tools\git\`、`...\node\`（檢查每個項目的路徑都在目標資料夾內，防止 zip 路徑穿越）→ 先解到暫存資料夾、成功後再改名，失敗不留半套。
+  - 進度：顯示「下載中 n MB／m MB」「解壓中」，完成後把路徑加到 App 的 PATH 並重新檢查；按鈕在進行中停用。
+  - **不需要管理員權限、不改系統 PATH**，也不影響電腦上原本裝的 Git、Node。
+  - 下載失敗（公司網路擋、代理）：顯示原因與手動方式（官方下載頁連結、「自己安裝後重開 App」）。代理沿用系統的 `HTTPS_PROXY`；憑證用 Windows 的憑證存放區（`ssl.create_default_context()` 在 Windows 會載入）。
+- **本段不做**：Git、Node 的自動更新；把 App 裝的 Git、Node 給 App 以外使用。
+- MinGit 沒有 bash：PM、SA 不需要；工程師的「安裝 ADF」前置檢查本來就要求 bash，仍要自己裝完整的 Git for Windows（13.11.4）。
+
+#### 13.13.4 安全、驗證與文件
+
+- 下載只限固定網址＋固定 SHA256；解壓前檢查路徑；不執行下載的安裝程式（只解 zip）。
+- 安裝程式未簽章：README 與安裝說明寫清楚 SmartScreen「其他資訊 → 仍要執行」的步驟，並說明正式發佈需要公司的程式碼簽章憑證。
+- 測試：`tests/test_tools.py`（偵測、PATH 前置、SHA 不符不解壓、zip 路徑穿越被拒、解壓失敗不留半套、下載失敗的訊息；以本機假的 HTTP 伺服器提供 zip，不連外網）；`__main__` 的記錄與 AppUserModelID 以單元測試覆蓋可測的部分。
+- **建置驗證（這台 Windows）**：執行 `build_win.ps1` 成功產生安裝程式 → 以目前使用者安裝 → 從開始功能表的捷徑啟動 → 視窗出現、`app.log` 有啟動紀錄、沒有錯誤 → 用安裝後的 App 跑畫面自測（`ADF_DESKTOP_SELFTEST`，`--agent mock`）→ 解除安裝後 App 資料夾被移除、`~\.adf-desktop\` 仍在。協助安裝 Git／Node 的實際下載，以「暫時讓 App 看不到 git、node」的方式在這台驗證一次。
+- 文件：README 新增「打包成 Windows 安裝程式」與「給同事的安裝說明」（含仍要執行、WebView2、缺 Git／Node 時按「自動安裝」）。
+
+**沒有驗證、留給之後**：真正沒有 Git／Node 的同事電腦、公司代理與防毒的實際反應、Windows 10 舊版沒有 WebView2 的情況。
