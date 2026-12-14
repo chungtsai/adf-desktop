@@ -313,9 +313,26 @@ def _rename(src: Path, dst: Path, wait: float = 30.0) -> None:
             delay = min(delay * 2, 2.0)
 
 
+def _cleanup_leftovers(name: str, root: Path) -> None:
+    """清掉上次安裝中途被關閉而留下的下載暫存檔（.dl-）與舊版資料夾（.old-）。"""
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    for p in entries:
+        try:
+            if p.name.startswith(f".dl-{name}-") and p.is_file():
+                p.unlink()
+            elif p.name.startswith(f".old-{name}-") and p.is_dir():
+                _rmtree(p)
+        except OSError:
+            pass
+
+
 def install(name: str, progress: Callable[[str, int, int], None]) -> None:
     spec = TOOLS[name]
     root = tools_root()
+    _cleanup_leftovers(name, root)
     try:
         root.mkdir(parents=True, exist_ok=True)
         fd, dl_name = tempfile.mkstemp(prefix=f".dl-{name}-", dir=root)

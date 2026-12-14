@@ -497,8 +497,13 @@ def git_env(settings: dict, remote: str) -> dict | None:
            ("core.hooksPath", str(hooks)),
            ("core.fsmonitor", "false"),
            ("http.followRedirects", "false")]
-    env = {"GIT_CONFIG_COUNT": str(len(cfg))}
-    for i, (k, v) in enumerate(cfg):
+    # 接在既有的 GIT_CONFIG_*（例如自帶 Git 的 http.sslBackend=schannel）之後，不能蓋掉
+    try:
+        start = max(0, int(os.environ.get("GIT_CONFIG_COUNT") or 0))
+    except ValueError:
+        start = 0
+    env = {"GIT_CONFIG_COUNT": str(start + len(cfg))}
+    for i, (k, v) in enumerate(cfg, start):
         env[f"GIT_CONFIG_KEY_{i}"] = k
         env[f"GIT_CONFIG_VALUE_{i}"] = v
     ca = os.environ.get("ADF_DESKTOP_CA_FILE")

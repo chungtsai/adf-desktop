@@ -133,6 +133,21 @@ class ToolsTest(ServerBase):
         self.assertEqual(env2["GIT_CONFIG_KEY_1"], "http.sslBackend")
         self.assertEqual(env2["GIT_CONFIG_VALUE_1"], "schannel")
 
+    def test_install_cleans_interrupted_leftovers(self):
+        self.root.mkdir(parents=True)
+        dl = self.root / ".dl-node-abc123"
+        dl.write_bytes(b"partial")
+        old = self.root / ".old-node-deadbeef"
+        (old / "sub").mkdir(parents=True)
+        (old / "sub" / "f.txt").write_text("x")
+        other = self.root / ".dl-git-keep"
+        other.write_bytes(b"other tool")
+        self.serve("node", "/node.zip", self.good_node())
+        tools.install("node", self.noprog)
+        self.assertFalse(dl.exists())
+        self.assertFalse(old.exists())
+        self.assertTrue(other.exists())
+
     def test_env_only_for_own_git(self):
         env = {"PATH": "C:\\a"}
         tools.apply_env(env)

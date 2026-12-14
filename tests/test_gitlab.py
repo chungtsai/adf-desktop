@@ -28,6 +28,12 @@ from adf_desktop import config, gitlab, gitops, prompts  # noqa: E402
 from adf_desktop.app import Api  # noqa: E402
 from fake_gitlab import FakeGitLab  # noqa: E402
 
+# 測試要與本機設定隔離：假 GitLab 會回 401，若系統 gitconfig 有 credential.helper=manager（Git Credential Manager），
+# git 會跳出登入視窗。不讀系統 gitconfig、也不讓 GCM 互動。
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+os.environ["GCM_INTERACTIVE"] = "never"
+os.environ["GIT_TERMINAL_PROMPT"] = "0"
+
 
 class MemoryKeyring(keyring.backend.KeyringBackend):
     priority = 1
@@ -230,8 +236,9 @@ class GitAuthEnvTest(GitLabBase):
 
     def test_env_shape(self):
         env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
-        self.assertEqual(env["GIT_CONFIG_COUNT"], "5")
-        keys = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(5)}
+        start = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+        self.assertEqual(env["GIT_CONFIG_COUNT"], str(start + 5))
+        keys = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(start, start + 5)}
         self.assertEqual(keys["credential.helper"], "")
         self.assertEqual(keys["core.fsmonitor"], "false")
         self.assertEqual(keys["http.followRedirects"], "false")
@@ -242,6 +249,23 @@ class GitAuthEnvTest(GitLabBase):
         self.assertEqual(keys[f"http.{self.fake.url}/.extraHeader"],
                          "Authorization: Basic " + base64.b64encode(b"adf-desktop:glpat-good").decode())
         self.assertIsNone(gitlab.git_env(self.settings, "https://github.com/x/y.git"))
+
+    def test_env_keeps_own_git_schannel(self):
+        from adf_desktop import tools
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"ADF_DESKTOP_TOOLS_DIR": td}):
+            bash = Path(td) / "git" / "bin" / "bash.exe"
+            bash.parent.mkdir(parents=True)
+            bash.write_bytes(b"")
+            tools.apply_env()
+            self.assertEqual(os.environ["GIT_CONFIG_COUNT"], "1")
+            env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
+            self.assertEqual(env["GIT_CONFIG_COUNT"], "6")
+            self.assertNotIn("GIT_CONFIG_KEY_0", env)
+            merged = {**os.environ, **env}
+            self.assertEqual(merged["GIT_CONFIG_KEY_0"], "http.sslBackend")
+            self.assertEqual(merged["GIT_CONFIG_VALUE_0"], "schannel")
+            self.assertTrue(merged["GIT_CONFIG_KEY_1"].startswith("http."))
+            self.assertEqual(merged["GIT_CONFIG_KEY_5"], "http.followRedirects")
 
     def test_header_reaches_gitlab_only(self):
         before = dict(os.environ)

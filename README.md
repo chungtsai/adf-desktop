@@ -125,7 +125,7 @@ pwsh packaging\build_win.ps1
 5. 畫面上方出現「這台電腦缺少 Git／Node.js」時，按「**自動安裝**」：App 會從官方網站下載並裝到 `%LOCALAPPDATA%\ADF Desktop\tools\`，只給 App 使用，不影響電腦上其他程式。公司網路擋下載時，依畫面上的連結自己安裝，再重開 App。
 6. 視窗打不開（多半是舊版 Windows 10 沒有 WebView2）：到微軟網站下載安裝「Microsoft Edge WebView2 Runtime」的 Evergreen 版本，再開一次。
 7. 有問題時，把記錄檔 `%USERPROFILE%\.adf-desktop\logs\app.log` 傳給工程師。
-8. 解除安裝：「設定 → 應用程式」找到 ADF Desktop。設定、專案清單（`~\.adf-desktop\`）、登入資訊與 App 裝的 Git／Node.js 都會保留。
+8. 解除安裝：「設定 → 應用程式」找到 ADF Desktop。設定、專案清單（`~\.adf-desktop\`）、登入資訊與 App 裝的 Git／Node.js 都會保留。 解除安裝後，`%LOCALAPPDATA%\Programs\ADF Desktop` 可能留下空資料夾或 `unins000.exe`，確認沒有要用的檔案後可以手動刪除。
 
 ## 測試
 

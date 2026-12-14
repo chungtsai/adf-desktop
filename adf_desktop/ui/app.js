@@ -15,10 +15,7 @@ async function init() {
   fillApproval();
   $('role').value = S.settings.role; $('userName').value = S.settings.user_name || '';
   markNeedName();
-  for (const a of S.agents) {
-    const o = new Option(a.label + (a.available ? '' : '（未安裝）'), a.id); o.disabled = !a.available; o.title = a.available ? '' : a.hint || '';
-    $('agent').add(o);
-  }
+  fillAgents();
   const usable = S.agents.find(a => a.id === S.settings.agent && a.available) || S.agents.find(a => a.available);
   $('agent').value = usable.id; if (usable.id !== S.settings.agent) await saveSettings({agent: usable.id});
   fillModels(); fillStyles(); $('allowWrite').checked = !!S.settings.allow_write;
@@ -30,6 +27,16 @@ async function init() {
   renderProjects();
   if (S.projects.length) selectProject(S.projects[0].path);
   checkAllAgents(); checkVersions(); glStatus(); toolsCheck();
+}
+
+function fillAgents() {
+  const sel = $('agent'), cur = sel.value;
+  sel.innerHTML = '';
+  for (const a of S.agents) {
+    const o = new Option(a.label + (a.available ? '' : '（未安裝）'), a.id); o.disabled = !a.available; o.title = a.available ? '' : a.hint || '';
+    sel.add(o);
+  }
+  if (cur && S.agents.some(a => a.id === cur)) sel.value = cur;
 }
 
 function showEnv() {
@@ -68,7 +75,8 @@ function openToolsDlg() {
   $('tlMsg').textContent = '將從官方網站下載下列項目（會核對檔案雜湊值）：';
   const ul = $('tlList'); ul.innerHTML = '';
   for (const i of TL.items) { const li = document.createElement('li'); li.textContent = `${i.label} ${i.version}（下載約 ${i.size_mb} MB）`; ul.appendChild(li); }
-  $('tlNote').textContent = `安裝位置：${TL.location}（App 自己的工具資料夾）。不需要系統管理員權限，不會改動電腦上已經安裝的版本。`;
+  const slow = TL.items.some(i => i.name === 'git') ? 'Git 檔案較大，在較慢的電腦上可能需要 10–20 分鐘。' : '';
+  $('tlNote').textContent = `安裝位置：${TL.location}（App 自己的工具資料夾）。不需要系統管理員權限，不會改動電腦上已經安裝的版本。${slow}`;
   $('tlProg').hidden = true; $('tlErr').hidden = true;
   $('tlGo').textContent = '開始安裝'; $('tlGo').hidden = false; $('tlClose').textContent = '取消';
   toolsSetBusy(false);
@@ -104,7 +112,11 @@ async function onToolsEnd(e) {
   if (e.ok) {
     $('tlProg').hidden = false; $('tlProg').textContent = '已安裝，可以開始使用';
     $('tlErr').hidden = true; $('tlGo').hidden = true; $('tlClose').textContent = '完成';
-    try { S.env = (await api().init_state()).env; showEnv(); } catch (_) { /* 下次啟動會重新讀取 */ }
+    try {
+      const st = await api().init_state();
+      S.env = st.env; showEnv();
+      S.agents = st.agents; fillAgents(); checkAllAgents();   // 裝好 Node 後 AI 清單的可用狀態也要更新
+    } catch (_) { /* 下次啟動會重新讀取 */ }
     renderToolsBar();
   } else {
     toolsFail(e.error || '安裝失敗');
