@@ -1521,7 +1521,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 
 ### 13.13 Windows 安裝程式（給 PM、SA）（2026-12-14，DRAFT）
 
-**目的**：PM、SA 同事在 Windows 上用安裝程式裝好 ADF Desktop，不需要自己裝 Python；缺少 Git、Node.js 時由 App 在啟動時協助安裝。做好並確認可以安裝、啟動之後，才推送並建立 `poc/desktop-chat → main` 的 PR。
+**目的**：PM、SA 同事在 Windows 上用安裝程式裝好 ADF Desktop，不需要自己裝 Python；缺少 Git、Node.js 時由 App 在啟動時協助安裝。做好並確認可以安裝、啟動之後，`feat/windows-installer` 合併回 `poc/desktop-chat`，再推送並建立 `poc/desktop-chat → main` 的 PR（使用者 2026-12-14 已同意推送與建立 PR）。
 
 **已決定（2026-12-14，使用者）**：
 
@@ -1543,7 +1543,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 
 - 只在 Windows x64 執行。產生 `dist\win\ADF Desktop\`（App 資料夾）與 `dist\ADF-Desktop-Setup-<版本>.exe`。
 - **Python**：下載 python.org 的 `python-3.12.x-embed-amd64.zip`（固定一個 3.12 修補版，SHA256 寫在腳本裡核對，不符就刪除並停止），快取在 `packaging\.cache\`。解壓到 `ADF Desktop\python\`；改寫 `python312._pth` 加入 `Lib\site-packages` 並啟用 `import site`（embeddable 預設不讀 site-packages）。
-- **套件**：不從開發用的 `.venv` 複製（這台開發機的 `.venv` 是 3.11，`.pyd` 版本不合），改以 `pip install -r requirements.txt --target <python\Lib\site-packages> --platform win_amd64 --python-version 3.12 --only-binary=:all: --implementation cp` 取得 3.12／win_amd64 的 wheel；不含 pip、setuptools。Claude Agent SDK 的 wheel 內附 `claude.exe`。
+- **套件**（純 Python 套件若只有 sdist，允許在建置時用 pip 從 PyPI 建成 wheel 再安裝；有編譯碼的套件一律要官方 win_amd64／cp312 wheel）：不從開發用的 `.venv` 複製（這台開發機的 `.venv` 是 3.11，`.pyd` 版本不合），改以 `pip install -r requirements.txt --target <python\Lib\site-packages> --platform win_amd64 --python-version 3.12 --only-binary=:all: --implementation cp` 取得 3.12／win_amd64 的 wheel；不含 pip、setuptools。Claude Agent SDK 的 wheel 內附 `claude.exe`。
 - **App 程式**：複製 `adf_desktop\`（不含 `__pycache__`），預先 `compileall`。
 - **自我檢查**：用內嵌的 `python.exe -s -c "import webview, clr, keyring, claude_agent_sdk, adf_desktop.app"` 確認載得起來，並確認 `sys.prefix` 在 App 資料夾內。
 - **圖示**：`packaging\adf-desktop.ico`（專案還沒有，建置者做一個簡單的圖示並提交）。
@@ -1566,13 +1566,15 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **檢查**：App 啟動時（只在 Windows）看 `git`、`node` 找不找得到（含 `tools\` 下 App 自己裝的）。都有就不顯示任何東西。
 - **缺少時**：主畫面上方顯示一列提示「這台電腦缺少 Git／Node.js，部分功能（從 GitLab 取得專案、讀取 ADF 進度）無法使用」與按鈕「自動安裝」「稍後」。「稍後」本次啟動不再提示。
 - **自動安裝**（按下才做）：
-  - Git：git-for-windows 官方的 **MinGit** 64 位元 zip；Node.js：nodejs.org 官方的 **LTS** `node-v<版本>-win-x64.zip`。版本、網址、SHA256 固定寫在程式裡（`adf_desktop/tools.py`），只從這兩個網址下載（https）。
+  - Git：git-for-windows 官方發佈頁的**完整可攜版** `Git-<版本>-64-bit.tar.bz2`（含 bash；**不用 MinGit**，因為內附的 Claude Code 在 Windows 要靠 Git Bash 才能執行指令）；Node.js：nodejs.org 官方的 **LTS** `node-v<版本>-win-x64.zip`。版本、網址、SHA256 固定寫在程式裡（`adf_desktop/tools.py`），以官方發佈頁／`SHASUMS256.txt` 的雜湊為準，只從這兩個網站下載（https）。
   - 下載到暫存檔 → 核對 SHA256（不符就刪除、顯示錯誤、不解壓）→ 解壓到 `%LOCALAPPDATA%\ADF Desktop\tools\git\`、`...\node\`（檢查每個項目的路徑都在目標資料夾內，防止 zip 路徑穿越）→ 先解到暫存資料夾、成功後再改名，失敗不留半套。
   - 進度：顯示「下載中 n MB／m MB」「解壓中」，完成後把路徑加到 App 的 PATH 並重新檢查；按鈕在進行中停用。
   - **不需要管理員權限、不改系統 PATH**，也不影響電腦上原本裝的 Git、Node。
+  - App 用自己裝的 Git 時，另外只對 App 設定：`CLAUDE_CODE_GIT_BASH_PATH` 指向 `tools\git\bin\bash.exe`（讓 Claude Code 找得到 bash），以及 git 用 Windows 憑證存放區（`GIT_CONFIG_COUNT`／`GIT_CONFIG_KEY_0=http.sslBackend`／`GIT_CONFIG_VALUE_0=schannel`），內網 GitLab 的公司 CA 只要裝在 Windows 就能用。
   - 下載失敗（公司網路擋、代理）：顯示原因與手動方式（官方下載頁連結、「自己安裝後重開 App」）。代理沿用系統的 `HTTPS_PROXY`；憑證用 Windows 的憑證存放區（`ssl.create_default_context()` 在 Windows 會載入）。
 - **本段不做**：Git、Node 的自動更新；把 App 裝的 Git、Node 給 App 以外使用。
-- MinGit 沒有 bash：PM、SA 不需要；工程師的「安裝 ADF」前置檢查本來就要求 bash，仍要自己裝完整的 Git for Windows（13.11.4）。
+- 完整可攜版 Git 含 bash，所以工程師的「安裝 ADF」前置檢查（13.11.4）也能通過。
+- **Claude 登入**：內附的 `claude.exe`（在 `claude_agent_sdk\_bundled\`）在內嵌模式下也加到 App 的 PATH，現有的「開啟終端機登入」（Windows 開 cmd 執行 `claude` 登入指令）就能用；AI 對話在只有 App 自己裝的 Git 的環境要實測一次。
 
 #### 13.13.4 安全、驗證與文件
 
