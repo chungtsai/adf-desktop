@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from adf_desktop import project as proj, updater, versions  # noqa: E402
+from adf_desktop import gitops, project as proj, updater, versions  # noqa: E402
 import fake_framework as ff  # noqa: E402
 
 POSIX = os.name != "nt"
@@ -42,6 +42,15 @@ class HomeMixin:
 
     def project(self, name="proj", **kw) -> str:
         return ff.make_project(self.tmp / name, **kw)
+
+
+class GitEnvTest(unittest.TestCase):
+    def test_background_git_never_shows_gcm_ui(self):
+        with mock.patch.object(gitops.subprocess, "run") as run:
+            gitops._git(["ls-remote", "--tags", "https://example.invalid/x.git"])
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["GCM_INTERACTIVE"], "never")
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
 
 
 class VersionLogicTest(unittest.TestCase):

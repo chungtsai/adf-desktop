@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 URL_RE = re.compile(r"^(https://|ssh://|git@[\w.-]+:|file://|/|~)")
 # Windows 以 pythonw 啟動時，子程序不要彈出主控台視窗
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-_ENV = {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}  # 不讓 git 在背景卡在輸入帳密
+_ENV = {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GCM_INTERACTIVE": "never"}  # 不讓 git（含 Git Credential Manager）在背景卡在輸入帳密或跳出登入視窗
 
 
 def _git(args: list[str], cwd: str | Path | None = None, timeout: int = 120,
