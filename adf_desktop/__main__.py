@@ -25,14 +25,17 @@ def setup_bundled(home: Path) -> None:
     """Windows 內嵌模式（pythonw 沒有主控台）：設定工作列身分，並把 stdout／stderr 寫到 app.log。"""
     _set_app_user_model_id()
     logs = Path(home) / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
     log = logs / "app.log"
     try:
+        logs.mkdir(parents=True, exist_ok=True)
         if log.exists() and log.stat().st_size > LOG_MAX_BYTES:
             os.replace(log, logs / "app.log.1")
     except OSError:
         pass
-    f = open(log, "a", encoding="utf-8", buffering=1)
+    try:
+        f = open(log, "a", encoding="utf-8", errors="backslashreplace", buffering=1)
+    except OSError:
+        f = open(os.devnull, "w", encoding="utf-8")
     sys.stdout = f
     sys.stderr = f
     f.write(f"=== ADF Desktop 啟動 {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")

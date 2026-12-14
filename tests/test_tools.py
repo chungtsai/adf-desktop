@@ -155,14 +155,15 @@ class ToolsTest(unittest.TestCase):
         link = tarfile.TarInfo("link")
         link.type = tarfile.SYMTYPE
         link.linkname = "/etc/passwd"
-        hard = tarfile.TarInfo("hard")
-        hard.type = tarfile.LNKTYPE
-        hard.linkname = "ok.txt"
         for label, data in {
             "abs": make_tar({"/abs.txt": b"x"}),
             "dotdot": make_tar({"a/../../x.txt": b"x"}),
             "symlink": make_tar({"ok.txt": b"y"}, extra=[link]),
-            "hardlink": make_tar({"ok.txt": b"y"}, extra=[hard]),
+            "hl_dotdot": make_tar({"ok.txt": b"y"}, extra=[self.hard("h", "../x")]),
+            "hl_abs": make_tar({"ok.txt": b"y"}, extra=[self.hard("h", "/etc/passwd")]),
+            "hl_missing": make_tar({"ok.txt": b"y"}, extra=[self.hard("h", "nope.txt")]),
+            "hl_dir": make_tar({"ok.txt": b"y"}, extra=[self.dir("d"), self.hard("h", "d")]),
+            "hl_later": make_tar({}, extra=[self.hard("h", "ok.txt")]),
         }.items():
             with self.subTest(label):
                 self.serve("git", f"/{label}.tar.bz2", data)
@@ -170,6 +171,33 @@ class ToolsTest(unittest.TestCase):
                     tools.install("git", self.noprog)
                 self.assertEqual(cm.exception.kind, "bad_archive")
                 self.assertEqual(list(self.root.iterdir()), [])
+
+    @staticmethod
+    def hard(name, linkname):
+        ti = tarfile.TarInfo(name)
+        ti.type = tarfile.LNKTYPE
+        ti.linkname = linkname
+        return ti
+
+    @staticmethod
+    def dir(name):
+        ti = tarfile.TarInfo(name)
+        ti.type = tarfile.DIRTYPE
+        return ti
+
+    def test_hardlink_to_earlier_file_ok(self):
+        self.serve("git", "/hl.tar.bz2",
+                   make_tar({"bin/bash.exe": b"same", "cmd/git.exe": b""},
+                            extra=[self.hard("libexec/git-core/git-add.exe", "bin/bash.exe")]))
+        tools.install("git", self.noprog)
+        self.assertEqual((self.root / "git" / "libexec" / "git-core" / "git-add.exe").read_bytes(), b"same")
+
+    def test_stale_tmp_cleared(self):
+        (self.root / ".tmp-node").mkdir(parents=True)
+        (self.root / ".tmp-node" / "junk").write_bytes(b"x")
+        self.serve("node", "/n.zip", self.good_node())
+        tools.install("node", self.noprog)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["node"])
 
     def test_extract_failure_leaves_nothing(self):
         self.serve("node", "/bad.zip", b"this is not a zip")

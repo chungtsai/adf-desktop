@@ -218,17 +218,36 @@ def _extract_zip(archive: Path, dest: Path, progress) -> None:
 
 def _extract_tar(archive: Path, dest: Path, progress) -> None:
     with tarfile.open(archive, "r:bz2") as tf:
+        progress("extract", 0, 0)  # 驗證階段要讀完整個 bz2，先通知畫面
         members = tf.getmembers()
         plan = []
+        files: dict = {}  # 已出現的一般檔：正規化路徑 -> 目標路徑
         for m in members:
             rel = _safe_rel(m.name)
-            if not (m.isfile() or m.isdir()):
+            target = _inside(dest, rel)
+            link = None
+            if m.islnk():
+                lrel = _safe_rel(m.linkname)
+                _inside(dest, lrel)
+                link = files.get(lrel)
+                if link is None:
+                    raise ToolError("bad_archive", f"壓縮檔含不安全的連結：{m.name}")
+                files[rel] = target
+            elif m.isfile():
+                files[rel] = target
+            elif not m.isdir():
                 raise ToolError("bad_archive", f"壓縮檔含連結或特殊檔案：{m.name}")
-            plan.append((m, _inside(dest, rel)))
+            plan.append((m, target, link))
         total = len(plan)
-        for i, (m, target) in enumerate(plan, 1):
+        for i, (m, target, link) in enumerate(plan, 1):
             if m.isdir():
                 target.mkdir(parents=True, exist_ok=True)
+            elif link is not None:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(link, target)
+                except OSError:
+                    shutil.copyfile(link, target)
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 src = tf.extractfile(m)
@@ -240,8 +259,8 @@ def _extract_tar(archive: Path, dest: Path, progress) -> None:
 
 
 def _extract(spec: dict, archive: Path, dest: Path, progress) -> None:
-    dest.mkdir(parents=True)
     try:
+        dest.mkdir(parents=True)
         if spec["kind"] == "zip":
             _extract_zip(archive, dest, progress)
         else:
