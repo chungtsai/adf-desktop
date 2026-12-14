@@ -1585,3 +1585,19 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - 文件：README 新增「打包成 Windows 安裝程式」與「給同事的安裝說明」（含仍要執行、WebView2、缺 Git／Node 時按「自動安裝」）。
 
 **沒有驗證、留給之後**：真正沒有 Git／Node 的同事電腦、公司代理與防毒的實際反應、Windows 10 舊版沒有 WebView2 的情況。
+
+#### 13.13.5 實作狀態（2026-12-14）
+
+- **已實作**：`adf_desktop/tools.py`（偵測、下載核對、安全解壓、PATH 前置與 Git 環境變數）、`__main__.py` 內嵌模式（AppUserModelID、`app.log`）、啟動時的缺少工具提示列與「自動安裝」、`packaging/build_win.ps1`、`packaging/adf-desktop.iss`、`packaging/adf-desktop.ico`。
+- **測試**：`tests/test_tools.py` 22 項（本機假 HTTP 伺服器，不連外網），全部通過。
+- **固定版本**：Python `3.12.10` embeddable（3.12 最後一個有 Windows 二進位檔的修補版；SHA256 取自 python.org 該檔的 SPDX，與下載檔計算值相同）、Git `2.56.1.windows.2` 完整可攜版、Node.js `26.15.0` LTS。
+- **打包**：pip 以 `--only-binary=:all:` 取得 3.12／win_amd64 wheel；只有 sdist 的純 Python 套件是 `proxy-tools`（pywebview 的相依），在建置時建成 wheel。App 資料夾約 377 MB，安裝程式 `ADF-Desktop-Setup-0.1.0.exe` 約 136.5 MB（143,085,796 bytes）。Inno Setup 沒有內建繁體中文語系檔，安裝精靈用英文。
+- **建置驗證（這台 Windows 11）**：
+  1. `winget install JRSoftware.InnoSetup --scope user`：成功（6.7.3，裝在 `%LOCALAPPDATA%\Programs\Inno Setup 6`）。
+  2. `pwsh packaging\build_win.ps1`：成功，自我檢查 `is_bundled()` 為真、`sys.prefix` 在 App 資料夾內。
+  3. 靜默安裝（`/VERYSILENT /CURRENTUSER`）：結束碼 0；`pythonw.exe`、標記檔與開始功能表捷徑（`-s -m adf_desktop`、工作目錄、圖示）都正確。
+  4. 以捷徑同樣的指令啟動：視窗標題「ADF Desktop」，`app.log` 有本次啟動時間、沒有 Traceback；結束自己啟動的行程樹。
+  5. 安裝後的 python 跑畫面自測（`--agent mock`、不給專案、`ADF_DESKTOP_HOME` 指向暫存）：`console_errors` 與 `dialogs` 都是空的；沒有專案所以專案相關步驟在 `project_last` 停止（預期）。
+  6. 實際下載安裝 Node.js 與 Git（`ADF_DESKTOP_TOOLS_DIR` 指向暫存）：`node.exe --version` → v26.15.0、`git.exe --version` → 2.56.1.windows.2、`bash.exe --version` → GNU bash 5.3.20。過程中找到並修正兩個問題：真正的 Git 封存檔含 5 個指向 `/proc` 的 MSYS 符號連結（`dev/fd`、`dev/std*`、`etc/mtab`，改為只略過這 5 個）；解壓後改名被防毒短暫鎖住（`WinError 5`，改為重試最多 30 秒）。這一步用 repo 內修正後的 `tools.py` 搭配安裝後的內嵌 Python 執行。
+  7. 解除安裝（`unins000.exe /VERYSILENT /SUPPRESSMSGBOXES`）：結束碼 0；開始功能表捷徑與「應用程式」登錄項目移除，`~\.adf-desktop\` 仍在，沒有動到 `%LOCALAPPDATA%\ADF Desktop\tools\`。App 資料夾只剩 `unins000.exe` 一個檔（解除安裝程式自我刪除沒有成功，可能是防毒短暫鎖住；事後可以直接刪除），手動刪除。
+- **尚未驗證**：含上述兩個修正的安裝程式重新建置後的完整安裝、啟動（建置時記憶體不足被中止，需要重跑 `build_win.ps1`）；從開始功能表實際點捷徑（以相同指令代替）；工作列顯示的身分與圖示；在只有 App 自己裝的 Git 的環境跑 AI 對話；以及上面「沒有驗證、留給之後」各項。

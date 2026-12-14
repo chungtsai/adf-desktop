@@ -100,6 +100,33 @@ packaging/build_mac.sh --install  # 另外安裝到 ~/Applications（已存在�
 - 只有 ad-hoc 簽章，適合在自己的電腦使用；給別人時對方第一次要在 Finder 按右鍵選「打開」。正式發佈需要 Apple 開發者簽章與公證。
 - 打包後的 App 也能跑畫面自測：`ADF_DESKTOP_SELFTEST=st.json "dist/ADF Desktop.app/Contents/MacOS/ADF Desktop" <暫存 clone> --agent mock`。
 
+## 打包成 Windows 安裝程式
+
+需要：Windows x64、PowerShell 7（`pwsh`）、[Inno Setup 6](https://jrsoftware.org/isinfo.php)（`winget install JRSoftware.InnoSetup`，可加 `--scope user`）、能連網（python.org、PyPI）；執行 pip 用的 Python 預設是專案的 `.venv`（或 `-Python <路徑>` 指定）。
+
+```powershell
+pwsh packaging\build_win.ps1
+```
+
+- 產物：`dist\win\ADF Desktop\`（App 資料夾）與 `dist\ADF-Desktop-Setup-0.1.0.exe`（約 137 MB；App 資料夾約 377 MB，主要是 Claude Agent SDK 內附的 `claude.exe`）。
+- 內嵌 Python：python.org 官方的 Windows embeddable `python-3.12.10-embed-amd64.zip`（3.12 最後一個有 Windows 二進位檔的版本），以固定的 SHA256 核對，快取在 `packaging\.cache\`；`python312._pth` 加入 `Lib\site-packages` 與 `import site`。
+- 套件：`pip install -r requirements.txt --target … --platform win_amd64 --python-version 3.12 --only-binary=:all:` 取得 3.12／win_amd64 的 wheel，不從 `.venv` 複製；只有 sdist 的純 Python 套件（目前是 `proxy-tools`）先用 pip 建成 wheel。不含 pip、setuptools。
+- App 資料夾根目錄的 `adf-desktop.bundled` 是內嵌模式標記（`tools.is_bundled()`）：工作列身分、記錄寫到 `~\.adf-desktop\logs\app.log`、啟動時檢查 Git／Node.js。
+- 安裝程式只裝給目前使用者（`%LOCALAPPDATA%\Programs\ADF Desktop`，不需要管理員權限），捷徑執行 `python\pythonw.exe -s -m adf_desktop`。Inno Setup 沒有內建繁體中文語系檔，安裝精靈是英文。
+- **未簽章**：第一次執行會出現 SmartScreen；正式發佈需要公司的程式碼簽章憑證。
+- 安裝後的 App 也能跑畫面自測：`$env:ADF_DESKTOP_SELFTEST='st.json'; & "$env:LOCALAPPDATA\Programs\ADF Desktop\python\python.exe" -s -m adf_desktop --agent mock`。
+
+### 給同事的安裝說明
+
+1. 下載 `ADF-Desktop-Setup-0.1.0.exe`，按兩下執行。
+2. 出現「Windows 已保護您的電腦」時，按「**其他資訊**」→「**仍要執行**」（安裝程式沒有數位簽章）。
+3. 依畫面按「Next」→「Install」。只裝給自己，**不需要管理員權限**；可勾選建立桌面捷徑。
+4. 從開始功能表開啟「ADF Desktop」。
+5. 畫面上方出現「這台電腦缺少 Git／Node.js」時，按「**自動安裝**」：App 會從官方網站下載並裝到 `%LOCALAPPDATA%\ADF Desktop\tools\`，只給 App 使用，不影響電腦上其他程式。公司網路擋下載時，依畫面上的連結自己安裝，再重開 App。
+6. 視窗打不開（多半是舊版 Windows 10 沒有 WebView2）：到微軟網站下載安裝「Microsoft Edge WebView2 Runtime」的 Evergreen 版本，再開一次。
+7. 有問題時，把記錄檔 `%USERPROFILE%\.adf-desktop\logs\app.log` 傳給工程師。
+8. 解除安裝：「設定 → 應用程式」找到 ADF Desktop。設定、專案清單（`~\.adf-desktop\`）、登入資訊與 App 裝的 Git／Node.js 都會保留。
+
 ## 測試
 
 ```bash
