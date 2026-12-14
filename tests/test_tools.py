@@ -193,6 +193,27 @@ class ToolsTest(ServerBase):
         tools.install("git", self.noprog)
         self.assertEqual((self.root / "git" / "libexec" / "git-core" / "git-add.exe").read_bytes(), b"same")
 
+    def test_msys_proc_symlinks_skipped(self):
+        def sym(name, target):
+            ti = tarfile.TarInfo(name)
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = target
+            return ti
+        self.serve("git", "/msys.tar.bz2",
+                   make_tar({"bin/bash.exe": b"b", "cmd/git.exe": b""},
+                            extra=[self.dir("dev"), sym("dev/fd", "/proc/self/fd"),
+                                   sym("dev/stdin", "/proc/self/fd/0"), sym("etc/mtab", "/proc/mounts")]))
+        tools.install("git", self.noprog)
+        self.assertTrue((self.root / "git" / "dev").is_dir())
+        self.assertFalse((self.root / "git" / "dev" / "fd").exists())
+        self.assertFalse((self.root / "git" / "etc" / "mtab").exists())
+        # 名稱相同但目標不同的連結仍然拒絕
+        self.serve("git", "/msys-bad.tar.bz2",
+                   make_tar({"ok.txt": b"y"}, extra=[sym("dev/fd", "/etc/passwd")]))
+        with self.assertRaises(tools.ToolError) as cm:
+            tools.install("git", self.noprog)
+        self.assertEqual(cm.exception.kind, "bad_archive")
+
     def test_stale_tmp_cleared(self):
         (self.root / ".tmp-node").mkdir(parents=True)
         (self.root / ".tmp-node" / "junk").write_bytes(b"x")

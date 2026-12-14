@@ -216,6 +216,17 @@ def _extract_zip(archive: Path, dest: Path, progress) -> None:
             progress("extract", i, total)
 
 
+# Git for Windows 完整可攜版內的 MSYS 虛擬路徑符號連結（指向 /proc，由 MSYS 執行環境自行提供）：
+# 只略過這幾個名稱與目標完全相符的連結，其他符號連結一律拒絕
+_SKIP_SYMLINKS = {
+    "dev/fd": "/proc/self/fd",
+    "dev/stdin": "/proc/self/fd/0",
+    "dev/stdout": "/proc/self/fd/1",
+    "dev/stderr": "/proc/self/fd/2",
+    "etc/mtab": "/proc/mounts",
+}
+
+
 def _extract_tar(archive: Path, dest: Path, progress) -> None:
     with tarfile.open(archive, "r:bz2") as tf:
         progress("extract", 0, 0)  # 驗證階段要讀完整個 bz2，先通知畫面
@@ -223,6 +234,8 @@ def _extract_tar(archive: Path, dest: Path, progress) -> None:
         plan = []
         files: dict = {}  # 已出現的一般檔：正規化路徑 -> 目標路徑
         for m in members:
+            if m.issym() and _SKIP_SYMLINKS.get(m.name.lstrip("./")) == m.linkname:
+                continue
             rel = _safe_rel(m.name)
             target = _inside(dest, rel)
             link = None
