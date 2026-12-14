@@ -813,6 +813,26 @@ class ActionTest(TicketsBase):
         self.assertEqual(r["note_error"], tickets.NOTE_FAIL_MSG)
         self.assertIn("adf-status::waiting", i["labels"])
 
+    def test_act_note_401_after_status_change(self):
+        self.fake.note_unauthorized = True
+        i = self.mk(["adf-status::in-progress"])
+        r = self.act(i, "wait", comment="等 DBA")
+        self.assertTrue(r["ok"] and r["unauthorized"])
+        self.assertIn(tickets.NOTE_FAIL_MSG, r["note_error"])
+        self.assertIn(gitlab.INVALID_MSG, r["note_error"])
+        self.assertIn("adf-status::waiting", i["labels"])
+        self.assertIn(self.base, gitlab._invalid)
+        gitlab._invalid.discard(self.base)
+
+    def test_other_comment_bumps_updated_at_causes_conflict(self):
+        i = self.mk(["adf-status::new"])
+        seen = i["updated_at"]
+        gitlab.api(self.base, self.tok, "POST", f"/projects/{tickets._pid(self.pid)}/issues/1/notes", body={"body": "別人的留言"})
+        self.assertNotEqual(i["updated_at"], seen)
+        e = self.err(i, "confirm", seen_updated_at=seen)
+        self.assertEqual(e.kind, "conflict")
+        self.assertEqual(self.fake.puts, [])
+
     def test_act_comment_too_long(self):
         i = self.mk(["adf-status::new"])
         self.assertEqual(self.err(i, "confirm", comment="字" * 10001).kind, "comment_too_long")

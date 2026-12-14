@@ -39,6 +39,7 @@ class FakeGitLab:
         self.now = "2026-12-10T00:00:00Z"   # 新建 Issue 的 created_at／updated_at
         self.puts: list[dict] = []          # 收到的 PUT issues/:iid 本文（含 iid）
         self.note_fail = False              # True 時 POST notes 回 500
+        self.note_unauthorized = False      # True 時 POST notes 回 401
         self.members: list[dict] = [        # members/all 的成員
             {"id": 1, "username": "wang.xm", "name": "王小明", "state": "active"},
             {"id": 7, "username": "lee.dh", "name": "李大華", "state": "active"},
@@ -147,11 +148,16 @@ class FakeGitLab:
                         iid = int(rest[1])
                         if not any(i["iid"] == iid for i in fake.issues):
                             return self._send(404, {"message": "404 Not found"}) or True
+                        if fake.note_unauthorized:
+                            return self._send(401, {"message": "401 Unauthorized"}) or True
                         if fake.note_fail:
                             return self._send(500, {"message": "500 boom"}) or True
                         note = {"id": next(fake._ids), "body": (body or {}).get("body", ""), "system": False,
                                 "author": {"username": "wang.xm", "name": "王小明"}, "created_at": fake.now}
                         fake.notes.setdefault(iid, []).append(note)
+                        issue = next(i for i in fake.issues if i["iid"] == iid)  # 真 GitLab：新留言會更新 Issue 的 updated_at
+                        n = next(fake._tick)
+                        issue["updated_at"] = f"2026-12-11T{n // 3600:02d}:{n // 60 % 60:02d}:{n % 60:02d}Z"
                         return self._send(201, note) or True
                     if len(rest) == 1 and method == "GET":
                         items = list(fake.issues)

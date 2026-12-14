@@ -250,8 +250,15 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
     click_act("need_info")
     send("我也要退回")
     a["conflict_msg"] = _wait(w, f"(()=>{{const m=document.getElementById('tkdMsg').textContent; return m.includes('剛被別人改過') && {who}.includes('李大華') && m}})()", 30)
-    a["conflict_form_closed"] = js("document.getElementById('tkdForm').hidden")
+    kept = "(()=>{const t=document.getElementById('tkdText'); return !!t && t.value === '我也要退回' && !document.getElementById('tkdForm').hidden && 'kept'})()"
+    a["conflict_text_kept"] = _wait(w, kept, 10)  # 衝突重讀後，同一個動作的表單帶回剛打的字
     a["conflict_unchanged_col"] = js(col(1))
+    # 再來一次：別人留言（updated_at 變了）→ 再送 → 又衝突，文字仍在
+    api.ticket_comment(path, 1, "別人的留言")
+    send()
+    a["conflict2_msg"] = _wait(w, "document.getElementById('tkdMsg').textContent.includes('剛被別人改過') && document.querySelectorAll('#tkdNotes .tk-note-i').length === 1 && 'ok'", 30)
+    a["conflict2_text_kept"] = _wait(w, kept, 10)
+    js("document.getElementById('tkdCancel').click()")
     # 指派與取消指派、只留言（第 2 張，待確認）
     a["assign_open"] = open_detail(2, "confirm")
     js("document.getElementById('tkdAssignBtn').click()")
@@ -298,7 +305,7 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
         and a["finish_form"] and a["finish_done"] and a["finish_col"]
         and a["accept_form"] and a["accept_done"] and a["accept_col"]
         and "GitLab 已關閉" in a["closed_meta"] and a["closed_buttons"] == "重新開啟" and a["closed_no_assign_comment"]
-        and a["conflict_open"] and a["conflict_msg"] and a["conflict_form_closed"] and a["conflict_unchanged_col"] == "new"
+        and a["conflict_open"] and a["conflict_msg"] and a["conflict_text_kept"] and a["conflict2_msg"] and a["conflict2_text_kept"] and a["conflict_unchanged_col"] == "new"
         and a["assign_open"] and a["assign_list"] and a["unassign_hidden_when_none"] and "王小明" in (a["assign_who"] or "")
         and a["unassign_button"] and "未指派" in (a["unassign_who"] or "")
         and a["comment_form"] and a["comment_send_disabled_blank"] and a["comment_notes"] == 1 and a["comment_status_same"] == "待確認"
@@ -584,7 +591,7 @@ def run(api, out: str) -> None:
         gl_url = os.environ.get("ADF_DESKTOP_SELFTEST_GITLAB")
         if gl_url:
             result["steps"]["gitlab"] = _gitlab_flow(api, w, gl_url)
-            result["steps"]["ticket_actions"] = actions = {}
+            result["steps"]["ticket_actions"] = actions = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
             result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions)
             if not api._store.projects:
                 raise _NoProject

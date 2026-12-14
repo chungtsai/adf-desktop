@@ -1482,9 +1482,10 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
   - 依**重新讀到的**狀態重算可用動作，送來的動作不在其中 → `kind: "invalid_action"`（不寫入）。
   - 沒有 `adf::ticket` 標籤 → `kind: "not_ticket"`（App 只處理議題單；`ticket_detail` 也一併檢查）。
 - 目標狀態標籤不存在時先補建（沿用 `ensure_labels`）；沒有權限建立 → `LABEL_MSG`，不寫入。
-- 先改狀態、再留言：狀態成功但留言失敗 → 回 `{ok: true, note_error: "…"}`，畫面顯示「狀態已改，留言沒有送出」並把留言文字留在輸入框。
+- 先改狀態、再留言：狀態成功但留言失敗 → 回 `{ok: true, note_error: "…"}`，畫面顯示「狀態已改，留言沒有送出」並把留言文字留在輸入框；若留言那步遇 401，同樣回 `note_error` 加 `unauthorized: true`（訊息含 token 失效提示並標記失效）。
+- 衝突（`conflict`／`invalid_action`）重讀後不丟掉使用者打的字：同一個動作還在就帶回該動作表單，否則 Issue 開啟時改開留言框、已關閉時放在唯讀框可複製；重讀失敗也顯示原訊息並保留文字。其他人留言也會更新 `updated_at`，所以衝突在活躍的單很常見。
 - 「開始處理」沒有負責人時指派給自己：用 `GET /user` 取自己的 id（每次動作時取，不快取）。
-- 指派候選人：`GET /projects/:id/members/all?query=…&per_page=20`（含繼承自群組的成員），只列 `state == active`；畫面是可搜尋的清單，顯示名稱與帳號。
+- 指派候選人：`GET /projects/:id/members/all?query=…&per_page=100`（含繼承自群組的成員），只列 `state == active`，保留前 20 位；畫面是可搜尋的清單，顯示名稱與帳號。
 - 錯誤對應沿用 13.10／13.11：401 停止並標記 token 失效；403「你在這個 GitLab 專案沒有需要的權限」；404 在詳細視窗是「找不到這張議題單，可能已被刪除」；其他經 `_redact_obj`。
 - 成功後重新讀取詳細內容與看板（看板只重讀一次，不輪詢）。
 
@@ -1500,14 +1501,14 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - 安全沿用 13.10／13.11.6：token 只在鑰匙圈；AI 不拿 token、不能呼叫這些動作；所有寫入都由使用者按鈕觸發；錯誤經 `_redact_obj`。
 - 程式：`tickets.py` 新增 `ACTIONS`（上表）、`actions_for(status, state, anomaly)`、`act(base, token, pid, iid, action, seen_updated_at, comment, assignee_id)`、`members(base, token, pid, query)`、`assign(...)`、`comment(...)`；`detail` 加 `state`、`assignee`、`author`、`updated_at`、`anomaly`、`actions`，並檢查 `adf::ticket`。`app.py` 新增 `ticket_act`、`ticket_members`、`ticket_assign`、`ticket_comment`（經 `_ticket`）。UI 改詳細視窗。
 - 測試：`tests/fake_gitlab.py` 加 `PUT issues/:iid`（`add_labels`、`remove_labels`、`state_event`、`assignee_ids`，更新 `updated_at`）、`GET /user`、`GET members/all`；`tests/test_tickets.py` 測每個狀態的可用動作、必填留言、移除多個舊狀態、`updated_at` 衝突不寫入、重讀後動作不合法、非議題單、留言失敗的部分成功、開始處理自動指派、403；畫面自測：開一張「待確認」→ 退回補充（必填留言）→ 重新送出 → 確認 → 開始處理 → 完成 → 驗收結案，看板欄位跟著移動。
-- **實作前驗證（內網 GitLab）**：Reporter 能否改標籤、指派、關閉／重開別人建立的 Issue（GitLab 文件說 Reporter 可以，實機確認）；`members/all` 對 Reporter 是否可用。
+- **實作前驗證（內網 GitLab）**：Reporter 能否改標籤、指派、關閉／重開別人建立的 Issue（GitLab 文件說 Reporter 可以，實機確認）；`members/all` 對 Reporter 是否可用；取消指派送 `assignee_ids: []` 在內網 GitLab 是否有效（文件也接受 0）。
 
 #### 13.12.5 實作狀態（2026-12-11）
 
 **已實作**：
 - 後端：`tickets.py` 的 `ACTIONS`、`actions_for`、`act`（衝突檢查、重算可用動作、先改狀態再留言、部分成功 `note_error`、開始處理自動指派、只有「確認」可同時指派）、`members`、`assign`、`comment`；`detail` 加 `state`、`assignee`、`author`、`updated_at`、`anomaly`、`open_closed`、`actions`；`app.py` 的 `ticket_act`、`ticket_members`、`ticket_assign`、`ticket_comment`。
 - 畫面：詳細視窗上方顯示狀態、GitLab 開啟／關閉、負責人、提出人、「異常關閉」與「Issue 未關閉」；動作列依 `actions` 產生按鈕並依角色排序；留言框（必填／選填、必填空白停用送出、`maxlength=10000`、修正狀態的 8 個狀態選單、確認的負責人選擇）；送出中整列停用（防連按）；成功後重讀詳細與看板；`conflict`／`invalid_action` 顯示訊息並重讀；`note_error` 顯示「狀態已改，留言沒有送出」並保留文字改為只送留言；指派（可搜尋成員清單，輸入停 300 ms 再查，含「取消指派」）；留言；看板卡片的「Issue 未關閉」。
-- 測試：`tests.test_tickets` 70 項、`tests.test_gitlab.ApiGitLabTest` 39 項全部通過；畫面自測 `steps.gitlab`、`steps.tickets`、`steps.ticket_actions` 全部通過（`console_errors` 為 `[]`、`dialogs` 為 `[]`，1360／1040 寬沒有整頁橫向捲動）。
+- 測試：`tests.test_tickets` 72 項（含最終審閱修正：留言 401、他人留言造成衝突）、`tests.test_gitlab.ApiGitLabTest` 39 項全部通過；畫面自測 `steps.gitlab`、`steps.tickets`、`steps.ticket_actions` 全部通過（`console_errors` 為 `[]`、`dialogs` 為 `[]`，1360／1040 寬沒有整頁橫向捲動）。
 
 **沒有驗證**：
 - 內網 GitLab 上 Reporter 角色能否改標籤、指派、關閉／重開別人建立的 Issue，以及 `members/all` 對 Reporter 是否可用；全部只以假 GitLab 驗證。

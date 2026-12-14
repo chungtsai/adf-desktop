@@ -396,7 +396,13 @@ def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at:
     if put:
         gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
     if text.strip():
-        err = _post_note(base, token, pid, iid, text)
+        try:
+            err = _post_note(base, token, pid, iid, text)
+        except gitlab.GitLabError as e:  # 狀態已寫入但留言遇 401：讓 UI 知道狀態已改，並標記 token 失效
+            if e.kind != "unauthorized":
+                raise
+            gitlab.mark_invalid(base)
+            return {"ok": True, "note_error": f"{NOTE_FAIL_MSG}。{gitlab.INVALID_MSG}", "unauthorized": True}
         if err:
             return {"ok": True, "note_error": err}
     return {"ok": True}

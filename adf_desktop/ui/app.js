@@ -2110,7 +2110,12 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   $('tkdOpen').hidden = true; if (!$('tkDetailDlg').open) $('tkDetailDlg').showModal();
   let r; try { r = await api().ticket_detail(path, iid); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
   if (!$('tkDetailDlg').open || path !== TK.path || my !== TK.dseq) return;
-  if (r.error) { $('tkdTitle').textContent = `#${iid}`; const p = tkEl('p', 'gl-err', '⚠ ' + r.error); $('tkdBody').append(p); return; }
+  const kept = opts ? (opts.keepText || opts.noteText || '') : '';
+  if (r.error) {  // 重讀失敗：仍顯示原本的訊息，並保留使用者打的字（唯讀框可複製）
+    $('tkdTitle').textContent = `#${iid}`; const p = tkEl('p', 'gl-err', '⚠ ' + r.error); $('tkdBody').append(p);
+    tkdShowMsg(msg); if (kept) tkdKeepBox(kept, '重新讀取失敗，你剛才打的留言在下面，可以複製：');
+    return;
+  }
   TK.cur = {iid: r.iid, r};
   const web = (TK.ctx?.web_url || r.web_url || '').replace(/\/-\/issues\/\d+.*$/, '');
   $('tkdTitle').textContent = `#${r.iid} ${r.title}`;
@@ -2131,6 +2136,12 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   if (r.web_url) { $('tkdOpen').hidden = false; $('tkdOpen').onclick = () => api().open_external(r.web_url); }
   tkdActions(r); tkdShowMsg(msg);
   if (opts && opts.noteText !== undefined) tkdOpenForm('comment', null, opts.noteText);
+  else if (kept) {  // 衝突／狀態已改後重讀：同一個動作還在就帶回該動作的表單，否則改成留言框或唯讀框
+    const a = opts.actionId && (r.actions || []).find(x => x.id === opts.actionId);
+    if (a) tkdOpenForm('action', a, kept);
+    else if (r.state !== 'closed') tkdOpenForm('comment', null, kept);
+    else tkdKeepBox(kept, 'Issue 已關閉，你剛才打的留言在下面，可以複製：');
+  }
 }
 $('tkdClose').onclick = () => { if (!TK.sending) $('tkDetailDlg').close(); };
 $('tkDetailDlg').addEventListener('cancel', ev => { if (TK.sending) ev.preventDefault(); });
@@ -2155,7 +2166,12 @@ function tkdActions(r) {
     g.id = 'tkdAssignBtn'; c.id = 'tkdCommentBtn'; g.style.marginLeft = 'auto'; row.append(g, c);
   }
 }
-function tkdCloseForm() { const f = $('tkdForm'); f.innerHTML = ''; f.hidden = true; }
+function tkdCloseForm() { if (TK.pickClear) { TK.pickClear(); TK.pickClear = null; } const f = $('tkdForm'); f.innerHTML = ''; f.hidden = true; }
+function tkdKeepBox(text, hint) {  // 留言送不出去時，把文字放在唯讀框讓使用者複製
+  const box = $('tkdForm'); box.innerHTML = ''; box.hidden = false;
+  const ta = tkEl('textarea'); ta.id = 'tkdKept'; ta.readOnly = true; ta.rows = 4; ta.value = text;
+  box.append(tkEl('div', 'mute', hint), ta, tkBtn('關閉', tkdCloseForm));
+}
 function tkPicker(onPick) {  // 可搜尋的成員清單：輸入停 300ms 再查
   const box = tkEl('div', 'tk-pick'), q = tkEl('input'), st = tkEl('div', 'mute tk-pst'), list = tkEl('div', 'tk-plist');
   q.placeholder = '搜尋姓名或帳號'; q.className = 'tk-pq';
@@ -2170,10 +2186,12 @@ function tkPicker(onPick) {  // 可搜尋的成員清單：輸入停 300ms 再�
     for (const m of r.members || []) { const b = tkBtn(`${m.name}（@${m.username}）`, () => onPick(m), 'tk-mem'); b.dataset.id = m.id; list.append(b); }
   };
   q.oninput = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
+  TK.pickClear = () => { clearTimeout(timer); seq++; };
   box.append(q, st, list); load(); return box;
 }
 function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment
   const r = TK.cur?.r; if (!r || TK.sending) return;
+  if (TK.pickClear) { TK.pickClear(); TK.pickClear = null; }
   const box = $('tkdForm'); box.innerHTML = ''; box.hidden = false;
   const req = kind === 'comment' || (kind === 'action' && act.comment === 'required');
   box.append(tkEl('h4', '', kind === 'assign' ? '指派負責人' : kind === 'comment' ? '留言' : act.name));
@@ -2210,7 +2228,7 @@ function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment
       if (kind === 'comment') return tkdSubmit((p, i) => api().ticket_comment(p, i, ta.value), {err, send, refresh, text: ta.value});
       const a = act.id;
       tkdSubmit((p, i) => api().ticket_act(p, i, a, r.updated_at, ta.value, a === 'confirm' ? (st.assignee ? st.assignee.id : null) : null, a === 'fix_status' ? st.toStatus : null),
-                {err, send, refresh, text: ta.value, board: true});
+                {err, send, refresh, text: ta.value, actionId: a, board: true});
     }, 'primary'); send.id = 'tkdSend';
     const row = tkEl('div', 'btnrow'); row.append(send, cancel); box.append(row, err); refresh();
     if (preText !== undefined && preText !== null) ta.focus();
@@ -2225,14 +2243,14 @@ async function tkdSubmit(call, ui) {
   finally { TK.sending = false; $('tkdFs').disabled = false; if (ui.send) { ui.send.textContent = '送出'; ui.refresh(); } }
   if (path !== TK.path || !$('tkDetailDlg').open || TK.cur?.iid !== iid) return;
   if (r.error) {
-    if (['conflict', 'invalid_action', 'not_ticket', 'not_found'].includes(r.kind)) { tkdCloseForm(); return openTicket(iid, {text: '⚠ ' + r.error, bad: true}); }
+    if (['conflict', 'invalid_action', 'not_ticket', 'not_found'].includes(r.kind)) { tkdCloseForm(); return openTicket(iid, {text: '⚠ ' + r.error, bad: true}, {keepText: ui.text || '', actionId: ui.actionId}); }
     ui.err.hidden = false; ui.err.innerHTML = ''; ui.err.append(document.createTextNode('⚠ ' + r.error));  // 其他錯誤：保留文字，可以再送
     if (glAuthKind(r.kind)) ui.err.append(document.createElement('br'), tkBtn('連線設定', () => openGitlab(true, r.error)));
     return;
   }
   tkdCloseForm();
   if (ui.board) tkBoard();
-  if (r.note_error) return openTicket(iid, {text: '⚠ ' + r.note_error, bad: true}, {noteText: ui.text || ''});  // 狀態已改：留言留在框內，改為只送留言
+  if (r.note_error) return openTicket(iid, {text: '⚠ ' + r.note_error, bad: true, auth: !!r.unauthorized}, {noteText: ui.text || ''});  // 狀態已改：留言留在框內，改為只送留言
   openTicket(iid, {text: '已完成'});
 }
 
