@@ -176,6 +176,12 @@ dialog pre { background:#f6f7f9; padding:8px; border-radius:6px; font-size:12px;
 .badge.logged_out { color:#fff; background:var(--bad); border-color:var(--bad); animation:pulse 1s infinite alternate; }
 .badge.error { color:#fff; background:var(--warn); border-color:var(--warn); }
 .badge.checking { color:var(--mute); }
+#toolsDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:10px; }
+#toolsDlg h3, #toolsDlg p, #toolsDlg ul { margin:0; }
+#toolsDlg ul { padding-left:20px; font-size:13px; }
+#toolsDlg .pending { font-size:13px; background:#eef4ff; border:1px solid #b9cdf7; padding:6px 8px; border-radius:6px; }
+#toolsDlg .tl-err { font-size:13px; background:#fef2f2; border:1px solid #fecaca; padding:6px 8px; border-radius:6px; display:flex; flex-direction:column; gap:6px; overflow-wrap:anywhere; }
+#toolsDlg .tl-links { display:flex; gap:14px; }
 #loginDlg { width:min(600px,94vw); }
 #loginDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:10px; max-height:88vh; overflow-y:auto; }
 #loginDlg h3 { margin:0; }

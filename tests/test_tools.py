@@ -53,7 +53,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class ToolsTest(unittest.TestCase):
+class ServerBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -99,6 +99,7 @@ class ToolsTest(unittest.TestCase):
     def good_git(self, content=b""):
         return make_tar({"cmd/git.exe": b"", "bin/bash.exe": content})
 
+class ToolsTest(ServerBase):
     def test_install_zip_and_paths(self):
         self.serve("node", "/node.zip", self.good_node())
         tools.install("node", self.noprog)
@@ -305,6 +306,76 @@ class ToolsTest(unittest.TestCase):
             self.assertLess((home / "logs" / "app.log").stat().st_size, 1000)
         finally:
             sys.stdout, sys.stderr = saved
+
+
+class ApiToolsTest(ServerBase):
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {})  # install 會改 PATH，結束時還原
+        env.start()
+        self.addCleanup(env.stop)
+        from adf_desktop.app import Api
+        self.api = Api(None)
+
+    def wait_end(self, timeout=20):
+        import time
+        end = time.time() + timeout
+        while time.time() < end:
+            for e in list(self.api._events):
+                if e["type"] == "tools_end":
+                    return e
+            time.sleep(0.02)
+        self.fail("沒有收到 tools_end")
+
+    def test_status_non_windows_empty(self):
+        with mock.patch("adf_desktop.app._is_windows", return_value=False), \
+                mock.patch.object(tools, "missing", return_value=["git", "node"]):
+            st = self.api.tools_status()
+        self.assertEqual(st["missing"], [])
+        self.assertFalse(st["windows"])
+
+    def test_status_windows_items(self):
+        with mock.patch("adf_desktop.app._is_windows", return_value=True), \
+                mock.patch.object(tools, "missing", return_value=["git", "node"]):
+            st = self.api.tools_status()
+        self.assertEqual(st["missing"], ["git", "node"])
+        self.assertEqual([i["label"] for i in st["items"]], ["Git", "Node.js"])
+        self.assertTrue(all(i["version"] and i["size_mb"] > 0 for i in st["items"]))
+
+    def test_install_invalid_and_busy(self):
+        for bad in ([], ["nope"], ["node", 3], "node", None):
+            self.assertEqual(self.api.tools_install(bad)["kind"], "invalid")
+        gate = threading.Event()
+        with mock.patch.object(tools, "install", side_effect=lambda n, p: gate.wait(10)), \
+                mock.patch.object(tools, "missing", return_value=[]):
+            self.assertEqual(self.api.tools_install(["node"]), {"ok": True})
+            self.assertEqual(self.api.tools_install(["git"])["kind"], "busy")
+            gate.set()
+            self.assertTrue(self.wait_end()["ok"])
+        self.assertEqual(self.api.tools_install(["zzz"])["kind"], "invalid")
+
+    def test_install_emits_progress_and_end(self):
+        self.serve("node", "/node.zip", ServerBase.good_node(self))
+        with mock.patch.object(tools, "missing", return_value=[]):
+            self.assertEqual(self.api.tools_install(["node"]), {"ok": True})
+            end = self.wait_end()
+        self.assertTrue(end["ok"])
+        self.assertEqual(end["missing"], [])
+        kinds = [(e["phase"], e["name"]) for e in self.api._events if e["type"] == "tools_progress"]
+        self.assertIn(("download", "node"), kinds)
+        self.assertIn(("extract", "node"), kinds)
+        self.assertTrue((self.root / "node").is_dir())
+
+    def test_install_error_event(self):
+        self.serve("node", "/node.zip", ServerBase.good_node(self), sha256="0" * 64)
+        with mock.patch.object(tools, "missing", return_value=["node"]):
+            self.api.tools_install(["node"])
+            end = self.wait_end()
+        self.assertFalse(end["ok"])
+        self.assertEqual(end["kind"], "sha_mismatch")
+        self.assertEqual(end["missing"], ["node"])
+        self.assertFalse((self.root / "node").exists())
+        self.assertFalse(self.api._tools_busy)
 
 
 if __name__ == "__main__":

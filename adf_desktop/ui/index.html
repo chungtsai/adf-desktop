@@ -53,6 +53,10 @@
       <label class="toggle" title="關閉時 AI 只能讀取，不會修改專案檔案"><input type="checkbox" id="allowWrite"> 允許修改檔案</label>
     </div>
   </div>
+  <div id="toolsBar" class="git-nag" hidden>
+    <span class="t" id="toolsBarText"></span>
+    <span class="acts"><button type="button" class="primary" id="toolsInstall">自動安裝</button><button type="button" id="toolsLater">稍後</button></span>
+  </div>
   <div id="chats"></div>
   <div id="gitNag" class="git-nag" hidden></div>
   <div class="quick" id="quick"></div>
@@ -104,6 +108,18 @@
   <div id="docNote" class="doc-note" hidden></div>
   <div id="docBody" class="doc-body"></div>
 </section>
+
+<dialog id="toolsDlg">
+  <div class="dlg">
+    <h3 id="tlTitle">安裝缺少的工具</h3>
+    <p id="tlMsg" class="mute"></p>
+    <ul id="tlList"></ul>
+    <p id="tlNote" class="mute small"></p>
+    <p id="tlProg" class="pending" hidden></p>
+    <div id="tlErr" class="tl-err" hidden><p id="tlErrText"></p><p class="small">也可以自己到官方網站下載安裝，自己安裝後請重新開啟 App：</p><div id="tlLinks" class="tl-links"></div></div>
+    <div class="actions"><button type="button" id="tlClose">取消</button><button type="button" class="primary" id="tlGo">開始安裝</button></div>
+  </div>
+</dialog>
 
 <dialog id="diffDlg">
   <div class="dlg">

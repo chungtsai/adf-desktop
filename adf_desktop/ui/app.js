@@ -10,7 +10,7 @@ const api = () => window.pywebview.api;
 async function init() {
   await new Promise(r => window.pywebview?.api ? r() : window.addEventListener('pywebviewready', r));
   S = await api().init_state();
-  $('env').innerText = `Node.js：${S.env.node ? '已安裝' : '未安裝（進度功能需要）'}\nGit：${S.env.git ? '已安裝' : '未安裝'}\nClaude 計費：${S.env.billing}`;
+  showEnv();
   for (const [k, v] of Object.entries(S.roles)) $('role').add(new Option(v, k));
   fillApproval();
   $('role').value = S.settings.role; $('userName').value = S.settings.user_name || '';
@@ -29,8 +29,91 @@ async function init() {
   }
   renderProjects();
   if (S.projects.length) selectProject(S.projects[0].path);
-  checkAllAgents(); checkVersions(); glStatus();
+  checkAllAgents(); checkVersions(); glStatus(); toolsCheck();
 }
+
+function showEnv() {
+  $('env').innerText = `Node.js：${S.env.node ? '已安裝' : '未安裝（進度功能需要）'}\nGit：${S.env.git ? '已安裝' : '未安裝'}\nClaude 計費：${S.env.billing}`;
+}
+
+// ---------- 缺少 Git／Node.js：提示與一鍵安裝 ----------
+const TL = {items: [], busy: false, dismissed: false};
+const TOOLS_PAGES = [['Git 下載頁（git-scm.com）', 'https://git-scm.com/download/win'], ['Node.js 下載頁（nodejs.org）', 'https://nodejs.org/en/download']];
+const mb = n => (n / 1048576).toFixed(1);
+
+async function toolsCheck() {
+  let st; try { st = await api().tools_status(); } catch (_) { return; }
+  TL.items = st.items || [];
+  renderToolsBar();
+}
+function renderToolsBar() {
+  const show = !TL.dismissed && TL.items.length > 0;
+  $('toolsBar').hidden = !show;
+  if (show) $('toolsBarText').textContent = `這台電腦缺少 ${TL.items.map(i => i.label).join('、')}，部分功能（從 GitLab 取得專案、讀取 ADF 進度）無法使用`;
+}
+function toolsLinks() {
+  const box = $('tlLinks'); box.innerHTML = '';
+  for (const [text, url] of TOOLS_PAGES) {
+    const a = document.createElement('a'); a.href = '#'; a.textContent = text;
+    a.onclick = ev => { ev.preventDefault(); api().open_external(url); };
+    box.appendChild(a);
+  }
+}
+function toolsSetBusy(b) {
+  TL.busy = b; $('tlGo').disabled = b; $('tlClose').disabled = b; $('toolsInstall').disabled = b; $('toolsLater').disabled = b;
+}
+function openToolsDlg() {
+  if (!TL.items.length) return;
+  $('tlTitle').textContent = '安裝缺少的工具';
+  $('tlMsg').textContent = '將從官方網站下載下列項目（會核對檔案雜湊值）：';
+  const ul = $('tlList'); ul.innerHTML = '';
+  for (const i of TL.items) { const li = document.createElement('li'); li.textContent = `${i.label} ${i.version}（下載約 ${i.size_mb} MB）`; ul.appendChild(li); }
+  $('tlNote').textContent = '安裝位置：App 自己的工具資料夾（%LOCALAPPDATA%\ADF Desktop\tools）。不需要系統管理員權限，不會改動電腦上已經安裝的版本。';
+  $('tlProg').hidden = true; $('tlErr').hidden = true;
+  $('tlGo').textContent = '開始安裝'; $('tlGo').hidden = false; $('tlClose').textContent = '取消';
+  toolsSetBusy(false);
+  if (!$('toolsDlg').open) $('toolsDlg').showModal();
+}
+async function toolsGo() {
+  if (TL.busy) return;
+  $('tlErr').hidden = true; $('tlProg').hidden = false; $('tlProg').textContent = '準備下載…';
+  toolsSetBusy(true);
+  const r = await api().tools_install(TL.items.map(i => i.name));
+  if (r && r.error) toolsFail(r.error);
+}
+function toolsFail(text) {
+  toolsSetBusy(false);
+  $('tlProg').hidden = true;
+  $('tlErrText').textContent = text; toolsLinks(); $('tlErr').hidden = false;
+  $('tlGo').textContent = '重試'; $('tlClose').textContent = '關閉';
+}
+function onToolsProgress(e) {
+  if (!TL.busy) return;
+  const label = (TL.items.find(i => i.name === e.name) || {}).label || e.name;
+  let t;
+  if (e.phase === 'download') t = e.total ? `下載中 ${label}：${mb(e.done)} MB／${mb(e.total)} MB` : `下載中 ${label}：${mb(e.done)} MB`;
+  else t = e.total ? `解壓中 ${label}（${e.done}／${e.total}）` : `準備解壓中 ${label}…`;
+  $('tlProg').hidden = false; $('tlProg').textContent = t;
+}
+async function onToolsEnd(e) {
+  toolsSetBusy(false);
+  const names = new Set(e.missing || []);
+  TL.items = TL.items.filter(i => names.has(i.name));
+  if (e.ok) {
+    $('tlProg').hidden = false; $('tlProg').textContent = '已安裝，可以開始使用';
+    $('tlErr').hidden = true; $('tlGo').hidden = true; $('tlClose').textContent = '完成';
+    try { S.env = (await api().init_state()).env; showEnv(); } catch (_) { /* 下次啟動會重新讀取 */ }
+    renderToolsBar();
+  } else {
+    toolsFail(e.error || '安裝失敗');
+    renderToolsBar();
+  }
+}
+$('toolsInstall').onclick = openToolsDlg;
+$('toolsLater').onclick = () => { TL.dismissed = true; renderToolsBar(); };
+$('tlGo').onclick = toolsGo;
+$('tlClose').onclick = () => { if (!TL.busy) $('toolsDlg').close(); };
+$('toolsDlg').addEventListener('cancel', ev => { if (TL.busy) ev.preventDefault(); });
 
 async function saveSettings(changes) { S.settings = await api().save_settings(changes); }
 function markNeedName() { $('userName').classList.toggle('need', !$('userName').value.trim()); }
@@ -232,6 +315,8 @@ function renderStreaming(c) {
 
 window.onAgentEvent = e => {
   if (e.type === 'job') return onJob(e);
+  if (e.type === 'tools_progress') return onToolsProgress(e);
+  if (e.type === 'tools_end') return onToolsEnd(e);
   const path = e.project, c = chatOf(path);
   switch (e.type) {
     case 'state':

@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import uuid
 from datetime import datetime
@@ -21,13 +22,20 @@ from pathlib import Path
 
 import webview
 
-from . import auth, clips, files, gitlab, gitops, project as proj, prompts, responses, tickets, updater, versions
+from . import auth, clips, files, gitlab, gitops, project as proj, prompts, responses, tickets, tools, updater, versions
 from .agents import AgentRunner, make_agent
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from . import config
 from .config import ROLES, Store, agents
 
 UI = Path(__file__).parent / "ui" / "index.html"
+TOOL_LABELS = {"git": "Git", "node": "Node.js"}
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 APP_VERSION = "0.1.0"  # 寫進議題單的結構區塊（與 packaging 的 CFBundleShortVersionString 相同）
 
 
@@ -45,6 +53,7 @@ class Api:
         self._reports: dict[str, dict] = {}
         self._git_cache: dict[tuple, dict] = {}
         self._updating: dict[str, str] = {}  # 專案路徑 → 更新工作 id（更新期間停用送出）
+        self._tools_busy = False  # 正在下載安裝 Git／Node.js（同時只允許一個）
         self._ticket_picked: set[str] = set()  # ticket_pick_files 選過的檔案（正規化路徑）；建立成功後清空
 
     def _emit(self, event: dict) -> None:
@@ -374,6 +383,58 @@ class Api:
     def open_update_logs(self) -> dict:
         updater.open_logs_dir()
         return {"ok": True}
+
+    # ---- Git／Node.js 缺少時的一鍵安裝（只在 Windows） ----
+    def _missing_tools(self) -> list[str]:
+        return tools.missing() if _is_windows() else []
+
+    def tools_status(self) -> dict:
+        miss = self._missing_tools()
+        return {"missing": miss, "windows": _is_windows(),
+                "items": [{"name": n, "label": TOOL_LABELS.get(n, n), "version": tools.TOOLS[n]["version"],
+                           "size_mb": round(tools.TOOLS[n]["size"] / 1048576)} for n in miss if n in tools.TOOLS]}
+
+    def tools_install(self, names: list[str]) -> dict:
+        """背景逐一安裝；進度以 tools_progress、結束以 tools_end 事件送到畫面。"""
+        names = list(names) if isinstance(names, (list, tuple)) else []
+        if not names or any(not isinstance(n, str) or n not in tools.TOOLS for n in names):
+            return {"error": "不支援的工具名稱", "kind": "invalid"}
+        with self._lock:
+            if self._tools_busy:
+                return {"error": "已經有安裝正在進行", "kind": "busy"}
+            self._tools_busy = True
+        threading.Thread(target=self._do_tools_install, args=(list(dict.fromkeys(names)),), daemon=True).start()
+        return {"ok": True}
+
+    def _do_tools_install(self, names: list[str]) -> None:
+        end: dict = {"ok": True}
+        try:
+            for name in names:
+                last = [0.0, ""]
+
+                def progress(phase: str, done: int, total: int, name=name, last=last) -> None:
+                    now = time.monotonic()
+                    if phase == last[1] and done != total and now - last[0] < 0.15:
+                        return
+                    last[0], last[1] = now, phase
+                    self._emit({"type": "tools_progress", "name": name, "phase": phase, "done": done, "total": total})
+
+                try:
+                    tools.install(name, progress)
+                except tools.ToolError as e:
+                    end = {"ok": False, "error": e.message, "kind": e.kind, "name": name}
+                    break
+                except Exception as e:  # noqa: BLE001
+                    end = {"ok": False, "error": str(e), "kind": "io", "name": name}
+                    break
+        finally:
+            with self._lock:
+                self._tools_busy = False
+        try:
+            miss = self._missing_tools()
+        except Exception:  # noqa: BLE001
+            miss = []
+        self._emit({"type": "tools_end", **end, "missing": miss})
 
     # ---- 連結與文件 ----
     def resolve_links(self, path: str, texts: list[str], base: str | None = None) -> dict:
