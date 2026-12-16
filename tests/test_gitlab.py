@@ -30,9 +30,14 @@ from fake_gitlab import FakeGitLab  # noqa: E402
 
 # 測試要與本機設定隔離：假 GitLab 會回 401，若系統 gitconfig 有 credential.helper=manager（Git Credential Manager），
 # git 會跳出登入視窗。不讀系統 gitconfig、也不讓 GCM 互動。
-os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
-os.environ["GCM_INTERACTIVE"] = "never"
-os.environ["GIT_TERMINAL_PROMPT"] = "0"
+_ISOLATE_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GCM_INTERACTIVE": "never", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def setUpModule():
+    # 只在本模組的測試期間生效，結束後還原，不影響同一個程序裡的其他測試模組
+    patcher = mock.patch.dict(os.environ, _ISOLATE_ENV)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class MemoryKeyring(keyring.backend.KeyringBackend):
@@ -287,7 +292,7 @@ class GitAuthEnvTest(GitLabBase):
     def test_redact_in_git_error(self):
         env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
         p = gitops._git(["ls-remote", f"{self.fake.url}/g/p1.git"], env=env)
-        out = gitlab.redact(p.stderr + " glpat-good " + env["GIT_CONFIG_VALUE_0"] + env.get("GIT_CONFIG_VALUE_1", ""), self.settings)
+        out = gitlab.redact(p.stderr + " glpat-good " + "".join(v for k, v in env.items() if k.startswith("GIT_CONFIG_VALUE_")), self.settings)
         self.assertNotIn("glpat-good", out)
         self.assertNotIn(base64.b64encode(b"adf-desktop:glpat-good").decode(), out)
 
