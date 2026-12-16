@@ -53,6 +53,23 @@ class GitEnvTest(unittest.TestCase):
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
 
 
+class PowerShellScriptTest(unittest.TestCase):
+    """Windows PowerShell 5.1 讀取 update.ps1 與其輸出的編碼（不需要 bash）。"""
+
+    def test_ps1_gets_utf8_bom(self):
+        bom = b"\xef\xbb\xbf"
+        src = "Write-Host '[ADF] 更新完成'".encode("utf-8")
+        self.assertEqual(updater.with_bom("update.ps1", src), bom + src)
+        self.assertEqual(updater.with_bom("update.PS1", bom + src), bom + src)  # 已有 BOM 不重複
+        self.assertEqual(updater.with_bom("update.sh", src), src)  # bash 腳本不加
+
+    def test_runner_output_encoding(self):
+        with mock.patch.object(updater.os, "name", "nt"):
+            self.assertEqual(updater.runner_encoding(), "oem")
+        with mock.patch.object(updater.os, "name", "posix"):
+            self.assertEqual(updater.runner_encoding(), "utf-8")
+
+
 class VersionLogicTest(unittest.TestCase):
     TAGS = versions.sort_tags(ff.TAGS)
 

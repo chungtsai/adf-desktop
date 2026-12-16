@@ -155,6 +155,22 @@ def precheck_install(info: dict, tag: str, busy: bool) -> list[dict]:
 
 
 # ---- 下載與執行 ----
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def with_bom(name: str, data: bytes) -> bytes:
+    """Windows PowerShell 5.1 把沒有 BOM 的 .ps1 當成系統字碼頁（例如 Big5）讀，含中文的 UTF-8 腳本會語法錯誤；
+    .ps1 一律補上 UTF-8 BOM（已有就不重複），其他檔案原樣。"""
+    if name.lower().endswith(".ps1") and not data.startswith(_UTF8_BOM):
+        return _UTF8_BOM + data
+    return data
+
+
+def runner_encoding() -> str:
+    """讀取更新腳本輸出的編碼：Windows PowerShell 5.1 輸出到管線時用主控台字碼頁（OEM，例如 950），不是 UTF-8。"""
+    return "oem" if os.name == "nt" else "utf-8"
+
+
 def download_script(tag: str, repo: str | None = None, mode: str = "update") -> Path:
     """下載目標 tag 的更新／安裝腳本到 ~/.adf-desktop/cache/<tag>/。每次都重新下載，不沿用舊檔。"""
     if not versions.parse(tag):
@@ -166,7 +182,7 @@ def download_script(tag: str, repo: str | None = None, mode: str = "update") -> 
     d = app_dir() / "cache" / tag
     d.mkdir(parents=True, exist_ok=True)
     out = d / Path(rel).name
-    out.write_bytes(data)
+    out.write_bytes(with_bom(out.name, data))
     return out
 
 
@@ -254,7 +270,7 @@ def run(info: dict, tag: str, emit: Callable[[dict], None], job: str | None = No
                 # Python 會把 LC_CTYPE 設成 C.UTF-8，macOS 的 bash 不認得而退回 C，中文訊息與變數名稱會被誤判
                 env["LC_CTYPE"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
             with subprocess.Popen(cmd, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                  stderr=subprocess.STDOUT, text=True, encoding=runner_encoding(), errors="replace",
                                   bufsize=1, env=env, **gitops.NO_WINDOW) as p:
                 assert p.stdout is not None
                 for ln in p.stdout:
