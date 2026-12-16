@@ -63,11 +63,16 @@ class PowerShellScriptTest(unittest.TestCase):
         self.assertEqual(updater.with_bom("update.PS1", bom + src), bom + src)  # 已有 BOM 不重複
         self.assertEqual(updater.with_bom("update.sh", src), src)  # bash 腳本不加
 
-    def test_runner_output_encoding(self):
-        with mock.patch.object(updater.os, "name", "nt"):
-            self.assertEqual(updater.runner_encoding(), "oem")
-        with mock.patch.object(updater.os, "name", "posix"):
-            self.assertEqual(updater.runner_encoding(), "utf-8")
+    def test_decode_line(self):
+        # 官方腳本的 UTF-8 中文
+        self.assertEqual(updater.decode_line("[ADF] 更新完成\r\n".encode("utf-8")), "[ADF] 更新完成")
+        # Windows PowerShell 自己的錯誤訊息（主控台字碼頁）
+        if os.name == "nt":
+            raw = "語法錯誤".encode("oem")
+            self.assertEqual(updater.decode_line(raw), raw.decode("oem"))
+        # 去掉顏色與游標控制碼、轉圈動畫只留最後一段
+        spin = b"\x1b[?25l\xe2\x94\x82  Cloning\x1b[1G\x1b[J\xe2\x94\x82  Cloning.\x1b[1G\x1b[J\xe2\x94\x82  Repository cloned\x1b[?25h\n"
+        self.assertEqual(updater.decode_line(spin), "│  Repository cloned")
 
 
 class VersionLogicTest(unittest.TestCase):

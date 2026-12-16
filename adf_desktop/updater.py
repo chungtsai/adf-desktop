@@ -166,9 +166,19 @@ def with_bom(name: str, data: bytes) -> bytes:
     return data
 
 
-def runner_encoding() -> str:
-    """讀取更新腳本輸出的編碼：Windows PowerShell 5.1 輸出到管線時用主控台字碼頁（OEM，例如 950），不是 UTF-8。"""
-    return "oem" if os.name == "nt" else "utf-8"
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+
+
+def decode_line(raw: bytes) -> str:
+    """更新腳本一行輸出轉成文字：官方 update.ps1 與 npx 輸出 UTF-8，但 Windows PowerShell 本身的錯誤訊息用主控台字碼頁
+    （OEM，例如 950）；先試 UTF-8，不合法才用 OEM。去掉終端機控制碼（顏色、游標），轉圈動畫的 \r 只留最後一段。"""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("oem" if os.name == "nt" else "utf-8", errors="replace")
+    text = re.sub(r"\x1b\[1?G", "\r", text.rstrip("\r\n"))  # 游標回行首＝覆寫同一行
+    text = _ANSI.sub("", text)
+    return text.rsplit("\r", 1)[-1]
 
 
 def download_script(tag: str, repo: str | None = None, mode: str = "update") -> Path:
@@ -270,11 +280,10 @@ def run(info: dict, tag: str, emit: Callable[[dict], None], job: str | None = No
                 # Python 會把 LC_CTYPE 設成 C.UTF-8，macOS 的 bash 不認得而退回 C，中文訊息與變數名稱會被誤判
                 env["LC_CTYPE"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
             with subprocess.Popen(cmd, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, encoding=runner_encoding(), errors="replace",
-                                  bufsize=1, env=env, **gitops.NO_WINDOW) as p:
+                                  stderr=subprocess.STDOUT, env=env, **gitops.NO_WINDOW) as p:
                 assert p.stdout is not None
                 for ln in p.stdout:
-                    line(ln)
+                    line(decode_line(ln))
                 code = p.wait()
         except Exception as e:  # noqa: BLE001 — 下載或啟動失敗：還沒有寫入專案
             line(f"[ADF Desktop] 無法執行{'安裝' if install else '更新'}：{e}")
