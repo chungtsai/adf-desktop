@@ -179,6 +179,8 @@ ADF_FRAMEWORK_REPO=file:///tmp/adf-fw ADF_DESKTOP_SELFTEST_UPDATE=1 ADF_DESKTOP_
 
 畫面自測在 `ADF_DESKTOP_SELFTEST_GITLAB` 流程後面加跑 `steps.tickets` 與 `steps.ticket_actions`（詳細視窗的處理按鈕：待確認 → 退回補充 → 重新送出 → 確認 → 開始處理 → 完成 → 驗收結案、衝突、指派、留言、修正狀態、留言內的 HTML 不執行）：建一個 `origin` 指向假 GitLab 的暫存專案（尚未安裝 ADF），檢查安裝畫面（非工程師的說明、工程師的按鈕與確認對話框、「安裝未完成」的還原說明；**不執行安裝**），再檢查議題單分頁（未連線、看板 9 欄與各欄張數、篩選、提出需求（不加附件，自測無法操作系統的檔案選擇視窗）、詳細視窗不執行假造的 `<img onerror>`、1360／1040 寬沒有整頁橫向捲動）。假 GitLab 單獨啟動時（`python tests/fake_gitlab.py`）預先放了議題單資料（`g/p1`，13 張議題單與 1 張一般議題）；安裝畫面需要 `ADF_FRAMEWORK_REPO` 指向 `tests/fake_framework.py` 建立的假 repo，避免連到 GitHub。結束時暫存專案會移除、GitLab 連線會中斷。
 
+同一段另跑 `steps.my_todos`（建一張指派給自己的單 → 「我的待辦」數字與清單 → 點一列開詳細視窗）與 `steps.push_followup`（假 GitLab 不收 git push，所以用合成的推送結果呼叫畫面的推送後流程：列出 `Refs #<n>` 的單與建議按鈕、預設留言，按鈕只開啟處理表單，不寫入）。
+
 ### GitLab 取得專案
 
 `tests/test_gitlab.py` 測試 GitLab 連線、專案清單、git 帶 token、clone、推送與 App 對畫面的介面：以 `tests/fake_gitlab.py`（本機假 GitLab）與記憶體鑰匙圈進行，不連真的 GitLab、不動系統鑰匙圈。

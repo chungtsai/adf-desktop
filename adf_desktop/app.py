@@ -624,6 +624,9 @@ class Api:
     def git_push(self, path: str) -> dict:
         r = self._push_call(path, gitops.push)
         self._log_push(path, r)
+        if r.get("ok") and isinstance(r.get("pushed"), list):  # 完整訊息只用來找 Refs #；畫面只拿單號與短 hash
+            r = {**r, "refs": tickets.refs_in([c.get("message", "") for c in r["pushed"]]),
+                 "pushed": [{"hash": c["hash"], "short": c["short"]} for c in r["pushed"]]}
         return r
 
     def _log_push(self, path: str, r: dict) -> None:
@@ -651,7 +654,9 @@ class Api:
             return {"error": self._redact_obj(e.message), "kind": "not_connected"}
         except Exception as e:  # noqa: BLE001
             return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
-        pid = gitlab.project_path(base, gitops.remote_url(path))
+        m = re.fullmatch(r"gitlab:(\d+)", path) if isinstance(path, str) else None
+        # 「gitlab:<project id>」：不在 App 專案清單的單（我的待辦），直接用 GitLab 專案編號
+        pid = m.group(1) if m else gitlab.project_path(base, gitops.remote_url(path))
         if not pid:
             return {"error": "這個專案的 origin 不在已設定的 GitLab 上，無法使用議題單", "kind": "not_gitlab"}
         try:
@@ -797,6 +802,33 @@ class Api:
         if not isinstance(body, str):
             return self._ticket_bad("留言內容不正確")
         return self._ticket_item(path, lambda b, t, p: tickets.comment(b, t, p, n, body))
+
+    def my_todos(self) -> dict:
+        """指派給我的未關閉議題單（全站）；沒有 GitLab 設定時 configured=False。"""
+        try:
+            base, token = gitlab.connected(self._store.settings)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                return {"error": gitlab.INVALID_MSG, "unauthorized": True}
+            return {"configured": False, "items": [], "count": 0}
+        except Exception as e:  # noqa: BLE001
+            return {"error": self._redact_obj(str(e)) or type(e).__name__}
+        try:
+            items = tickets.my_todos(base, token)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                gitlab.mark_invalid(base)
+                return {"error": gitlab.INVALID_MSG, "unauthorized": True}
+            return {"error": self._redact_obj(e.message)}
+        except Exception as e:  # noqa: BLE001  pywebview 不該收到例外
+            return {"error": self._redact_obj(str(e)) or type(e).__name__}
+        return self._redact_obj({"configured": True, "items": items, "count": len(items)})
+
+    def push_followups(self, path: str, iids: list[int]) -> dict:
+        if not isinstance(iids, list) or any(self._ticket_iid(x) is None for x in iids):
+            return self._ticket_bad("參數不正確")
+        ids = list(dict.fromkeys(self._ticket_iid(x) for x in iids))
+        return self._ticket(path, lambda b, t, p: tickets.followups(b, t, p, ids))
 
     def ticket_setup_labels(self, path: str) -> dict:
         return self._ticket(path, lambda b, t, p: {

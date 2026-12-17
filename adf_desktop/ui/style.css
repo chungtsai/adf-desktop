@@ -510,3 +510,13 @@ body.panel-wide #panelResize { display:none; }
 body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .chg .pick { flex:none; margin:0; }
 .chg-acts { display:flex; gap:6px; flex-wrap:wrap; }
+
+.todo { margin:4px 0 0; text-align:left; }
+.todo-n { display:inline-block; min-width:18px; padding:0 6px; border-radius:9px; background:#d9534f; color:#fff; font-size:12px; text-align:center; }
+.todo.stale .todo-n { background:#999; }
+.todo-list { max-height:60vh; overflow-y:auto; display:flex; flex-direction:column; gap:4px; margin:8px 0; }
+.todo-row { display:block; width:100%; text-align:left; }
+.todo-row .t2 { font-weight:600; }
+.push-follow { margin-top:10px; border-top:1px solid var(--line, #ddd); padding-top:8px; }
+.push-follow .pf-item { margin:6px 0; }
+.push-follow .pf-item .btnrow { margin-top:4px; }

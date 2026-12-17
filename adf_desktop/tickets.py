@@ -475,3 +475,64 @@ def create_board(base: str, token: str, pid: str) -> dict:
             raise
         added.append(n)
     return {"board_id": b.get("id"), "added": added}
+
+
+# ── 我的待辦與推送後的後續（設計 13.14.4）────────────────
+
+_REFS = re.compile(r"(?<![\w/#.-])refs[ \t]+#(\d+)(?![\w])", re.IGNORECASE)
+FOLLOWUP_MAX = 20
+
+
+def refs_in(messages: list[str]) -> list[int]:
+    """提交訊息中的 `Refs #<n>`（不分大小寫、依出現順序、去重）；`group/proj#n`、`#12abc` 不算。"""
+    out: list[int] = []
+    for m in messages:
+        for x in _REFS.finditer(m or ""):
+            n = int(x.group(1))
+            if n > 0 and n not in out:
+                out.append(n)
+    return out
+
+
+def _project_path_of(it: dict) -> str:
+    full = ((it.get("references") or {}).get("full") or "") if isinstance(it.get("references"), dict) else ""
+    if "#" in full:
+        return full.rsplit("#", 1)[0]
+    m = re.search(r"^https?://[^/]+/(.+?)/-/issues/\d+", it.get("web_url") or "")
+    return m.group(1) if m else ""
+
+
+def my_todos(base: str, token: str) -> list[dict]:
+    """全站指派給我、未關閉、帶 adf::ticket 的議題單，依 updated_at 由新到舊。"""
+    items = _paged(base, token, "/issues", {"scope": "assigned_to_me", "state": "opened",
+                                            "labels": "adf::ticket", "per_page": 100})
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or it.get("iid") is None or it.get("project_id") is None:
+            continue
+        labels = [x for x in (it.get("labels") or []) if isinstance(x, str)]
+        status, _r = _status_of(labels)
+        out.append({"project_id": it["project_id"], "project_path": _project_path_of(it), "iid": it["iid"],
+                    "title": it.get("title", ""), "status": status,
+                    "status_text": _STATUS_NAMES.get(status, UNKNOWN_NAME), "updated_at": it.get("updated_at", ""),
+                    "web_url": it.get("web_url", "")})
+    out.sort(key=lambda x: x["updated_at"], reverse=True)
+    return out
+
+
+def followups(base: str, token: str, pid: str, iids: list[int]) -> dict:
+    """推送後：讀這些單的目前狀態與建議的下一步（不含結案類動作）。不是議題單或讀不到的略過。"""
+    items = []
+    for iid in iids[:FOLLOWUP_MAX]:
+        try:
+            issue = _issue(base, token, pid, iid)
+        except gitlab.GitLabError as e:
+            if e.kind in ("not_ticket", "not_found"):
+                continue
+            raise
+        _labels, status, _r, _state, acts = _view(issue)
+        acts = [a for a in acts if a != "done" and ACTIONS[a]["to"] != "closed"]
+        items.append({"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status,
+                      "status_text": _STATUS_NAMES.get(status, UNKNOWN_NAME),
+                      "actions": [{"id": a, "name": ACTIONS[a]["name"], "comment": ACTIONS[a]["comment"]} for a in acts]})
+    return {"items": items}

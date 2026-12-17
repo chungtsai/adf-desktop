@@ -14,6 +14,7 @@
     <button id="btnClone" title="從 Git repository 下載專案">＋ Clone 專案</button>
     <button id="btnAdd" title="加入電腦上已有的專案資料夾">＋ 加入資料夾</button>
   </div>
+  <button type="button" id="btnTodo" class="todo" hidden title="指派給我、還沒關閉的議題單">我的待辦 <span id="todoN" class="todo-n"></span></button>
   <div id="projects"></div>
   <div class="profile">
     <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
@@ -197,10 +198,20 @@
   </div>
 </dialog>
 
+<dialog id="todoDlg">
+  <div class="dlg">
+    <h3>我的待辦</h3>
+    <div id="todoNote" class="mute" hidden></div>
+    <div id="todoList" class="todo-list"></div>
+    <div class="actions"><button type="button" class="primary" id="todoClose">關閉</button></div>
+  </div>
+</dialog>
+
 <dialog id="pushDlg">
   <div class="dlg">
     <h3>推送到 GitLab</h3>
     <div id="pushBody" class="push-body"></div>
+    <div id="pushFollow" class="push-follow" hidden></div>
     <div class="actions"><button type="button" id="pushCancel">取消</button><button type="button" class="primary" id="pushGo" hidden>推送</button></div>
   </div>
 </dialog>

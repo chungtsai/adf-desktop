@@ -290,6 +290,23 @@ class FakeGitLab:
                 if u.path == "/api/v4/personal_access_tokens/self":
                     return self._send(200, {"name": "ADF Desktop", "scopes": fake.scopes,
                                             "expires_at": fake.expires_at, "active": True})
+                if u.path == "/api/v4/issues":  # 全站、指派給目前 token 使用者（wang.xm）的議題；project_id 預設 1（g/p1）
+                    if (q.get("scope") or [""])[0] != "assigned_to_me":
+                        return self._send(200, [])
+                    want = [x for x in (q.get("labels") or [""])[0].split(",") if x]
+                    st = (q.get("state") or ["all"])[0]
+                    out = []
+                    for i in fake.issues:
+                        if not any(a.get("username") == "wang.xm" for a in i.get("assignees") or []):
+                            continue
+                        if st in ("opened", "closed") and i["state"] != st:
+                            continue
+                        if not all(w in i["labels"] for w in want):
+                            continue
+                        pid = i.get("project_id", 1)
+                        out.append({**i, "project_id": pid, "references": {"full": f"g/p{pid}#{i['iid']}"}})
+                    out.sort(key=lambda i: i["updated_at"], reverse=True)
+                    return self._paged(out, q)
                 if u.path == "/api/v4/user":
                     return self._send(200, {"id": 1, "username": "wang.xm", "name": "王小明"})
                 if u.path == "/api/v4/projects":

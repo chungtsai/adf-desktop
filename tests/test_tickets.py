@@ -920,5 +920,141 @@ class ActionTest(TicketsBase):
         self.assertIsNone(cards[1]["reason"])
 
 
+WANG = {"id": 1, "username": "wang.xm", "name": "王小明"}
+LEE = {"id": 7, "username": "lee.dh", "name": "李大華"}
+
+
+class _ApiMixin:
+    def make_api(self):
+        from adf_desktop import config
+        from adf_desktop.app import Api
+        api = Api(config.Store())
+        api._store.update_settings({"gitlab_url": self.fake.url, "role": "dev"})
+        return api
+
+
+class MyTodosTest(_ApiMixin, TicketsBase):
+    def setUp(self):
+        super().setUp()
+        self.api = self.make_api()
+
+    def test_my_todos_count_and_order(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::in-progress"], assignees=[WANG], updated="2026-12-01T00:00:00Z")
+        self.make_issue(2, ["adf::ticket", "adf-status::new"], assignees=[WANG], updated="2026-12-05T00:00:00Z", project_id=2)
+        self.make_issue(3, ["adf::ticket", "adf-status::new"], assignees=[LEE])            # 不是我
+        self.make_issue(4, ["adf::ticket", "adf-status::new"], "closed", assignees=[WANG])  # 已關閉
+        self.make_issue(5, ["bug"], assignees=[WANG])                                       # 不是議題單
+        self.make_issue(6, ["adf::ticket"], assignees=[WANG], updated="2026-12-03T00:00:00Z")  # 狀態不明
+        r = self.api.my_todos()
+        self.assertTrue(r["configured"])
+        self.assertEqual(r["count"], 3)
+        self.assertEqual([x["iid"] for x in r["items"]], [2, 6, 1])
+        first = r["items"][0]
+        self.assertEqual((first["project_id"], first["project_path"], first["status"], first["status_text"]),
+                         (2, "g/p2", "new", "待確認"))
+        self.assertEqual(r["items"][1]["status_text"], tickets.UNKNOWN_NAME)
+        self.assertEqual(r["items"][2]["status_text"], "處理中")
+        self.assertIn("web_url", first)
+        self.assertIn("title", first)
+        self.assertIn("updated_at", first)
+        req = [x for x in self.fake.requests if x.path == "/api/v4/issues"][-1]
+        for part in ("scope=assigned_to_me", "state=opened", "labels=adf%3A%3Aticket", "per_page=100"):
+            self.assertIn(part, req.query)
+        self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))
+
+    def test_my_todos_unauthorized(self):
+        self.fake.token = "glpat-other"
+        r = self.api.my_todos()
+        self.assertTrue(r["unauthorized"])
+        self.assertEqual(r["error"], gitlab.INVALID_MSG)
+        self.assertIn(self.fake.url, gitlab._invalid)
+        self.assertNotIn("glpat", json.dumps(r, ensure_ascii=False))
+        self.assertTrue(self.api.my_todos()["unauthorized"])  # 已標記失效：不再送請求也回 unauthorized
+
+    def test_my_todos_not_configured(self):
+        gitlab.disconnect(self.api._store.settings)
+        n = len(self.fake.requests)
+        self.assertEqual(self.api.my_todos(), {"configured": False, "items": [], "count": 0})
+        self.assertEqual(len(self.fake.requests), n)
+
+
+class PushFollowupTest(_ApiMixin, TicketsBase):
+    def test_refs_in_pushed_messages(self):
+        r = tickets.refs_in([
+            "修正登入\n\nRefs #12",
+            "refs #12 與 REFS #7\n其他",
+            "Refs #3\nrefs   #4",
+            "see group/p#3 and Refs group/p#5",
+            "Refs #12abc",
+            "pRefs #9",
+            "沒有單號 #8",
+            ""])
+        self.assertEqual(r, [12, 7, 3, 4])
+
+    def test_push_returns_messages(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from adf_desktop import gitops
+        from tests.test_gitlab import make_bare
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        base = Path(td.name)
+        a = str(base / "a")
+        subprocess.run(["git", "clone", "-q", f"file://{make_bare(base).as_posix()}", a], check=True)
+        gitops._git(["config", "user.name", "t"], cwd=a)
+        gitops._git(["config", "user.email", "t@t"], cwd=a)
+        (Path(a) / "x.md").write_text("x")
+        gitops._git(["add", "."], cwd=a)
+        gitops._git(["commit", "-q", "-m", "第一行\n\n說明\nRefs #12"], cwd=a)
+        r = gitops.push(a)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(len(r["pushed"]), 1)
+        c = r["pushed"][0]
+        self.assertEqual(len(c["hash"]), 40)
+        self.assertEqual(c["short"], c["hash"][:7])
+        self.assertEqual(c["message"], "第一行\n\n說明\nRefs #12")
+        self.assertEqual(tickets.refs_in([x["message"] for x in r["pushed"]]), [12])
+
+    def test_push_followups_actions(self):
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+        api = self.make_api()
+        import subprocess
+        import tempfile
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        proj = str(__import__("pathlib").Path(td.name) / "r")
+        subprocess.run(["git", "init", "-q", "--initial-branch=main", proj], check=True)
+        subprocess.run(["git", "-C", proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        self.make_issue(1, ["adf::ticket", "adf-status::in-progress"])
+        self.make_issue(2, ["adf::ticket", "adf-status::done"])
+        self.make_issue(3, ["bug"])
+        n_put = len(self.fake.puts)
+        r = api.push_followups(proj, [1, 2, 3, 99])
+        self.assertEqual([x["iid"] for x in r["items"]], [1, 2])
+        ids1 = [a["id"] for a in r["items"][0]["actions"]]
+        self.assertIn("finish", ids1)
+        self.assertEqual(r["items"][0]["status_text"], "處理中")
+        self.assertEqual(r["items"][0]["title"], "t1")
+        ids2 = [a["id"] for a in r["items"][1]["actions"]]
+        self.assertNotIn("finish", ids2)
+        self.assertNotIn("accept", ids2)
+        for x in r["items"]:
+            self.assertNotIn("done", [a["id"] for a in x["actions"]])
+        self.assertEqual(len(self.fake.puts), n_put)
+        self.assertEqual(api.push_followups(proj, ["x"])["kind"], "invalid")
+        self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))
+
+    def test_ticket_detail_by_project_id(self):
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+        api = self.make_api()
+        self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        r = api.ticket_detail("gitlab:2", 1)
+        self.assertEqual(r["iid"], 1)
+        self.assertIn("confirm", [a["id"] for a in r["actions"]])
+        self.assertEqual(api.ticket_detail("gitlab:999", 1)["kind"], "not_found")
+
+
 if __name__ == "__main__":
     unittest.main()

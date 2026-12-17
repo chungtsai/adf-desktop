@@ -26,7 +26,7 @@ async function init() {
   }
   renderProjects();
   if (S.projects.length) selectProject(S.projects[0].path);
-  checkAllAgents(); checkVersions(); glStatus(); toolsCheck();
+  checkAllAgents(); checkVersions(); glStatus(); toolsCheck(); todoLoad(true);
 }
 
 function fillAgents() {
@@ -2126,7 +2126,7 @@ $('glDisconnect').onclick = async () => { await api().gitlab_disconnect(); await
 
 let pushPath = null;
 async function openPush(path) {
-  pushPath = path; const body = $('pushBody'), go = $('pushGo');
+  pushPath = path; const body = $('pushBody'), go = $('pushGo'); $('pushFollow').hidden = true; $('pushFollow').innerHTML = ''; $('pushCancel').textContent = '取消';
   body.textContent = '檢查中…'; go.hidden = true; go.disabled = false; go.textContent = '推送'; $('pushDlg').showModal();
   const r = await api().git_push_preview(path);
   if (!r.ok) return pushFail(r);
@@ -2148,7 +2148,9 @@ async function openPush(path) {
     go.disabled = true; go.textContent = '推送中…';
     const x = await api().git_push(path);
     if (!x.ok) return pushFail(x);
-    $('pushDlg').close(); notice(path, `已推送 ${x.count} 個提交到 GitLab`); refreshGitNag(path); if (path === current) loadGit();
+    notice(path, `已推送 ${x.count} 個提交到 GitLab`); refreshGitNag(path); if (path === current) loadGit();
+    if ((x.refs || []).length) return pushFollow(path, x);
+    $('pushDlg').close();
   };
 }
 function pushFail(r) {
@@ -2157,6 +2159,62 @@ function pushFail(r) {
   if (r.detail) { const d = document.createElement('details'), pre = document.createElement('pre'); d.innerHTML = '<summary>詳細</summary>'; pre.textContent = r.detail; d.appendChild(pre); body.appendChild(d); }
 }
 $('pushCancel').onclick = () => $('pushDlg').close();
+// 推送後：這次提交訊息中 Refs #n 的議題單與建議的下一步（設計 13.14.4）；按鈕只開啟既有的處理表單，送出才寫入 GitLab
+async function pushFollow(path, x) {
+  const body = $('pushBody'), box = $('pushFollow'); $('pushGo').hidden = true; $('pushCancel').textContent = '關閉';
+  body.textContent = `✓ 已推送 ${x.count} 個提交到 GitLab`;
+  box.innerHTML = ''; box.hidden = false; box.append(tkEl('div', 'mute', '讀取相關議題單…'));
+  let r; try { r = await api().push_followups(path, x.refs); } catch (e) { r = {error: `讀取失敗：${e}`}; }
+  box.innerHTML = '';
+  if (r.error) { box.append(tkEl('div', 'gl-err', '⚠ ' + r.error)); return; }
+  if (!(r.items || []).length) { box.hidden = true; return; }
+  box.append(tkEl('h4', '', '這次推送提到的議題單'));
+  const text = `已推送 ${x.branch || ''} 的 ${x.count} 個提交：${(x.pushed || []).map(c => c.short).join('、')}`;
+  const ctx = {role: S.settings.role, statuses: TK_STATUSES, web_url: ''};
+  for (const it of r.items) {
+    const d = tkEl('div', 'pf-item'); d.dataset.iid = it.iid;
+    d.append(tkEl('div', '', `#${it.iid} ${it.title}`), tkEl('div', 'mute', `目前狀態：${it.status_text}`));
+    const row = tkEl('div', 'btnrow');
+    for (const a of it.actions || []) {
+      const b = tkBtn(a.name, () => tkOpenAt(path, it.iid, ctx, null, {keepText: text, actionId: a.id}), 'tk-actb'); b.dataset.act = a.id; row.append(b);
+    }
+    row.append(tkBtn('查看', () => tkOpenAt(path, it.iid, ctx)));
+    d.append(row); box.append(d);
+  }
+}
+// ---------- 我的待辦（設計 13.14.4）----------
+const TODO = {count: 0, items: [], stale: false, last: 0, loading: false, configured: false};
+async function todoLoad(force) {
+  if (TODO.loading) return; if (!force && Date.now() - TODO.last < 60000) return;
+  TODO.loading = true;
+  let r; try { r = await api().my_todos(); } catch (e) { r = {error: String(e)}; } finally { TODO.loading = false; }
+  TODO.last = Date.now();
+  if (r.error) TODO.stale = true;  // 失敗：保留上次的數字，改灰色，不跳視窗
+  else { TODO.configured = !!r.configured; TODO.items = r.items || []; TODO.count = r.count || 0; TODO.stale = false; }
+  todoPaint();
+}
+function todoPaint() {
+  const b = $('btnTodo'); b.hidden = !TODO.configured || TODO.count <= 0;
+  $('todoN').textContent = String(TODO.count); b.classList.toggle('stale', TODO.stale);
+  b.title = TODO.stale ? '上次查詢失敗，顯示的是先前的數字' : '指派給我、還沒關閉的議題單';
+  if ($('todoDlg').open) todoList();
+}
+function todoList() {
+  const box = $('todoList'); box.innerHTML = ''; $('todoNote').hidden = !TODO.stale;
+  $('todoNote').textContent = '上次查詢失敗，顯示的是先前的結果。';
+  if (!TODO.items.length) box.append(tkEl('p', 'mute', '目前沒有指派給你的議題單'));
+  for (const it of TODO.items) {
+    const b = tkEl('button', 'todo-row'); b.type = 'button'; b.dataset.iid = it.iid; b.dataset.pid = it.project_id;
+    b.append(tkEl('div', 't1 mute', `${it.project_path || '專案 ' + it.project_id} #${it.iid}・${it.status_text}・${fmtTime(it.updated_at)}`), tkEl('div', 't2', it.title));
+    b.onclick = () => { $('todoDlg').close(); tkOpenAt(`gitlab:${it.project_id}`, it.iid, null); };
+    box.append(b);
+  }
+}
+$('btnTodo').onclick = () => { todoList(); $('todoDlg').showModal(); };
+$('todoClose').onclick = () => $('todoDlg').close();
+setInterval(() => todoLoad(true), 5 * 60 * 1000);
+window.addEventListener('focus', () => todoLoad(false));
+
 // ---------- 議題單（設計 13.11.2–13.11.3）----------
 // 只處理帶 adf::ticket 的議題（依 adf-status 分欄的「ADF 議題單」）；只用看板名稱找「ADF 議題單」，不使用也不更動其他看板。
 // GitLab 來的文字（標題、說明、留言、人名）一律 textContent；說明與留言先跳脫再轉 markdown。
@@ -2250,8 +2308,8 @@ function tkCard(k) {
   d.append(top, tkEl('div', 'tk-c2', k.title));
   if (k.reason) d.append(tkEl('div', 'tk-reason', k.reason));
   d.append(tkEl('div', 'tk-c3 mute', `提出人：${k.author || '未知'}・負責人：${k.assignee}`), tkEl('div', 'tk-c3 mute', fmtTime(k.updated_at)));
-  d.onclick = () => openTicket(k.iid);
-  d.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openTicket(k.iid); } };
+  d.onclick = () => tkOpenAt(TK.path, k.iid, TK.ctx);
+  d.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); tkOpenAt(TK.path, k.iid, TK.ctx); } };
   return d;
 }
 function tkLabelLines(results) {
@@ -2360,15 +2418,21 @@ function tkMarkdown(el, text, web) {  // 先跳脫（md 內部）再轉 markdown
     img.replaceWith(a);
   });
 }
-TK.dseq = 0; TK.cur = null;
+TK.dseq = 0; TK.cur = null; TK.dpath = null; TK.dctx = null;
+const TK_STATUSES = [['new', '待確認'], ['need-info', '退回補充'], ['confirmed', '已確認'], ['in-progress', '處理中'], ['waiting', '等待'], ['done', '待驗收'], ['closed', '已結案'], ['rejected', '不處理']].map(([key, name]) => ({key, name}));
+// target 可以是本機專案路徑，或「gitlab:<專案編號>」（我的待辦裡不在專案清單的單）；ctx 沒有時用目前角色與固定的狀態名稱
+function tkOpenAt(target, iid, ctx, msg, opts) {
+  TK.dpath = target; TK.dctx = ctx || {role: S.settings.role, statuses: TK_STATUSES, web_url: ''};
+  return openTicket(iid, msg, opts);
+}
 async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯示在動作列上方；opts.noteText = 留言沒送出的文字（開啟只送留言的留言框）
-  const path = TK.path; if (!path) return;
+  const path = TK.dpath; if (!path) return;
   const my = ++TK.dseq; TK.cur = null;
   $('tkdTitle').textContent = `#${iid} 讀取中…`; $('tkdMeta').innerHTML = ''; $('tkdBody').innerHTML = ''; $('tkdNotes').innerHTML = '';
   $('tkdActs').innerHTML = ''; tkdCloseForm(); tkdShowMsg(null);
   $('tkdOpen').hidden = true; if (!$('tkDetailDlg').open) $('tkDetailDlg').showModal();
   let r; try { r = await api().ticket_detail(path, iid); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
-  if (!$('tkDetailDlg').open || path !== TK.path || my !== TK.dseq) return;
+  if (!$('tkDetailDlg').open || path !== TK.dpath || my !== TK.dseq) return;
   const kept = opts ? (opts.keepText || opts.noteText || '') : '';
   if (r.error) {  // 重讀失敗：仍顯示原本的訊息，並保留使用者打的字（唯讀框可複製）
     $('tkdTitle').textContent = `#${iid}`; const p = tkEl('p', 'gl-err', '⚠ ' + r.error); $('tkdBody').append(p);
@@ -2376,9 +2440,9 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
     return;
   }
   TK.cur = {iid: r.iid, r};
-  const web = (TK.ctx?.web_url || r.web_url || '').replace(/\/-\/issues\/\d+.*$/, '');
+  const web = (TK.dctx?.web_url || r.web_url || '').replace(/\/-\/issues\/\d+.*$/, '');
   $('tkdTitle').textContent = `#${r.iid} ${r.title}`;
-  const meta = $('tkdMeta'), stName = (TK.ctx?.statuses || []).find(x => x.key === r.status)?.name || '狀態不明';
+  const meta = $('tkdMeta'), stName = (TK.dctx?.statuses || []).find(x => x.key === r.status)?.name || '狀態不明';
   meta.append(tkEl('span', 'tag tk-st', stName), tkEl('span', 'tag ' + (r.state === 'closed' ? 'gray' : 'READY') + ' tk-gl', r.state === 'closed' ? 'GitLab 已關閉' : 'GitLab 開啟中'));
   if (r.anomaly) meta.append(tkEl('span', 'tag BLOCKED', '異常關閉'));
   if (r.open_closed) meta.append(tkEl('span', 'tag gray', 'Issue 未關閉'));
@@ -2409,7 +2473,7 @@ $('tkDetailDlg').addEventListener('cancel', ev => { if (TK.sending) ev.preventDe
 const TK_FIRST = {pm: ['confirm', 'need_info', 'reject', 'resubmit', 'accept'], sa: ['confirm', 'need_info', 'reject', 'resubmit', 'accept'],
                   dev: ['start', 'wait', 'finish', 'resume']};
 function tkSortActs(acts) {  // 角色只決定排列：pm／sa 確認類在前、dev 處理類在前，其餘照原順序
-  const first = TK_FIRST[TK.ctx?.role] || [], rank = a => first.includes(a.id) ? 0 : 1;
+  const first = TK_FIRST[TK.dctx?.role] || [], rank = a => first.includes(a.id) ? 0 : 1;
   return acts.map((a, i) => [a, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).map(x => x[0]);
 }
 function tkdShowMsg(m) {
@@ -2436,9 +2500,9 @@ function tkPicker(onPick) {  // 可搜尋的成員清單：輸入停 300ms 再�
   q.placeholder = '搜尋姓名或帳號'; q.className = 'tk-pq';
   let timer = 0, seq = 0;
   const load = async () => {
-    const mine = ++seq, path = TK.path; st.textContent = '搜尋中…';
+    const mine = ++seq, path = TK.dpath; st.textContent = '搜尋中…';
     let r; try { r = await api().ticket_members(path, q.value.trim()); } catch (e) { r = {error: `讀取失敗：${e}`}; }
-    if (mine !== seq || path !== TK.path) return;
+    if (mine !== seq || path !== TK.dpath) return;
     list.innerHTML = '';
     if (r.error) { st.textContent = '⚠ ' + r.error; return; }
     st.textContent = (r.members || []).length ? '' : '沒有符合的成員';
@@ -2467,7 +2531,7 @@ function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment
   } else {
     if (act?.id === 'fix_status') {
       const sel = tkEl('select'); sel.id = 'tkdToStatus'; sel.add(new Option('請選擇新的狀態', ''));
-      for (const s of TK.ctx?.statuses || []) sel.add(new Option(s.name, s.key));
+      for (const s of TK.dctx?.statuses || []) sel.add(new Option(s.name, s.key));
       sel.onchange = () => { st.toStatus = sel.value; refresh(); }; box.append(tkEl('label', '', '修正成'), sel);
     }
     if (act?.id === 'confirm') {
@@ -2496,11 +2560,11 @@ function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment
 }
 async function tkdSubmit(call, ui) {
   if (TK.sending || !TK.cur) return;
-  const path = TK.path, iid = TK.cur.iid;
+  const path = TK.dpath, iid = TK.cur.iid;
   TK.sending = true; $('tkdFs').disabled = true; ui.err.hidden = true; if (ui.send) ui.send.textContent = '送出中…';
   let r; try { r = await call(path, iid); } catch (e) { r = {error: `送出失敗：${e}`, kind: 'error'}; }
   finally { TK.sending = false; $('tkdFs').disabled = false; if (ui.send) { ui.send.textContent = '送出'; ui.refresh(); } }
-  if (path !== TK.path || !$('tkDetailDlg').open || TK.cur?.iid !== iid) return;
+  if (path !== TK.dpath || !$('tkDetailDlg').open || TK.cur?.iid !== iid) return;
   if (r.error) {
     if (['conflict', 'invalid_action', 'not_ticket', 'not_found'].includes(r.kind)) { tkdCloseForm(); return openTicket(iid, {text: '⚠ ' + r.error, bad: true}, {keepText: ui.text || '', actionId: ui.actionId}); }
     ui.err.hidden = false; ui.err.innerHTML = ''; ui.err.append(document.createTextNode('⚠ ' + r.error));  // 其他錯誤：保留文字，可以再送
@@ -2508,7 +2572,8 @@ async function tkdSubmit(call, ui) {
     return;
   }
   tkdCloseForm();
-  if (ui.board) tkBoard();
+  if (ui.board && TK.dpath === TK.path) tkBoard();
+  todoLoad(true);
   if (r.note_error) return openTicket(iid, {text: '⚠ ' + r.note_error, bad: true, auth: !!r.unauthorized}, {noteText: ui.text || ''});  // 狀態已改：留言留在框內，改為只送留言
   openTicket(iid, {text: '已完成'});
 }

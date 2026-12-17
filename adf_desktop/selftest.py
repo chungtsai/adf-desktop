@@ -176,7 +176,7 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
     done = lambda st: _wait(w, f"document.getElementById('tkdMsg').textContent === '已完成' && {status} === {json.dumps(st)} && 'ok'", 30)  # noqa: E731
 
     def open_detail(i, act):
-        js(f"openTicket({i})")
+        js(f"tkOpenAt(TK.path, {i}, TK.ctx)")
         return _wait(w, f"!!document.querySelector('#tkdActs [data-act={act}]') && {status} && 'ok'", 20)
 
     def click_act(act):
@@ -314,7 +314,43 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
         and a["dialogs"] == 0)
 
 
-def _tickets_flow(api, w, url: str, actions: dict | None = None) -> dict:
+def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
+    """我的待辦：建一張單指派給目前的使用者（wang.xm，成員編號 1）→ 數字與清單 → 點一列開詳細視窗；
+    推送後：以合成的推送結果呼叫 pushFollow（假 GitLab 不收 git push），檢查議題單與建議按鈕、預設留言。"""
+    js = w.evaluate_js
+    t.pop("skipped", None)
+    f.pop("skipped", None)
+    made = api.ticket_create(path, "feature", "自測待辦", "", [])
+    iid = made["iid"]
+    try:
+        api.ticket_assign(path, iid, 1)
+        js("todoLoad(true)")
+        t["count"] = _wait(w, "(()=>{const b=document.getElementById('btnTodo'); return !b.hidden && b.querySelector('#todoN').textContent})()", 30)
+        js("document.getElementById('btnTodo').click()")
+        t["list_open"] = _wait(w, "document.getElementById('todoDlg').open && document.querySelectorAll('#todoList .todo-row').length", 10)
+        t["row_text"] = js(f"(document.querySelector('#todoList .todo-row[data-iid=\"{iid}\"]')||{{}}).innerText")
+        js(f"document.querySelector('#todoList .todo-row[data-iid=\"{iid}\"]').click()")
+        t["detail"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.getElementById('tkdTitle').textContent.includes('自測待辦') && document.getElementById('tkdTitle').textContent", 20)
+        t["detail_acts"] = js("[...document.querySelectorAll('#tkdActs button')].map(b => b.textContent).join('｜')")
+        js("document.getElementById('tkdClose').click()")
+        # 推送後
+        js("document.getElementById('pushDlg').showModal()")
+        js(f"pushFollow({json.dumps(path)}, {{count: 2, branch: 'main', pushed: [{{short: 'abc1234'}}, {{short: 'def5678'}}], refs: [{iid}]}})")
+        f["item"] = _wait(w, f"(()=>{{const d=document.querySelector('#pushFollow .pf-item[data-iid=\"{iid}\"]'); return d ? d.innerText : ''}})()", 20)
+        f["buttons"] = js(f"[...document.querySelectorAll('#pushFollow .pf-item[data-iid=\"{iid}\"] button')].map(b => b.textContent).join('｜')")
+        js(f"document.querySelector('#pushFollow .pf-item[data-iid=\"{iid}\"] [data-act=confirm]').click()")
+        f["form_text"] = _wait(w, "(()=>{const t=document.getElementById('tkdText'); return t ? t.value : ''})()", 20)
+        f["no_write"] = not any(x for x in [api.ticket_detail(path, iid)["notes"]])
+        js("['tkDetailDlg', 'pushDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
+    finally:
+        api.ticket_assign(path, iid, None)
+    t["pass"] = bool(t["count"] == "1" and t["list_open"] and f"#{iid}" in (t["row_text"] or "") and "自測待辦" in (t["row_text"] or "")
+                     and "待確認" in (t["row_text"] or "") and t["detail"] and "確認" in t["detail_acts"])
+    f["pass"] = bool("待確認" in (f["item"] or "") and "確認" in f["buttons"] and "完成，請驗收" not in f["buttons"]
+                     and f["form_text"] == "已推送 main 的 2 個提交：abc1234、def5678" and f["no_write"])
+
+
+def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | None = None, follow: dict | None = None) -> dict:
     """安裝畫面與議題單（設計 13.11）。對假 GitLab（token glpat-good）與 origin 指向它的暫存專案；
     不執行安裝、不開系統檔案視窗；結束時移除暫存專案並中斷連線。"""
     from . import gitlab
@@ -425,6 +461,14 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None) -> dict:
                 actions["error"] = f"{type(e).__name__}: {e}"
                 actions["pass"] = False
             js("(()=>{const d=document.getElementById('tkDetailDlg'); if(d.open) d.close();})()")
+        # ── 我的待辦與推送後的議題單後續（steps.my_todos、steps.push_followup）──
+        if todo is not None:
+            try:
+                _todo_flow(api, w, path, todo, follow if follow is not None else {})
+            except Exception as e:  # noqa: BLE001
+                todo["error"] = f"{type(e).__name__}: {e}"
+                todo["pass"] = False
+            js("['todoDlg', 'tkDetailDlg', 'pushDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -439,7 +483,7 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None) -> dict:
             js("openTicketForm()")
             time.sleep(0.3)
             res["form"] = json.loads(js(chk))
-            js("document.getElementById('tkNewDlg').close(); openTicket(13)")
+            js("document.getElementById('tkNewDlg').close(); tkOpenAt(TK.path, 13, TK.ctx)")
             _wait(w, "document.getElementById('tkDetailDlg').open && document.querySelectorAll('#tkdNotes .tk-note-i').length", 20)
             res["detail"] = json.loads(js(chk))
             js("document.getElementById('tkDetailDlg').close()")
@@ -592,7 +636,9 @@ def run(api, out: str) -> None:
         if gl_url:
             result["steps"]["gitlab"] = _gitlab_flow(api, w, gl_url)
             result["steps"]["ticket_actions"] = actions = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
-            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions)
+            result["steps"]["my_todos"] = todo = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
+            result["steps"]["push_followup"] = follow = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
+            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions, todo, follow)
             if not api._store.projects:
                 raise _NoProject
         result["steps"]["projects"] = _wait(w, "document.querySelectorAll('.proj').length")

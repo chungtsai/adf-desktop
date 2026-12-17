@@ -392,10 +392,24 @@ def push(path: str, env: dict | None = None) -> dict:
     args = ["-c", "push.followTags=false", "-c", "push.recurseSubmodules=no", "push", "--no-verify"]
     args += [pv["remote_name"], f"HEAD:refs/heads/{pv['target']}"] if pv["upstream"] else [
         "-u", "origin", f"HEAD:refs/heads/{pv['branch']}"]
+    pushed = _pushed_commits(path, ["HEAD", "--not", "--remotes=origin"] if pv["first_push"] else ["@{u}..HEAD"])
     p = _git(args, cwd=path, timeout=300, env=env)
     if p.returncode != 0:
         return _push_error(p.stderr or p.stdout)
-    return {"ok": True, "count": pv["total"]}
+    return {"ok": True, "count": pv["total"], "branch": pv["branch"], "pushed": pushed}
+
+
+def _pushed_commits(path: str, spec: list[str]) -> list[dict]:
+    """推送前取這次要推送的提交（同 push_preview 的範圍，最多 PUSH_LIST_MAX）的完整訊息；失敗回空清單。"""
+    p = _git(["log", *spec, f"-n{PUSH_LIST_MAX}", "--format=%H%x1f%B%x1e"], cwd=path, timeout=60)
+    out: list[dict] = []
+    if p.returncode != 0:
+        return out
+    for rec in p.stdout.split("\x1e"):
+        h, sep, msg = rec.strip("\n").partition("\x1f")
+        if sep and h.strip():
+            out.append({"hash": h.strip(), "short": h.strip()[:7], "message": msg.rstrip()})
+    return out
 
 
 # ---- 進度的最後異動（git）----
