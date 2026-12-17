@@ -1152,3 +1152,190 @@ class PushFollowupTest(_ApiMixin, TicketsBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfigParseTest(unittest.TestCase):
+    """設定用 Issue 的結構區塊（設計 13.16）。"""
+
+    def test_roundtrip_and_defaults(self):
+        cfg = tickets.check_config({"ticket_prefix": "REQ", "due_days": {"bug": 1}, "due_days_subtype": {"warranty": 2},
+                                    "future_key": {"x": 1}})
+        self.assertEqual(cfg["due_days"], {"bug": 1, "feature": 20, "other": 2})
+        body = tickets.config_body(cfg)
+        self.assertTrue(body.rstrip().split("\n")[-1].startswith("<!-- adf-desktop:config {"))
+        self.assertIn("REQ-128", body)
+        self.assertIn("子類 warranty", body)
+        back, problem = tickets.parse_config(body)
+        self.assertIsNone(problem)
+        self.assertEqual(back, cfg)
+        self.assertEqual(back["future_key"], {"x": 1})  # 未知的 key 保留
+
+    def test_comment_end_escaped(self):
+        cfg = tickets.check_config({"note": "a --> b"})
+        body = tickets.config_body(cfg)
+        self.assertEqual(body.count("-->"), 1)
+        back, problem = tickets.parse_config(body)
+        self.assertIsNone(problem)
+        self.assertEqual(back["note"], "a --> b")
+
+    def test_bad_values(self):
+        bad = [{"format": 2}, {"ticket_prefix": "1AB"}, {"ticket_prefix": "R-Q"}, {"ticket_prefix": "A" * 11},
+               {"ticket_prefix": 5}, {"due_days": {"bug": 0}}, {"due_days": {"bug": 366}}, {"due_days": {"bug": True}},
+               {"due_days": {"bug": 1.5}}, {"due_days": {"epic": 3}}, {"due_days": []},
+               {"due_days_subtype": {"Bad Id": 1}}, {"due_days_subtype": {"ok": "3"}}, []]
+        for raw in bad:
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                tickets.check_config(raw)
+        self.assertEqual(tickets.check_config({"ticket_prefix": None})["ticket_prefix"], "")
+
+    def test_parse_problems(self):
+        d = tickets.default_config()
+        for text, word in [("", "找不到設定區塊"), ("<!-- adf-desktop:config {bad} -->", "不是正確的 JSON"),
+                           ('<!-- adf-desktop:config {"format":1,"due_days":{"bug":0}} -->', "處理天數")]:
+            cfg, problem = tickets.parse_config(text)
+            self.assertEqual(cfg, d)
+            self.assertIn(word, problem)
+            self.assertIn("內建預設", problem)
+        cfg, problem = tickets.parse_config('人改過的說明\n\n<!-- adf-desktop:config {"format":1,"ticket_prefix":"QA"} -->\n\n後面又加字')
+        self.assertIsNone(problem)
+        self.assertEqual(cfg["ticket_prefix"], "QA")
+
+    def test_config_label_in_all_labels(self):
+        self.assertIn(tickets.CONFIG_LABEL, [x["name"] for x in tickets.all_labels()])
+        self.assertNotIn(tickets.CONFIG_LABEL, tickets.needed_labels("bug", "pm"))
+
+
+class ConfigIssueTest(TicketsBase):
+    def config_issue(self, iid, cfg_text, created="2026-12-01T00:00:00Z", **kw):
+        return self.make_issue(iid, [tickets.CONFIG_LABEL], description=cfg_text, created_at=created,
+                               updated_at=created, title=tickets.CONFIG_TITLE, **kw)
+
+    def test_none_then_create(self):
+        r = tickets.read_config(self.base, self.tok, self.pid)
+        self.assertIsNone(r["iid"])
+        self.assertEqual(r["config"], tickets.default_config())
+        self.assertEqual(r["notice"], tickets.CONFIG_NONE_MSG)
+        out = tickets.save_config(self.base, self.tok, self.pid, {"ticket_prefix": "REQ", "due_days": {"bug": 5}}, None, "")
+        self.assertTrue(out["created"])
+        self.assertTrue(out["locked"])
+        issue = self.fake.issues[-1]
+        self.assertEqual(issue["labels"], [tickets.CONFIG_LABEL])
+        self.assertTrue(issue["confidential"])
+        self.assertTrue(issue["discussion_locked"])
+        self.assertNotIn("adf::ticket", issue["labels"])
+        self.assertIn(tickets.CONFIG_LABEL, [x["name"] for x in self.fake.labels])
+        self.assertEqual(out["config"]["ticket_prefix"], "REQ")
+        self.assertEqual(out["config"]["due_days"]["bug"], 5)
+        self.assertEqual(out["iid"], issue["iid"])
+        # 設定單不出現在議題單看板
+        cards = [c for col in tickets.board(self.base, self.tok, self.pid)["columns"] for c in col["cards"]]
+        self.assertNotIn(issue["iid"], [c["iid"] for c in cards])
+
+    def test_update_keeps_subtype_and_unknown(self):
+        text = tickets.config_body(tickets.check_config({"ticket_prefix": "A", "due_days_subtype": {"warranty": 1}, "x": 9}))
+        self.config_issue(1, text)
+        r = tickets.read_config(self.base, self.tok, self.pid)
+        out = tickets.save_config(self.base, self.tok, self.pid,
+                                  {"ticket_prefix": "B", "due_days": {"feature": 30}, "due_days_subtype": {"zz": 2}},
+                                  r["iid"], r["updated_at"])
+        self.assertFalse(out["created"])
+        cfg = out["config"]
+        self.assertEqual((cfg["ticket_prefix"], cfg["due_days"]["feature"], cfg["due_days_subtype"], cfg["x"]),
+                         ("B", 30, {"warranty": 1}, 9))
+        self.assertEqual(len(self.posts("/issues")), 0)
+
+    def test_multiple_uses_earliest(self):
+        self.config_issue(1, '<!-- adf-desktop:config {"format":1,"ticket_prefix":"LATE"} -->', created="2026-12-05T00:00:00Z")
+        self.config_issue(2, '<!-- adf-desktop:config {"format":1,"ticket_prefix":"EARLY"} -->', created="2026-12-02T00:00:00Z")
+        self.config_issue(3, '<!-- adf-desktop:config {"format":1,"ticket_prefix":"SHUT"} -->', created="2026-11-01T00:00:00Z",
+                          state="closed")
+        r = tickets.read_config(self.base, self.tok, self.pid)
+        self.assertEqual((r["iid"], r["config"]["ticket_prefix"], r["count"]), (2, "EARLY", 2))
+        self.assertIn("有 2 張設定單", r["notice"])
+
+    def test_bad_block_uses_default_and_save_repairs(self):
+        self.config_issue(1, "有人把區塊刪掉了")
+        r = tickets.read_config(self.base, self.tok, self.pid)
+        self.assertIn("找不到設定區塊", r["problem"])
+        out = tickets.save_config(self.base, self.tok, self.pid, {"ticket_prefix": "", "due_days": {}}, 1, r["updated_at"])
+        self.assertIsNone(out["problem"])
+        self.assertEqual(out["config"], tickets.default_config())
+
+    def test_conflicts(self):
+        self.config_issue(1, tickets.config_body(tickets.default_config()))
+        for iid, seen in [(1, "2020-01-01T00:00:00Z"), (None, "")]:
+            with self.subTest(iid=iid), self.assertRaises(gitlab.GitLabError) as c:
+                tickets.save_config(self.base, self.tok, self.pid, {}, iid, seen)
+            self.assertEqual(c.exception.kind, "conflict")
+        self.assertFalse([r for r in self.fake.requests if r.method == "PUT"])
+
+    def test_invalid_values_no_write(self):
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.save_config(self.base, self.tok, self.pid, {"due_days": {"bug": 0}}, None, "")
+        self.assertEqual(c.exception.kind, "invalid")
+        self.assertFalse(self.posts("/issues"))
+
+    def test_forbidden_is_readonly(self):
+        self.config_issue(1, tickets.config_body(tickets.default_config()))
+        self.fake.forbid.add("update")
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.save_config(self.base, self.tok, self.pid, {}, 1, "2026-12-01T00:00:00Z")
+        self.assertEqual((c.exception.kind, c.exception.message), ("readonly", tickets.CONFIG_READONLY_MSG))
+
+    def test_create_forbidden_and_lock_fail(self):
+        self.add_labels([tickets.CONFIG_LABEL])
+        self.fake.forbid.add("issues")
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.save_config(self.base, self.tok, self.pid, {}, None, "")
+        self.assertEqual(c.exception.kind, "readonly")
+        self.fake.forbid.discard("issues")
+        self.fake.forbid.add("update")  # 建立可以、鎖定討論不行
+        out = tickets.save_config(self.base, self.tok, self.pid, {}, None, "")
+        self.assertTrue(out["created"])
+        self.assertFalse(out["locked"])
+
+    def test_create_label_forbidden(self):
+        self.fake.forbid.add("labels")
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.save_config(self.base, self.tok, self.pid, {}, None, "")
+        self.assertEqual(c.exception.kind, "labels")
+        self.assertFalse(self.posts("/issues"))
+
+
+class ApiConfigTest(_ApiMixin, TicketsBase):
+    def setUp(self):
+        super().setUp()
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.proj = str(Path(td.name) / "repo")
+        subprocess.run(["git", "init", "-q", self.proj], check=True)
+        subprocess.run(["git", "-C", self.proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        self.api = self.make_api()
+
+    def test_context_has_config(self):
+        r = self.api.ticket_context(self.proj)
+        self.assertEqual(r["config"], tickets.default_config())
+        self.assertIsNone(r["config_problem"])
+        self.make_issue(1, [tickets.CONFIG_LABEL], description="壞掉")
+        r = self.api.ticket_context(self.proj)
+        self.assertIn("找不到設定區塊", r["config_problem"])
+
+    def test_save_via_api(self):
+        r = self.api.ticket_config(self.proj)
+        self.assertTrue(r["ok"])
+        out = self.api.ticket_config_save(self.proj, {"ticket_prefix": "REQ", "due_days": {"other": 4}}, r["iid"], r["updated_at"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.api.ticket_context(self.proj)["config"]["ticket_prefix"], "REQ")
+        stale = self.api.ticket_config_save(self.proj, {}, None, "")
+        self.assertEqual(stale["kind"], "conflict")
+        for args in [("x", None, ""), ({}, "abc", ""), ({}, True, ""), ({}, None, 5)]:
+            with self.subTest(args=args):
+                self.assertEqual(self.api.ticket_config_save(self.proj, *args)["kind"], "invalid")
+        self.fake.forbid.add("update")
+        cur = self.api.ticket_config(self.proj)
+        r = self.api.ticket_config_save(self.proj, {}, cur["iid"], cur["updated_at"])
+        self.assertEqual((r["kind"], r["error"]), ("readonly", tickets.CONFIG_READONLY_MSG))
+        self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))

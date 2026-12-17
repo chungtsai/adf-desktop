@@ -83,6 +83,7 @@ def all_labels() -> list[dict]:
         out.append({"name": f"adf-status::{k}", "color": _STATUS_COLORS[k], "description": f"議題單狀態：{n}"})
     for r in FROM_ROLES:
         out.append({"name": f"adf-from::{r}", "color": _ROLE_COLORS[r], "description": f"提出人角色：{r}"})
+    out.append({"name": CONFIG_LABEL, "color": "#5d6d7e", "description": "ADF Desktop 議題單設定（請勿關閉）"})
     return out
 
 
@@ -234,8 +235,8 @@ def columns(issues: list[dict]) -> list[dict]:
             "iid": it.get("iid"), "title": it.get("title", ""), "type": kind,
             "type_name": TYPES.get(kind, "未標示"), "author": _person(it.get("author")),
             "assignee": _person(assignees[0]) if assignees else "未指派",
-            "updated_at": it.get("updated_at", ""), "web_url": it.get("web_url", ""),
-            "anomaly": anomaly, "open_closed": open_closed, "reason": reason if (anomaly or key == "unknown") else None})
+            "updated_at": it.get("updated_at", ""), "created_at": it.get("created_at", ""),
+            "web_url": it.get("web_url", ""), "anomaly": anomaly, "open_closed": open_closed, "reason": reason if (anomaly or key == "unknown") else None})
     for c in cols:
         c["cards"].sort(key=lambda x: x["updated_at"], reverse=True)
     return cols
@@ -499,6 +500,135 @@ def comment(base: str, token: str, pid: str, iid: int, body: str) -> dict:
     _open_ticket(base, token, pid, iid)
     gitlab.api(base, token, "POST", f"/projects/{_pid(pid)}/issues/{int(iid)}/notes", body={"body": text})
     return {"ok": True}
+
+
+# ── 專案的議題單設定（設定用 Issue，設計 13.7.2、13.16）────────
+
+CONFIG_LABEL = "adf::config"
+CONFIG_TITLE = "ADF Desktop 議題單設定（請勿關閉）"
+DEFAULT_DUE_DAYS = {"bug": 3, "feature": 20, "other": 2}
+DUE_MAX = 365
+SUBTYPE_MAX = 50
+CONFIG_CONFLICT_MSG = "議題單設定剛被別人改過，已重新載入，請再確認一次"
+CONFIG_READONLY_MSG = "需要 Developer 以上權限，請 Maintainer 調整"
+CONFIG_NONE_MSG = "此專案尚未設定議題單，使用 App 內建預設"
+_CONFIG_BLOCK = re.compile(r"^<!-- adf-desktop:config (\{.*\}) -->$")
+_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,9}$")
+_SUBTYPE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
+def default_config() -> dict:
+    return {"format": 1, "ticket_prefix": "", "due_days": dict(DEFAULT_DUE_DAYS), "due_days_subtype": {}}
+
+
+def _days_ok(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= DUE_MAX
+
+
+def check_config(raw) -> dict:
+    """驗證並補齊設定（缺少的類型用預設天數、未知的 key 保留）；不合法時拋 ValueError（訊息給人看）。"""
+    if not isinstance(raw, dict):
+        raise ValueError("設定不是 JSON 物件")
+    if raw.get("format", 1) != 1:
+        raise ValueError(f"設定格式版本不支援（{raw.get('format')}），請更新 App")
+    prefix = raw.get("ticket_prefix", "")
+    if prefix is None:
+        prefix = ""
+    if not isinstance(prefix, str) or (prefix and not _PREFIX.match(prefix)):
+        raise ValueError("單號前綴只能是英文字母開頭的英文或數字，最多 10 個字")
+    due = raw.get("due_days", {})
+    if not isinstance(due, dict) or any(k not in TYPES for k in due):
+        raise ValueError("處理天數只能設定 bug、feature、other")
+    if any(not _days_ok(v) for v in due.values()):
+        raise ValueError(f"處理天數要是 1 到 {DUE_MAX} 的整數")
+    sub = raw.get("due_days_subtype", {})
+    if not isinstance(sub, dict) or len(sub) > SUBTYPE_MAX or any(not isinstance(k, str) or not _SUBTYPE.match(k) for k in sub):
+        raise ValueError("子類處理天數的子類 id 不正確")
+    if any(not _days_ok(v) for v in sub.values()):
+        raise ValueError(f"子類處理天數要是 1 到 {DUE_MAX} 的整數")
+    return {**raw, "format": 1, "ticket_prefix": prefix,
+            "due_days": {**DEFAULT_DUE_DAYS, **due}, "due_days_subtype": dict(sub)}
+
+
+def parse_config(description: str) -> tuple[dict, str | None]:
+    """設定用 Issue 的說明 → (設定, 問題)；結構區塊讀不到或不合法時回內建預設與原因。"""
+    found = [m.group(1) for m in (_CONFIG_BLOCK.match(x.strip()) for x in (description or "").split("\n")) if m]
+    if not found:
+        return default_config(), "設定單的說明中找不到設定區塊，使用 App 內建預設"
+    try:
+        return check_config(json.loads(found[-1])), None
+    except (ValueError, RecursionError) as e:
+        reason = "設定區塊不是正確的 JSON" if isinstance(e, json.JSONDecodeError) else str(e)
+        return default_config(), f"{reason}，使用 App 內建預設"
+
+
+def config_body(cfg: dict) -> str:
+    """設定用 Issue 的說明：給人看的說明表 ＋ 最後一行結構區塊。"""
+    prefix = cfg.get("ticket_prefix") or ""
+    rows = [("單號前綴", f"{prefix}（顯示為 {prefix}-128）" if prefix else "（無，顯示為 #128）")]
+    rows += [(f"{TYPES[k]}（{k}）處理天數", str(cfg["due_days"][k])) for k in TYPES]
+    rows += [(f"子類 {k} 處理天數", str(v)) for k, v in cfg.get("due_days_subtype", {}).items()]
+    block = json.dumps(cfg, ensure_ascii=False, separators=(",", ":")).replace("-->", "--\\u003e")
+    return "\n".join([
+        "這張 Issue 是 ADF Desktop 的議題單設定，請勿關閉或刪除。請在 App 的「議題單」→「設定」→「議題單設定」修改；"
+        "直接改最後一行的設定區塊可能讓 App 讀不到而改用內建預設。", "",
+        "| 項目 | 設定 |", "|---|---|", *[f"| {a} | {b} |" for a, b in rows], "",
+        f"<!-- adf-desktop:config {block} -->"])
+
+
+def read_config(base: str, token: str, pid: str) -> dict:
+    """讀專案的設定用 Issue（未關閉、帶 adf::config，多張時用最早建立的一張）。"""
+    items, _h = gitlab.api(base, token, "GET", f"/projects/{_pid(pid)}/issues",
+                           {"labels": CONFIG_LABEL, "state": "opened", "order_by": "created_at",
+                            "sort": "asc", "per_page": 20})
+    items = [x for x in (items if isinstance(items, list) else []) if isinstance(x, dict) and x.get("iid") is not None]
+    if not items:
+        return {"config": default_config(), "iid": None, "updated_at": "", "web_url": "", "count": 0,
+                "problem": None, "notice": CONFIG_NONE_MSG}
+    it = items[0]
+    cfg, problem = parse_config(it.get("description") or "")
+    notice = f"有 {len(items)} 張設定單，使用最早建立的 #{it['iid']}" if len(items) > 1 else None
+    return {"config": cfg, "iid": it["iid"], "updated_at": it.get("updated_at", ""), "web_url": it.get("web_url", ""),
+            "count": len(items), "problem": problem, "notice": notice}
+
+
+def save_config(base: str, token: str, pid: str, values: dict, seen_iid: int | None, seen_updated_at: str) -> dict:
+    """存檔：重新讀取，與畫面看到的不同就回 conflict；沒有設定單時建立（機密、鎖定討論）。
+    values 只取 ticket_prefix、due_days；子類天數與未知的 key 沿用設定單上的值。403 → kind=readonly。"""
+    if not isinstance(values, dict):
+        raise gitlab.GitLabError("invalid", "設定內容不正確")
+    now = read_config(base, token, pid)
+    if now["iid"] != seen_iid or (now["iid"] is not None and now["updated_at"] != (seen_updated_at or "")):
+        raise gitlab.GitLabError("conflict", CONFIG_CONFLICT_MSG)
+    keep = now["config"] if now["problem"] is None else default_config()
+    try:
+        cfg = check_config({**keep, "ticket_prefix": values.get("ticket_prefix", ""),
+                            "due_days": values.get("due_days", {})})
+    except ValueError as e:
+        raise gitlab.GitLabError("invalid", str(e)) from None
+    text = config_body(cfg)
+    p = _pid(pid)
+    try:
+        if now["iid"] is not None:
+            gitlab.api(base, token, "PUT", f"/projects/{p}/issues/{int(now['iid'])}", body={"description": text})
+            return {"ok": True, "created": False, **read_config(base, token, pid)}
+        if any(r["result"] == "forbidden" for r in ensure_labels(base, token, pid, [CONFIG_LABEL])):
+            raise gitlab.GitLabError("labels", LABEL_MSG)
+        issue, _h = gitlab.api(base, token, "POST", f"/projects/{p}/issues", body={
+            "title": CONFIG_TITLE, "description": text, "labels": CONFIG_LABEL, "confidential": True})
+    except gitlab.GitLabError as e:
+        if e.kind == "forbidden":
+            raise gitlab.GitLabError("readonly", CONFIG_READONLY_MSG) from None
+        raise
+    issue = issue if isinstance(issue, dict) else {}
+    locked = True
+    try:  # 鎖定討論失敗（權限不足）不影響設定本身
+        gitlab.api(base, token, "PUT", f"/projects/{p}/issues/{int(issue.get('iid') or 0)}", body={"discussion_locked": True})
+    except gitlab.GitLabError as e:
+        if e.kind == "unauthorized":
+            raise
+        locked = False
+    return {"ok": True, "created": True, "locked": locked, **read_config(base, token, pid)}
 
 
 # ── 建立 GitLab 看板 ──────────────────────────────────

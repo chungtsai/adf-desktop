@@ -454,7 +454,13 @@ blockquote p { margin:.2em 0; }
 .tag.tk-st { background:var(--accent); }
 #tkNewDlg { width:min(560px,92vw); }
 #tkDetailDlg { width:min(760px,94vw); }
-#tkNewDlg .dlg, #tkDetailDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:10px; max-height:88vh; overflow-y:auto; }
+#tkCfgDlg { width:min(560px,92vw); }
+#tkcWarn { white-space:pre-line; }
+#tkCfgDlg .tk-fs { display:flex; flex-direction:column; gap:8px; }
+.tk-cfg-days { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.tk-cfg-days input { width:100%; box-sizing:border-box; }
+.tag.tk-late { background:#c2410c; }
+#tkNewDlg .dlg, #tkDetailDlg .dlg, #tkCfgDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:10px; max-height:88vh; overflow-y:auto; }
 #tkNewDlg textarea { resize:vertical; }
 .tk-files-head { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 #tkFiles { list-style:none; margin:6px 0 0; padding:0; display:flex; flex-direction:column; gap:6px; }

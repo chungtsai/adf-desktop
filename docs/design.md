@@ -1766,3 +1766,28 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **已實作**：`tickets.chat_block`（控制標籤反覆去除到不再出現，避免拼接出新標籤；`project` 屬性去掉引號與角括號）；`Api.ticket_chat_context`（拒絕 `gitlab:<id>`、驗證編號、404 為「找不到這張議題單」、非議題單 `not_ticket`、每次重新讀取）；詳細視窗「在對話中討論」（讀取中隱藏，`gitlab:<id>` 停用並以提示說明）；對話提示與「不要帶入」；`send` 依「議題單 → 釘選補充詞 → 訊息」組合，Skill 訊息不附加並提示；開新對話時清掉待帶入的議題單。
 - **測試**：`tests.test_tickets` 84 項通過（新增 `ChatBlockTest` 3 項、`ApiTicketTest.test_chat_context`）；畫面自測（`--agent mock`、假 GitLab、`ADF_DESKTOP_HOME` 指向暫存資料夾）`steps.tickets` 的 `chat_ready`、`chat_checks`、`chat_cancelled` 通過，`console_errors`、`dialogs` 為空；以內網 GitLab 的測試單 #5 唯讀產生資料區塊，內容與格式正確。
 - **沒有驗證**：實際送出後 Claude 代理對資料區塊的反應（自測不送出）；附件連結是 GitLab 的相對路徑（`/uploads/…`），AI 無法讀取附件內容。
+
+### 13.16 議題單設定（設定用 Issue）（2026-12-17，DRAFT）
+
+**目的**：13.7.2「專案的議題單設定」的實作。每個 GitLab 專案的單號前綴與各類型處理天數存在專案自己的設定用 Issue，不存在本機，團隊看到同一份設定；修改紀錄留在 Issue 的歷史。
+
+**做法**：
+
+- 入口：「議題單」分頁 →「設定 ▾」→「議題單設定」。所有角色都看得到；能不能存檔以 GitLab 權限為準。
+- 讀取（`tickets.read_config`）：`GET /projects/:id/issues?labels=adf::config&state=opened&order_by=created_at&sort=asc`，用最早建立的一張；有多張時提示「有 n 張設定單，使用最早建立的 #n」。結構區塊找不到、不是 JSON 或值不合法時**整份**改用內建預設並說明原因（不逐欄混用）。沒有設定單時用內建預設（bug 3、feature 20、other 2 天，沒有前綴）。
+- 結構區塊（`tickets.check_config`）：`format` 只接受 1；`ticket_prefix` 為空或英文字母開頭的英文、數字，最多 10 字；`due_days` 只能有 `bug`／`feature`／`other`，值為 1–365 的整數，缺的類型補預設；`due_days_subtype` 的 key 為小寫英數與 `-`／`_`（最多 50 個）。**未知的 key 保留**，存檔時原樣寫回（給之後的版本用）。結構區塊中的 `-->` 以 `\u003e` 跳脫，不會提前結束 HTML 註解。
+- 畫面：前綴、三個處理天數；子類天數（子類尚未實作，13.7 第 10 項）只顯示、沿用設定單上的值。畫面先檢查一次格式，不合法時「儲存」停用並說明。
+- 存檔（`tickets.save_config`）：先重新讀取，設定單的編號或 `updated_at` 與畫面讀到的不同 →「議題單設定剛被別人改過，已重新載入，請再確認一次」，不寫入。已有設定單：`PUT description`（給人看的說明表＋最後一行結構區塊）。沒有設定單：補建 `adf::config` 標籤（沒有權限時沿用「請 Maintainer 建立議題單標籤」的訊息）→ 建立機密 Issue（標題「ADF Desktop 議題單設定（請勿關閉）」、只有 `adf::config` 標籤）→ 鎖定討論（`discussion_locked`；沒有權限時設定仍建立，提示請 Maintainer 鎖定）。GitLab 回 403 → `kind=readonly`「需要 Developer 以上權限，請 Maintainer 調整」，畫面改唯讀。
+- `adf::config` 併入「建立議題單標籤」的標籤清單；設定單沒有 `adf::ticket`，不會出現在看板、我的待辦與統計。
+- 設定的用途：
+  - 單號前綴：看板卡片、詳細視窗標題顯示 `REQ-128`（沒有前綴時 `#128`），搜尋 `REQ-128` 與 `#128` 都找得到。從「我的待辦」開啟其他專案的單時沒有讀設定，仍顯示 `#128`。提交訊息與 GitLab 一律仍用 `#128`（`Refs #128`）。
+  - 處理天數：看板上**未完成**（待確認、退回補充、已確認、處理中、等待）的單，建立後經過的天數超過該類型的處理天數時標示「逾期 n 天」（以日曆天計，未標示類型、狀態不明與異常關閉的不標示）。13.7.5 統計的逾期也用同一組天數（期望完成日待子類／表單實作後加入）。
+- `ticket_context` 一併回傳設定（`config`、`config_problem`）；讀不到設定單（權限、網路）不影響看板，改用預設並在看板上方提示。
+
+**測試**：`tests.test_tickets` 的 `ConfigParseTest`（來回轉換、未知 key 保留、`-->` 跳脫、不合法值、找不到區塊／壞 JSON／壞值改用預設、人在區塊前後加字仍可讀）、`ConfigIssueTest`（沒有設定單時建立且為機密、鎖定、只有 `adf::config`、不出現在看板；更新沿用子類與未知 key；多張用最早的、關閉的不算；壞區塊存檔後修復；衝突不寫入；不合法值不寫入；403 唯讀；建立被拒、鎖定被拒；標籤沒有權限）、`ApiConfigTest`（`ticket_context` 帶設定、經 Api 存檔、參數檢查、token 不外洩）；畫面自測 `steps.tickets` 加 `cfg_*`：開啟設定、前綴不合法時停用、建立設定單、卡片與詳細視窗顯示 `REQ-13`、逾期標示隨天數變化、搜尋前綴、重新開啟讀回、被別人改過時重新載入。
+
+#### 13.16.1 實作狀態（2026-12-17）
+
+- **已實作**：`tickets.default_config`／`check_config`／`parse_config`／`config_body`／`read_config`／`save_config`；`all_labels` 加 `adf::config`；看板卡片加 `created_at`；`Api.ticket_config`、`Api.ticket_config_save`，`ticket_context` 帶 `config`／`config_problem`；畫面「議題單設定」對話框、看板與詳細視窗的前綴、逾期標示、看板上方的設定問題提示；假 GitLab 支援 `PUT` 說明／`discussion_locked`、建立時的 `confidential`、`order_by=created_at`。
+- **測試**：`tests.test_tickets` 100 項通過（新增 `ConfigParseTest` 5、`ConfigIssueTest` 9、`ApiConfigTest` 2）；畫面自測 `steps.tickets` 的 `cfg_*` 全部通過，`steps` 其他項目仍通過，`console_errors`、`dialogs` 為空。
+- **沒有驗證**：內網 GitLab 實機（機密 Issue 建立、`discussion_locked` 的權限）；Reporter 能否建立或修改設定單（13.9 實作前驗證第 3 項，目前預期 Reporter 會收到 403 而唯讀）。

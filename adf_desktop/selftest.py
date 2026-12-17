@@ -480,6 +480,32 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
                 todo["error"] = f"{type(e).__name__}: {e}"
                 todo["pass"] = False
             js("['todoDlg', 'tkDetailDlg', 'pushDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
+        # ── 議題單設定（設計 13.16）：建立設定單、前綴與逾期、被別人改過時重新載入 ──
+        js("document.querySelector('[data-tab=tickets]').click(); tkBoard()")
+        _wait(w, "!TK.loading && document.querySelectorAll('#tkBoard .tk-card').length > 0", 30)
+        late = "document.querySelectorAll('#tkBoard .tk-late').length"
+        r["cfg_late_before"] = js(late)
+        js("document.getElementById('tkSet').click(); [...document.querySelectorAll('#tkMenu button')].find(b => b.textContent === '議題單設定').click()")
+        r["cfg_open"] = _wait(w, "document.getElementById('tkCfgDlg').open && document.getElementById('tkcInfo').textContent.includes('尚未設定') && document.getElementById('tkcBug').value", 20)
+        js("const p=document.getElementById('tkcPrefix'); p.value='1X'; p.dispatchEvent(new Event('input'))")
+        r["cfg_bad_prefix"] = js("document.getElementById('tkcSave').disabled && !document.getElementById('tkcErr').hidden")
+        js("const p=document.getElementById('tkcPrefix'); p.value='REQ'; p.dispatchEvent(new Event('input'));"
+           "const b=document.getElementById('tkcBug'); b.value='10'; b.dispatchEvent(new Event('input')); document.getElementById('tkcSave').click()")
+        r["cfg_saved"] = _wait(w, "!document.getElementById('tkCfgDlg').open && document.getElementById('tkNote').innerText.includes('已建立議題單設定')"
+                                  " && document.getElementById('tkNote').innerText", 20)
+        r["cfg_prefix_card"] = js("document.querySelector('#tkBoard .tk-card[data-iid=\"13\"] .tk-iid').textContent")
+        r["cfg_late_after"] = js(late)
+        js("const q=document.getElementById('tkQ'); q.value='req-2'; q.oninput()")
+        r["cfg_search"] = js(cards)
+        js("const q=document.getElementById('tkQ'); q.value=''; q.oninput(); tkOpenAt(TK.path, 13, TK.ctx)")
+        r["cfg_detail_title"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.querySelectorAll('#tkdNotes .tk-note-i').length"
+                                         " && document.getElementById('tkdTitle').textContent", 20)
+        js("document.getElementById('tkDetailDlg').close(); openTicketConfig()")
+        r["cfg_reopen"] = _wait(w, "document.getElementById('tkcInfo').textContent.includes('設定單 #') && document.getElementById('tkcPrefix').value", 20)
+        js("TKC.cur.updated_at = 'stale'; document.getElementById('tkcSave').click()")  # 模擬別人先改過
+        r["cfg_conflict"] = _wait(w, "document.getElementById('tkCfgDlg').open && !document.getElementById('tkcWarn').hidden"
+                                     " && document.getElementById('tkcWarn').textContent.includes('剛被別人改過') && TKC.cur && TKC.cur.updated_at !== 'stale'", 20)
+        js("document.getElementById('tkcCancel').click()")
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -515,12 +541,15 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and d["title_literal"] and d["bold_in_title"] == 0 and d["notes"] == 1 and d["open_button"]
             and r["chat_ready"] and r["chat_checks"]["iid"] == 13 and r["chat_checks"]["block"] and r["chat_checks"]["ends"] == 1
             and r["chat_checks"]["notice"] and r["chat_checks"]["input"] == "請協助我處理議題單 #13：" and r["chat_cancelled"]
+            and r["cfg_late_before"] >= 1 and r["cfg_open"] == "3" and r["cfg_bad_prefix"] and r["cfg_saved"]
+            and r["cfg_prefix_card"] == "REQ-13" and r["cfg_late_after"] == 0 and r["cfg_search"] == 1
+            and (r["cfg_detail_title"] or "").startswith("REQ-13 ") and r["cfg_reopen"] == "REQ" and r["cfg_conflict"]
             and all(ok(v) for x in r["layout"].values() for v in x.values()))
     except Exception as e:  # noqa: BLE001
         r["error"] = f"{type(e).__name__}: {e}"
     finally:
         try:
-            js("['updDlg', 'tkNewDlg', 'tkDetailDlg', 'gitlabDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
+            js("['updDlg', 'tkNewDlg', 'tkDetailDlg', 'tkCfgDlg', 'gitlabDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
             if path:
                 js(f"(()=>{{S.projects = S.projects.filter(x => x.path !== {json.dumps(path)}); current = null; tkReset(); renderProjects();"
                    " $('title').innerText = '請選擇或加入專案'; document.querySelector('[data-tab=status]').click();})()")

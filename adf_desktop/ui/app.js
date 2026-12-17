@@ -2235,6 +2235,14 @@ const TK = {path: null, ctx: null, data: null, seq: 0, loading: false, sending: 
 const TK_MAX_FILES = 10;
 const fmtSize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B';
 const tkEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const tkNo = (iid, ctx) => { const p = ctx?.config?.ticket_prefix; return p ? `${p}-${iid}` : `#${iid}`; };  // 單號（設定單的前綴）
+const TK_OPEN_STATUS = ['new', 'need-info', 'confirmed', 'in-progress', 'waiting'];
+function tkLate(k, key) {  // 未完成的單：建立後超過該類型的處理天數 → 逾期天數，否則 0
+  const days = TK.ctx?.config?.due_days?.[k.type], t = Date.parse(k.created_at || '');
+  if (k.anomaly || !TK_OPEN_STATUS.includes(key) || !days || isNaN(t)) return 0;
+  const age = Math.floor((Date.now() - t) / 86400000);
+  return age > days ? age - days : 0;
+}
 const tkBtn = (text, fn, cls) => { const b = tkEl('button', cls, text); b.type = 'button'; b.onclick = fn; return b; };
 
 function tkReset() { TK.path = null; TK.ctx = null; TK.data = null; TK.note = null; TK.seq++; $('tab-tickets').innerHTML = ''; }
@@ -2266,6 +2274,7 @@ function tkShell(box) {
   const menu = tkEl('div', 'tk-menu'); menu.id = 'tkMenu'; menu.hidden = true;
   const item = (label, hint, fn) => { const d = tkEl('div', 'tk-mi'); d.append(tkBtn(label, () => { menu.hidden = true; fn(); }), tkEl('small', 'mute', hint)); return d; };
   menu.append(item('建立議題單標籤', '在這個 GitLab 專案建立 adf::ticket 等標籤，已存在的略過（需要 Maintainer 權限）', tkSetupLabels),
+              item('議題單設定', '單號前綴與各類型的處理天數，存在這個 GitLab 專案的設定單（機密 Issue）', openTicketConfig),
               item('在 GitLab 建立「ADF 議題單」看板', '只新增這個名為「ADF 議題單」的看板（依 adf-status 標籤分欄）；只用看板名稱找「ADF 議題單」，不使用也不更動其他看板', tkSetupBoard));
   box.append(menu);
   const fl = tkEl('div', 'tk-filter'), sel = tkEl('select'); sel.id = 'tkType'; sel.add(new Option('全部類型', ''));
@@ -2295,12 +2304,13 @@ function tkNote(lines, link) {  // 頁面上方的訊息列：每項一行；lin
 function tkCardMatch(c) {
   if (TK.filterType && c.type !== TK.filterType) return false;
   const q = TK.q.trim().toLowerCase(); if (!q) return true;
-  return [`#${c.iid}`, c.title, c.author, c.assignee].some(x => String(x || '').toLowerCase().includes(q));
+  return [`#${c.iid}`, tkNo(c.iid, TK.ctx), c.title, c.author, c.assignee].some(x => String(x || '').toLowerCase().includes(q));
 }
 function tkRender() {
   const d = TK.data, board = $('tkBoard'); if (!d || !board) return;
   $('tkTime').textContent = d.fetched_at ? '最後讀取 ' + fmtTime(d.fetched_at) : '';
-  if (TK.note) tkNote(TK.note.lines, TK.note.link); else tkNote(d.truncated ? ['只顯示最近更新的 500 張'] : []);
+  const cp = TK.ctx?.config_problem ? ['⚠ 議題單設定：' + TK.ctx.config_problem] : [];
+  if (TK.note) tkNote(TK.note.lines, TK.note.link); else tkNote([...cp, ...(d.truncated ? ['只顯示最近更新的 500 張'] : [])], cp.length ? {text: '議題單設定', fn: openTicketConfig} : null);
   if (TK.note && d.truncated) $('tkNote').append(tkEl('div', '', '只顯示最近更新的 500 張'));
   board.innerHTML = '';
   for (const col of d.columns) {
@@ -2309,15 +2319,16 @@ function tkRender() {
     const h = tkEl('div', 'tk-colh'); h.append(tkEl('b', '', col.name), tkEl('span', 'count soft', String(cards.length))); c.append(h);
     const list = tkEl('div', 'tk-cards');
     if (!cards.length) list.append(tkEl('div', 'tk-empty mute', col.cards.length ? '沒有符合的議題' : '（沒有議題）'));
-    for (const k of cards) list.append(tkCard(k));
+    for (const k of cards) list.append(tkCard(k, col.key));
     c.append(list); board.append(c);
   }
 }
-function tkCard(k) {
+function tkCard(k, key) {
   const d = tkEl('div', 'tk-card' + (k.anomaly ? ' anomaly' : '')); d.tabIndex = 0; d.setAttribute('role', 'button'); d.dataset.iid = k.iid;
-  const top = tkEl('div', 'tk-c1'); top.append(tkEl('span', 'tk-iid', '#' + k.iid), tkEl('span', 'tag tk-type ' + (k.type || 'none'), k.type_name));
+  const top = tkEl('div', 'tk-c1'); top.append(tkEl('span', 'tk-iid', tkNo(k.iid, TK.ctx)), tkEl('span', 'tag tk-type ' + (k.type || 'none'), k.type_name));
   if (k.anomaly) top.append(tkEl('span', 'tag BLOCKED', '異常關閉'));
   if (k.open_closed) top.append(tkEl('span', 'tag gray', 'Issue 未關閉'));
+  const late = tkLate(k, key); if (late) top.append(tkEl('span', 'tag tk-late', `逾期 ${late} 天`));
   d.append(top, tkEl('div', 'tk-c2', k.title));
   if (k.reason) d.append(tkEl('div', 'tk-reason', k.reason));
   d.append(tkEl('div', 'tk-c3 mute', `提出人：${k.author || '未知'}・負責人：${k.assignee}`), tkEl('div', 'tk-c3 mute', fmtTime(k.updated_at)));
@@ -2348,6 +2359,72 @@ async function tkSetupBoard() {
   const added = r.added || [];
   TK.note = {lines: [added.length ? `「ADF 議題單」看板已建立，新增 ${added.length} 個欄位：` : '「ADF 議題單」看板的欄位已齊全，沒有新增', ...added]}; tkRender();
 }
+
+// 議題單設定（設計 13.16）：設定用 Issue；存檔前重新讀取，被別人改過就重新載入
+const TKC = {path: null, cur: null, seq: 0, saving: false};
+const TKC_DAYS = {bug: 'tkcBug', feature: 'tkcFeature', other: 'tkcOther'};
+function tkcErr(text) { $('tkcErr').hidden = !text; $('tkcErr').textContent = text ? '⚠ ' + text : ''; }
+function tkcValues() {
+  const due = {}; for (const [k, id] of Object.entries(TKC_DAYS)) due[k] = Number($(id).value);
+  return {ticket_prefix: $('tkcPrefix').value.trim(), due_days: due};
+}
+function tkcCheck() {  // 畫面先檢查一次（後端仍會再檢查）；回錯誤文字或 ''
+  const v = tkcValues();
+  if (v.ticket_prefix && !/^[A-Za-z][A-Za-z0-9]{0,9}$/.test(v.ticket_prefix)) return '單號前綴只能是英文字母開頭的英文或數字，最多 10 個字';
+  if (Object.values(v.due_days).some(n => !Number.isInteger(n) || n < 1 || n > 365)) return '處理天數要是 1 到 365 的整數';
+  return '';
+}
+function tkcState() {
+  const bad = TKC.cur ? tkcCheck() : '';
+  $('tkcSave').disabled = !TKC.cur || TKC.cur.readonly || TKC.saving || !!bad;
+  if (TKC.cur && !TKC.cur.readonly && !TKC.saving) tkcErr(bad);
+}
+function tkcFill(r, warn) {
+  TKC.cur = {iid: r.iid ?? null, updated_at: r.updated_at || '', readonly: false};
+  const c = r.config || {};
+  $('tkcPrefix').value = c.ticket_prefix || '';
+  for (const [k, id] of Object.entries(TKC_DAYS)) $(id).value = (c.due_days || {})[k] ?? '';
+  const sub = Object.entries(c.due_days_subtype || {});
+  $('tkcSub').hidden = !sub.length; $('tkcSub').textContent = sub.length ? '子類處理天數（沿用設定單上的值）：' + sub.map(([k, v]) => `${k} ${v} 天`).join('、') : '';
+  $('tkcInfo').textContent = r.iid ? `設定單 #${r.iid}` + (r.updated_at ? `・最後修改 ${fmtTime(r.updated_at)}` : '') : '此專案尚未設定議題單，目前使用 App 內建預設；按「儲存」會建立設定單';
+  const w = [warn, r.problem, r.iid ? r.notice : null].filter(Boolean);
+  $('tkcWarn').hidden = !w.length; $('tkcWarn').textContent = w.join('\n');
+  $('tkcOpen').hidden = !r.web_url; $('tkcOpen').onclick = () => api().open_external(r.web_url);
+  $('tkcFs').disabled = false; tkcState();
+}
+async function tkcLoad(warn) {
+  const path = TKC.path, my = ++TKC.seq; TKC.cur = null;
+  $('tkcInfo').textContent = '讀取中…'; $('tkcWarn').hidden = true; $('tkcFs').disabled = true; $('tkcOpen').hidden = true; tkcErr(''); tkcState();
+  let r; try { r = await api().ticket_config(path); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
+  if (my !== TKC.seq || path !== TKC.path || !$('tkCfgDlg').open) return;
+  if (r.error) { $('tkcInfo').textContent = ''; tkcErr(r.error); return; }
+  tkcFill(r, warn);
+}
+function openTicketConfig() {
+  if (!TK.path) return;
+  TKC.path = TK.path; TKC.saving = false; $('tkCfgDlg').showModal(); tkcLoad();
+}
+for (const id of ['tkcPrefix', ...Object.values(TKC_DAYS)]) $(id).addEventListener('input', tkcState);
+$('tkcCancel').onclick = () => { if (!TKC.saving) $('tkCfgDlg').close(); };
+$('tkCfgDlg').addEventListener('cancel', ev => { if (TKC.saving) ev.preventDefault(); });
+$('tkcSave').onclick = async () => {
+  if (!TKC.cur || TKC.saving || tkcCheck()) return;
+  const path = TKC.path, cur = TKC.cur; TKC.saving = true; $('tkcFs').disabled = true; $('tkcSave').textContent = '儲存中…'; tkcState();
+  let r; try { r = await api().ticket_config_save(path, tkcValues(), cur.iid, cur.updated_at); } catch (e) { r = {error: `儲存失敗：${e}`, kind: 'error'}; }
+  TKC.saving = false; $('tkcSave').textContent = '儲存';
+  if (path !== TKC.path || !$('tkCfgDlg').open) return;
+  if (r.error) {
+    if (r.kind === 'conflict') { tkcLoad(r.error); return; }
+    $('tkcFs').disabled = false;
+    if (r.kind === 'readonly') { TKC.cur.readonly = true; $('tkcFs').disabled = true; }
+    tkcErr(r.error); $('tkcSave').disabled = TKC.cur.readonly;
+    return;
+  }
+  $('tkCfgDlg').close();
+  if (TK.path === path && TK.ctx) { TK.ctx = {...TK.ctx, config: r.config, config_problem: r.problem || null}; }
+  TK.note = {lines: [r.created ? `已建立議題單設定（設定單 #${r.iid}）` + (r.locked === false ? '；沒有權限鎖定討論，請 Maintainer 在 GitLab 鎖定' : '') : '議題單設定已儲存']};
+  tkRender();
+};
 
 // 提出需求
 function tkFormOk() {
@@ -2441,20 +2518,20 @@ function tkOpenAt(target, iid, ctx, msg, opts) {
 async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯示在動作列上方；opts.noteText = 留言沒送出的文字（開啟只送留言的留言框）
   const path = TK.dpath; if (!path) return;
   const my = ++TK.dseq; TK.cur = null;
-  $('tkdTitle').textContent = `#${iid} 讀取中…`; $('tkdMeta').innerHTML = ''; $('tkdBody').innerHTML = ''; $('tkdNotes').innerHTML = '';
+  $('tkdTitle').textContent = `${tkNo(iid, TK.dctx)} 讀取中…`; $('tkdMeta').innerHTML = ''; $('tkdBody').innerHTML = ''; $('tkdNotes').innerHTML = '';
   $('tkdActs').innerHTML = ''; tkdCloseForm(); tkdShowMsg(null);
   $('tkdOpen').hidden = true; $('tkdChat').hidden = true; if (!$('tkDetailDlg').open) $('tkDetailDlg').showModal();
   let r; try { r = await api().ticket_detail(path, iid); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
   if (!$('tkDetailDlg').open || path !== TK.dpath || my !== TK.dseq) return;
   const kept = opts ? (opts.keepText || opts.noteText || '') : '';
   if (r.error) {  // 重讀失敗：仍顯示原本的訊息，並保留使用者打的字（唯讀框可複製）
-    $('tkdTitle').textContent = `#${iid}`; const p = tkEl('p', 'gl-err', '⚠ ' + r.error); $('tkdBody').append(p);
+    $('tkdTitle').textContent = tkNo(iid, TK.dctx); const p = tkEl('p', 'gl-err', '⚠ ' + r.error); $('tkdBody').append(p);
     tkdShowMsg(msg); if (kept) tkdKeepBox(kept, '重新讀取失敗，你剛才打的留言在下面，可以複製：');
     return;
   }
   TK.cur = {iid: r.iid, r};
   const web = (TK.dctx?.web_url || r.web_url || '').replace(/\/-\/issues\/\d+.*$/, '');
-  $('tkdTitle').textContent = `#${r.iid} ${r.title}`;
+  $('tkdTitle').textContent = `${tkNo(r.iid, TK.dctx)} ${r.title}`;
   const meta = $('tkdMeta'), stName = (TK.dctx?.statuses || []).find(x => x.key === r.status)?.name || '狀態不明';
   meta.append(tkEl('span', 'tag tk-st', stName), tkEl('span', 'tag ' + (r.state === 'closed' ? 'gray' : 'READY') + ' tk-gl', r.state === 'closed' ? 'GitLab 已關閉' : 'GitLab 開啟中'));
   if (r.anomaly) meta.append(tkEl('span', 'tag BLOCKED', '異常關閉'));

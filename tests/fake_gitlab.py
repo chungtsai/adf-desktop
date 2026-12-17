@@ -139,6 +139,9 @@ class FakeGitLab:
                             issue["state"] = "closed"
                         elif b.get("state_event") == "reopen":
                             issue["state"] = "opened"
+                        for k in ("description", "title", "discussion_locked", "confidential"):
+                            if k in b:
+                                issue[k] = b[k]
                         if "assignee_ids" in b:
                             issue["assignees"] = [m for m in fake.members if m["id"] in b["assignee_ids"]]
                         n = next(fake._tick)
@@ -171,7 +174,8 @@ class FakeGitLab:
                         ua = (q.get("updated_after") or [""])[0]
                         if ua:
                             items = [i for i in items if i["updated_at"] > ua]
-                        items.sort(key=lambda i: i["updated_at"], reverse=(q.get("sort") or ["desc"])[0] != "asc")
+                        key = "created_at" if (q.get("order_by") or [""])[0] == "created_at" else "updated_at"
+                        items.sort(key=lambda i: (i[key], i["iid"]), reverse=(q.get("sort") or ["desc"])[0] != "asc")
                         return self._paged(items, q) or True
                     if len(rest) == 1 and method == "POST":
                         labels = (body or {}).get("labels") or []
@@ -182,6 +186,7 @@ class FakeGitLab:
                                  "description": (body or {}).get("description", ""), "labels": labels,
                                  "state": "opened", "author": {"username": "wang.xm", "name": "王小明"},
                                  "assignees": [], "created_at": fake.now, "updated_at": fake.now,
+                                 "confidential": bool((body or {}).get("confidential")),
                                  "web_url": f"{fake.url}/{proj['path_with_namespace']}/-/issues/{iid}"}
                         fake.issues.append(issue)
                         return self._send(201, issue) or True

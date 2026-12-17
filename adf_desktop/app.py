@@ -681,10 +681,29 @@ class Api:
         def run(base, token, pid):
             info, _h = gitlab.api(base, token, "GET", f"/projects/{urllib.parse.quote(pid, safe='')}")
             info = info if isinstance(info, dict) else {}
+            try:  # 設定單讀不到（權限、網路）不影響看板：用內建預設並說明原因
+                conf = tickets.read_config(base, token, pid)
+            except gitlab.GitLabError as e:
+                if e.kind == "unauthorized":
+                    raise
+                conf = {"config": tickets.default_config(), "iid": None, "problem": f"讀不到議題單設定（{e.message}），使用 App 內建預設"}
             return {"ok": True, "project_path": pid, "web_url": info.get("web_url", ""),
                     "role": self._ticket_role(), "types": dict(tickets.TYPES),
-                    "statuses": [{"key": k, "name": n} for k, n in tickets.STATUSES]}
+                    "statuses": [{"key": k, "name": n} for k, n in tickets.STATUSES],
+                    "config": conf["config"], "config_problem": conf.get("problem")}
         return self._ticket(path, run)
+
+    def ticket_config(self, path: str) -> dict:
+        """議題單設定（設計 13.16）：讀設定用 Issue；沒有時回內建預設與提示。"""
+        return self._ticket(path, lambda b, t, p: {"ok": True, **tickets.read_config(b, t, p)})
+
+    def ticket_config_save(self, path: str, values: dict, seen_iid, seen_updated_at: str) -> dict:
+        if not isinstance(values, dict) or not isinstance(seen_updated_at, str):
+            return self._ticket_bad("參數不正確")
+        iid = None if seen_iid is None else self._ticket_iid(seen_iid)
+        if seen_iid is not None and iid is None:
+            return self._ticket_bad("參數不正確")
+        return self._ticket(path, lambda b, t, p: tickets.save_config(b, t, p, values, iid, seen_updated_at))
 
     def ticket_pick_files(self, path: str) -> dict:
         """開系統檔案選擇視窗（可多選）。只有在這裡選過的路徑，ticket_create 才接受。"""

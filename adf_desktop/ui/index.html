@@ -183,6 +183,26 @@
   </div>
 </dialog>
 
+<dialog id="tkCfgDlg">
+  <div class="dlg">
+    <h3>議題單設定</h3>
+    <p id="tkcInfo" class="mute" style="margin:0"></p>
+    <div id="tkcWarn" class="tk-reason" hidden></div>
+    <fieldset id="tkcFs" class="tk-fs">
+      <label>單號前綴（選填，英文字母開頭、英文或數字，最多 10 個字）<input id="tkcPrefix" maxlength="10" autocomplete="off" placeholder="例如 REQ，畫面顯示為 REQ-128"></label>
+      <div class="tk-cfg-days">
+        <label>問題（bug）處理天數<input id="tkcBug" type="number" min="1" max="365" step="1"></label>
+        <label>需求（feature）處理天數<input id="tkcFeature" type="number" min="1" max="365" step="1"></label>
+        <label>其他（other）處理天數<input id="tkcOther" type="number" min="1" max="365" step="1"></label>
+      </div>
+      <p id="tkcSub" class="mute" style="margin:0" hidden></p>
+    </fieldset>
+    <p class="mute" style="margin:0">處理天數從建立日起算，未完成的單超過天數會在看板標示「逾期」。按「儲存」才會寫到 GitLab 的設定單（機密 Issue）。</p>
+    <div id="tkcErr" class="gl-err" hidden></div>
+    <div class="actions"><button type="button" id="tkcOpen" hidden>在 GitLab 開啟</button><button type="button" id="tkcCancel">取消</button><button type="button" class="primary" id="tkcSave" disabled>儲存</button></div>
+  </div>
+</dialog>
+
 <dialog id="tkDetailDlg">
   <div class="dlg">
     <h3 id="tkdTitle"></h3>
