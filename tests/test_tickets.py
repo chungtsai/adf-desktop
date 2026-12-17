@@ -1044,6 +1044,13 @@ class PushFollowupTest(_ApiMixin, TicketsBase):
             self.assertNotIn("done", [a["id"] for a in x["actions"]])
         self.assertEqual(len(self.fake.puts), n_put)
         self.assertEqual(api.push_followups(proj, ["x"])["kind"], "invalid")
+        self.make_issue(4, ["adf::ticket", "adf-status::new"])
+        self.make_issue(5, ["adf::ticket", "adf-status::closed"])
+        r = api.push_followups(proj, [4, 5])
+        ids = [a["id"] for x in r["items"] for a in x["actions"]]
+        for bad in ("reject", "close_open", "accept", "close_anomaly"):
+            self.assertNotIn(bad, ids)
+        self.assertEqual([a["id"] for a in r["items"][0]["actions"]], ["confirm", "need_info"])
         self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))
 
     def test_ticket_detail_by_project_id(self):
@@ -1054,6 +1061,15 @@ class PushFollowupTest(_ApiMixin, TicketsBase):
         self.assertEqual(r["iid"], 1)
         self.assertIn("confirm", [a["id"] for a in r["actions"]])
         self.assertEqual(api.ticket_detail("gitlab:999", 1)["kind"], "not_found")
+        n = len(self.fake.requests)
+        for r in (api.ticket_create("gitlab:5", "bug", "t", "d", []), api.ticket_context("gitlab:5"),
+                  api.ticket_board("gitlab:5"),
+                  api.ticket_setup_labels("gitlab:5"), api.ticket_setup_board("gitlab:5"),
+                  api.ticket_detail("gitlab:٢", 1)):
+            self.assertIn("error", r)
+        self.assertEqual(self.fake.issues[0]["title"], "t1")
+        self.assertEqual(len(self.fake.issues), 1)
+        self.assertFalse([x for x in self.fake.requests[n:] if x.method != "GET"])
 
 
 if __name__ == "__main__":

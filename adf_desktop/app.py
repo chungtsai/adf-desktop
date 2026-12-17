@@ -644,7 +644,7 @@ class Api:
             pass
 
     # ---- 議題單（設計 13.11.2–13.11.3）----
-    def _ticket(self, path: str, fn) -> dict:
+    def _ticket(self, path: str, fn, by_id: bool = False) -> dict:
         """共用流程：已連線 → 由 origin 推得 GitLab 專案路徑 → fn(base, token, pid)。錯誤一律 {error, kind} 並遮掉 token。"""
         try:
             base, token = gitlab.connected(self._store.settings)
@@ -654,7 +654,7 @@ class Api:
             return {"error": self._redact_obj(e.message), "kind": "not_connected"}
         except Exception as e:  # noqa: BLE001
             return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
-        m = re.fullmatch(r"gitlab:(\d+)", path) if isinstance(path, str) else None
+        m = re.fullmatch(r"gitlab:([0-9]+)", path, re.ASCII) if by_id and isinstance(path, str) else None
         # 「gitlab:<project id>」：不在 App 專案清單的單（我的待辦），直接用 GitLab 專案編號
         pid = m.group(1) if m else gitlab.project_path(base, gitops.remote_url(path))
         if not pid:
@@ -742,7 +742,7 @@ class Api:
 
     def _ticket_item(self, path: str, fn) -> dict:
         """單張議題單的操作：404 是「這張單不在了」，不是「專案不存在」。"""
-        r = self._ticket(path, fn)
+        r = self._ticket(path, fn, by_id=True)
         if r.get("kind") == "not_found":
             r = {**r, "error": "找不到這張議題單，可能已被刪除"}
         return r
@@ -785,7 +785,7 @@ class Api:
     def ticket_members(self, path: str, query: str = "") -> dict:
         if not isinstance(query, str):
             return self._ticket_bad("參數不正確")
-        return self._ticket(path, lambda b, t, p: {"members": tickets.members(b, t, p, query)})
+        return self._ticket(path, lambda b, t, p: {"members": tickets.members(b, t, p, query)}, by_id=True)
 
     def ticket_assign(self, path: str, iid: int, assignee_id) -> dict:
         n = self._ticket_iid(iid)
@@ -828,7 +828,7 @@ class Api:
         if not isinstance(iids, list) or any(self._ticket_iid(x) is None for x in iids):
             return self._ticket_bad("參數不正確")
         ids = list(dict.fromkeys(self._ticket_iid(x) for x in iids))
-        return self._ticket(path, lambda b, t, p: tickets.followups(b, t, p, ids))
+        return self._ticket(path, lambda b, t, p: tickets.followups(b, t, p, ids), by_id=True)
 
     def ticket_setup_labels(self, path: str) -> dict:
         return self._ticket(path, lambda b, t, p: {

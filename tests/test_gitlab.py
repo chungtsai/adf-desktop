@@ -439,7 +439,7 @@ class PushTest(unittest.TestCase):
         self.assertFalse(pv["first_push"])
         self.assertEqual(pv["branch"], "main")
         r = gitops.push(self.a)
-        self.assertEqual((r["ok"], r["count"], len(r["pushed"])), (True, 1, 1))
+        self.assertEqual((r["ok"], r["count"], len(r["pushed"]), r["branch"]), (True, 1, 1, "main"))
 
     def test_first_push_sets_upstream(self):
         gitops._git(["switch", "-c", "feat"], cwd=self.a)

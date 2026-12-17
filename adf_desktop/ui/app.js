@@ -2106,7 +2106,7 @@ $('glConnect').onclick = async () => {
   try {
     const r = await api().gitlab_connect($('glToken').value);
     if (r.error) { $('glToken').value = ''; return glErr(r.error); }
-    $('glToken').value = ''; await glStatus(); glShow(false);
+    $('glToken').value = ''; await glStatus(); glShow(false); todoLoad(true);
   } catch (e) {
     $('glToken').value = ''; glErr(`連線失敗：${e?.message || e}`);
   } finally {
@@ -2122,7 +2122,7 @@ $('glTest').onclick = async () => {
     d.textContent = `${s.ok ? '✓' : '✗'} ${s.step}${s.detail ? '：' + s.detail : ''}`; out.appendChild(d);
   }
 };
-$('glDisconnect').onclick = async () => { await api().gitlab_disconnect(); await glStatus(); glErr(''); glShow(true); };
+$('glDisconnect').onclick = async () => { await api().gitlab_disconnect(); TODO.configured = false; TODO.count = 0; TODO.items = []; todoPaint(); await glStatus(); glErr(''); glShow(true); };
 
 let pushPath = null;
 async function openPush(path) {
@@ -2189,7 +2189,7 @@ async function todoLoad(force) {
   TODO.loading = true;
   let r; try { r = await api().my_todos(); } catch (e) { r = {error: String(e)}; } finally { TODO.loading = false; }
   TODO.last = Date.now();
-  if (r.error) TODO.stale = true;  // 失敗：保留上次的數字，改灰色，不跳視窗
+  if (r.error) { TODO.stale = true; if (r.unauthorized) glStatus(); }  // 失敗：保留上次的數字，改灰色，不跳視窗；token 失效時更新側邊的「重新設定」提示
   else { TODO.configured = !!r.configured; TODO.items = r.items || []; TODO.count = r.count || 0; TODO.stale = false; }
   todoPaint();
 }

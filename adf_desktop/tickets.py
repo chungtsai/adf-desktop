@@ -531,7 +531,7 @@ def followups(base: str, token: str, pid: str, iids: list[int]) -> dict:
                 continue
             raise
         _labels, status, _r, _state, acts = _view(issue)
-        acts = [a for a in acts if a != "done" and ACTIONS[a]["to"] != "closed"]
+        acts = [a for a in acts if ACTIONS[a]["to"] != "closed" and ACTIONS[a]["state_event"] != "close"]
         items.append({"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status,
                       "status_text": _STATUS_NAMES.get(status, UNKNOWN_NAME),
                       "actions": [{"id": a, "name": ACTIONS[a]["name"], "comment": ACTIONS[a]["comment"]} for a in acts]})
