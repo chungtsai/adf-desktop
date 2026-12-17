@@ -1885,3 +1885,52 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - 判斷別張單是否未結案：看板以看板上的欄位為準（不在看板上的視為已結案）；詳細視窗逐張讀取該單。
 - **測試**：`tests.test_tickets` 127 項通過（新增 `ModuleLabelTest` 6、`LinksTest` 4、`ApiModulesTest` 1）；畫面自測 `steps.tickets` 的 `module_*` 與其他步驟全部通過，`console_errors`、`dialogs` 為空，1360／1040 寬沒有橫向捲動。
 - **沒有驗證**：內網 GitLab 實機；Reporter 建立 `adf-module:` 標籤與修改別人 Issue 標籤的權限（13.9 實作前驗證第 3 項）；真實 ADF 專案的報告產生時間對看板讀取速度的影響。
+
+### 13.20 議題單：開始處理 → 交給 adf-develop（2026-12-17，DRAFT）
+
+**目的**：13.7.2、13.7.3 第 6 步「工程師按『開始處理』→ AI 依單的內容建議 ADF 說法並啟動 `adf-develop`（工程師確認才開始）」的實作（盤點清單第 5 項）。13.12 的「開始處理」目前只改狀態；這一段把它接到 ADF：選 Module 與工作類型、提示同 Module 正在處理別張單、把單的內容與給 `adf-develop` 的說明帶進對話。
+
+**與 13.7 的差異（需確認）**：
+
+1. **「ADF 說法」由 `adf-develop` 在對話中確認，不另外先問一次 AI**：App 依單的類型與 Module 用**範本**產生給 `adf-develop` 的說明（下述），連同單的資料區塊帶進對話。ADF 本身在建立 Work Item 時就會依 `glossary.md` 把說法改成標準術語、向工程師確認標題與範圍（`adf-feature-init`），所以不必在按鈕後多一次 AI 呼叫與等待；「整理成 ADF 說法」給 PM 用的版本仍是第 11 項。
+2. **狀態在對話框按「開始處理」時就寫回**：`in-progress`、沒有負責人時指派給自己、加上選定的 `adf-module:` 標籤、留言「開始處理，Module：admin-auth」，之後才帶進對話。對話中的訊息**不自動送出**，工程師按送出才真正啟動 `adf-develop`。
+3. **Skill 訊息也帶議題單內容，改放在說明之後**：13.15 規定 `/adf-*` 訊息不附加議題單（`/` 要在最前面）。改成：Skill 訊息時資料區塊接在說明**後面**（`/adf-develop <說明>\n\n<資料區塊>`），一般訊息仍放在前面。釘選補充詞維持不併入 Skill 訊息。
+4. **從收件匣開的單也能交給 AI**：收件匣用 `gitlab:<專案編號>` 開單（13.14.4）。開啟時若 App 專案清單中有 origin 指向同一個 GitLab 專案的本機專案，就改用那個本機專案開啟（第 4 項的處理中／排隊中也一併可用）；沒有時「開始處理」只改狀態並提示「這個專案不在 App 的專案清單，無法交給 AI」。
+5. **Work Item 標題一律寫 `#128`，不用前綴**：ADF 的需求 ID 也是 `REQ-*`，單號前綴若設成 `REQ`，`REQ-12 …` 開頭的標題會被誤認為議題單。說明一律要求 `#128` 開頭；13.19 的前綴比對保留（相容人手寫的標題），議題單設定畫面在前綴是 `REQ`／`BR`／`FS`／`TC`／`AC`／`DEC`／`WI` 時提示「與 ADF 的 ID 開頭相同，Work Item 對應可能誤判」。
+
+**做法**：
+
+- **入口**：已確認（`confirmed`）的單，詳細視窗的「開始處理」按鈕；本機專案有安裝 ADF 時開「開始處理」表單，否則沿用 13.12 的留言表單（只改狀態）。類型是 `other` 時預設不建 Work Item（下述）。
+- **表單**（詳細視窗內展開）：
+  - **Module**：單上已有 `adf-module:` 標籤時預選第一個；下拉是本機報告的 Module，最後一項「新的 Module…」可輸入 ID（`[A-Za-z0-9._-]`，64 字內）。
+  - **工作類型**（App 依單的類型預選，工程師可改）：
+
+    | 單的類型 | Module 已存在 | 新的 Module |
+    |---|---|---|
+    | 問題 `bug` | `CHANGE` + `BUGFIX` | `NEW` + `FEATURE`（提示「問題單通常是修改既有 Module」） |
+    | 需求 `feature` | `CHANGE` + `FEATURE` | `NEW` + `FEATURE` |
+    | 其他 `other` | 「不建立 Work Item」（只改狀態並帶進對話討論） | 同左 |
+
+    Intent 只提供 `FEATURE`、`BUGFIX` 與「不建立 Work Item」；其他 Intent（`SECURITY_FIX`、`REFACTOR` 等）由工程師在對話中告訴 `adf-develop`。
+  - **同 Module 正在處理別張單**（`tickets.module_busy`，13.19）：表單上方提示「admin-auth 目前的 Work Item 是 WI-003（#125），尚未結案。先完成 #125，或改選別的 Module」，「開始處理」仍可按（工程師決定）。Module 目前的 Work Item 已對應**這張單**時改提示「admin-auth 已在處理這張單（WI-003），會接續目前的 Work Item」，說明改為接續（下述）。
+  - 留言（選填，接在「開始處理，Module：…」後面）。
+- **按「開始處理」**（`Api.ticket_start`）：
+  1. 寫回 GitLab：沿用 `tickets.act(..., "start")` 的衝突檢查與指派；同一次 `PUT` 加上 `adf-module:<id>`（沒有時補建標籤）；留言「開始處理，Module：admin-auth（CHANGE／BUGFIX）」。衝突、狀態已變時與 13.12 相同（重讀並帶回表單內容）。
+  2. 重新讀取單的內容組成資料區塊（13.15 的 `chat_block`），關閉詳細視窗、切到該專案。
+  3. 輸入框填入（不送出）：
+
+     ```
+     /adf-develop 依議題單 #128 處理：Module admin-auth，建立 CHANGE Work Item（Intent：BUGFIX）。Work Item 的 title 請以「#128 」開頭，後面用 ADF 標準術語寫標題並先跟我確認；提交訊息關聯這張單時寫 Refs #128，不要寫 Closes 或 Fixes。
+     ```
+
+     - 新的 Module：「…建立新的 Module new-id（NEW Work Item，Intent：FEATURE）…」。
+     - 接續目前的 Work Item：「/adf-develop 繼續處理議題單 #128（Module admin-auth 的 WI-003）。」
+     - 不建立 Work Item：不帶 `/adf-develop`，改為「請協助我處理議題單 #128：」（同 13.15）。
+     - ACP 代理照 13.14.5 轉成「請使用 ADF Skill `adf-develop`：…」。
+  4. 對話中顯示「下一則訊息會附上議題單 #128 的內容」與「不要帶入」（13.15）；工程師可以先改說明再送出。
+- **一次只處理一張**：工程師已有 `running` 的 AI 工作循環等設計（`adf-loop::`）屬第 6 項，本段不設 `adf-loop::` 標籤。
+- 寫入的只有狀態、負責人、Module 標籤與一則留言；`work_items` 結構區塊與「對應 Work Item」留言仍由第 3 項在偵測到對應後寫入。
+
+**本段不做**：`adf-loop::` 與 heartbeat（第 6 項）；自動回填（第 3 項）；PM 用的「整理成 ADF 說法」（第 11 項）；在 App 中直接改 `manifest.yaml`（一律由 ADF Skill 建立 Work Item）。
+
+**測試**：`tests.test_tickets` 加 `StartTest`（工作類型預選表、說明文字的各種情形、`#n` 開頭與 `Refs`、Module 標籤與狀態同一次 `PUT`、缺少標籤補建、衝突與狀態已變不寫入、Module ID 不合法不呼叫 GitLab、`module_busy` 提示、接續目前的 Work Item、前綴與 ADF ID 相同的提示）、收件匣的單對應到本機專案；`tests.test_core` 的 Skill 訊息帶議題單的順序；畫面自測 `steps.ticket_actions` 的開始處理改走新表單：預選、忙碌提示、按下後狀態欄位移動、輸入框內容、資料區塊在說明之後。
