@@ -1699,3 +1699,23 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **Skill 清單**：測試讀取 `SKILL.md` frontmatter（缺少 description、格式錯誤、不是 `adf-` 開頭的略過）。
 - **畫面**：拖曳寬度、展開／還原、帶入對話、`/` 選單以畫面自測（`ADF_DESKTOP_SELFTEST`）新增步驟涵蓋，並在這台 Windows 實際操作一次。
 - 測試不連使用者真正的 GitLab。
+
+#### 13.14.8 實作狀態（2026-12-17）
+
+- **已實作**：五項全部完成（`c2ab467`／`41a6908` 報表、`94428b0`／`581cfac` Skill、`3682c45`／`be3c6a5` 面板與帶入對話、`14b8c2b`／`10315fe` 我的待辦與推送建議）。
+- **與上文不同或補充的決定**：
+  - **報表（13.14.1）**：`project.open_report_server` 把 stdout／stderr 合併逐行讀，找到網址即回傳，不等 `open` 結束；失敗、逾時或沒有網址時結束自己啟動的行程並退回離線檔，提示文字照 13.14.1。App 從不結束報表伺服器（也沒有另外每 10 分鐘請求 `/api/info`）。錯誤訊息中 `t=` 後的 token 一律遮蔽。
+  - **Skill（13.14.5）**：實測結論是 Claude 代理維持原樣送 `/<name> <說明>`；ACP 代理由 `prompts.skill_for_acp` 轉成「請使用 ADF Skill `<name>`：<說明>」。以 Skill 開頭的訊息不併入釘選的補充詞（否則 `/` 不在最前面），補充詞留到下一則訊息，並提示「釘選的補充詞改在下一則訊息帶入」。清單沒有依 `roles.json` 篩選（全部列出），最多顯示 12 項；專案沒有 Skill 時按鈕停用。
+  - **面板與帶入對話（13.14.2、13.14.3）**：偏好寬度只在拖曳放開時儲存，視窗縮小時只暫時縮小顯示，不覆蓋偏好；`panel_width` 預設 390、設定值夾在 320～2000。預覽中選取的文字在檔案中出現不只一次（或找不到）時不給行號，只引用。
+  - **我的待辦與推送（13.14.4）**：`gitlab:<數字>` 形式的路徑只有議題單詳細／處理／指派／留言／成員與 `push_followups` 接受，用來開不在 App 清單中的 GitLab 專案的單；建立、情境、看板、設定等一律拒絕。推送建議排除所有會關閉議題的動作（`accept`、`close_anomaly`、`reject`、`close_open`，即 `state_event=close` 或 `to=closed`），不只是 `done`。預設留言預先填入、可修改，只在按鈕按下時送出。連線成功後立即更新數字，斷線時隱藏，token 失效時顯示「重新設定」提示。
+- **測試**：`tests.test_core` 的 `ReportServerTest` 6 項、`SkillListTest` 6 項、`PanelWidthSettingTest` 1 項；`tests.test_tickets` 的 `MyTodosTest`＋`PushFollowupTest` 7 項（整個 `tests.test_tickets` 當時 79 項通過）；`test_gitlab.PushTest` 通過（該檔整組約 40 分鐘，沒有整組重跑，只調整 `test_normal_push` 的斷言）。以上 2026-12-17 重跑皆通過。畫面自測（`--agent mock`，`ADF_DESKTOP_SELFTEST_CHANGES=1`、假 GitLab）：`steps.panel`、`steps.bring_to_chat`、`steps.my_todos`、`steps.push_followup`、`steps.tickets`、`steps.ticket_actions` 全部 pass，`console_errors` 為空。
+- **手動驗證結果**：
+  - 報表：以 `ADF-sample-`（v5.11.0）在這台 Windows 執行 `report.mjs open --no-open --idle 30`，取得 `http://127.0.0.1:<埠>/?t=<token>`，`/api/info` 以 `X-ADF-Token` 回 200（含 `project`、`idle_minutes: 30`），伺服器未被結束。
+  - Skill：以 Claude 代理（已登入）對 `ADF-sample-` 送 `/adf-ask 說明目前進度`，代理照 `adf-ask` 的流程讀 Skill 並執行 `report.mjs --json`，結果可用。
+  - 真樣本專案列出 38 個 Skill。
+- **沒有驗證**：
+  - 報表視窗內實際按「⟳ 更新資料」並產生快照；對話中以 `adf-report` 開的伺服器被 App 沿用；舊版 ADF（不支援 `open`）退回離線檔的真實情境（只有假 `report.mjs` 的測試）。
+  - `/adf-report` 的實際呼叫（有副作用，未測）；ACP 代理（Codex 等）收到「請使用 ADF Skill」文字後的實際表現；`roles.json` 依角色篩選。
+  - 對真正的 GitLab 的「我的待辦」與推送建議（依 13.14.7 只用假 GitLab）；全站 `assigned_to_me` 查詢超過 100 筆時的分頁。
+  - 面板拖曳、展開與帶入對話在真實滑鼠與非 1344px 螢幕上的操作，只由畫面自測驗證。
+  - 整組 `tests.test_gitlab` 與 `tests.test_core` 全部重跑；`tests.test_core` 在這台 Windows 上另有與本次無關的失敗（symlink 權限 WinError 1314、clone 本機路徑被網址檢查擋下、AcpAgent、ChangesAndGuess）。
