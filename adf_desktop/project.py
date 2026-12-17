@@ -174,7 +174,7 @@ def summarize(data: dict) -> dict:
             "id": m.get("id"), "name": m.get("name"), "path": m.get("path"),
             "current_key": prog.get("current"),
             "work_type": wi.get("type") or m.get("origin"), "intents": wi.get("intents") or [],
-            "title": wi.get("title"),
+            "title": wi.get("title"), "work_item_id": wi.get("id"),
             "percent": prog.get("percent"), "done": prog.get("done"), "total": prog.get("total"),
             "current": current, "stages": stages,
             "review": (m.get("review") or {}).get("status"),

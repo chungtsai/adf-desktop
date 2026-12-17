@@ -309,7 +309,7 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
         and a["assign_open"] and a["assign_list"] and a["unassign_hidden_when_none"] and "王小明" in (a["assign_who"] or "")
         and a["unassign_button"] and "未指派" in (a["unassign_who"] or "")
         and a["comment_form"] and a["comment_send_disabled_blank"] and a["comment_notes"] == 1 and a["comment_status_same"] == "待確認"
-        and a["fix_open"] and a["fix_buttons"] == "修正狀態｜指派…｜留言…" and a["fix_form"] and a["fix_options"] == 9
+        and a["fix_open"] and a["fix_buttons"] == "修正狀態｜Module…｜指派…｜留言…" and a["fix_form"] and a["fix_options"] == 9
         and a["fix_send_disabled_nostatus"] and a["fix_send_enabled"] and a["fix_done"] and a["fix_col"]
         and a["dialogs"] == 0)
 
@@ -504,6 +504,34 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         r["edit_conflict"] = _wait(w, "document.getElementById('tkdMsg').textContent.includes('剛被別人改過') && document.getElementById('tkdEditTitle')"
                                       " && document.getElementById('tkdEditTitle').value === '衝突時保留的標題'", 20)
         js("document.getElementById('tkdCancel').click(); document.getElementById('tkdClose').click()")
+        # ── Module 標籤、處理中與排隊中（設計 13.19）：以假的本機報告（admin-auth 的 WI-003 對應 #5）──
+        api._reports[path] = {"modules": [{"id": "admin-auth", "work_item_id": "WI-003", "title": "#5 批次匯入", "done": 1, "total": 5, "current": "Design"},
+                                          {"id": "survey", "work_item_id": "CHANGE_ME", "title": "CHANGE_ME", "done": 0, "total": 5, "current": ""}]}
+        js("tkOpenAt(TK.path, 4, TK.ctx)")
+        _wait(w, "!!document.getElementById('tkdModBtn')", 20)
+        js("document.getElementById('tkdModBtn').click()")
+        r["module_list"] = js("[...document.querySelectorAll('#tkdModList input')].map(c => c.value + (c.checked ? '*' : '')).join(',')")
+        r["module_same_disabled"] = js("document.getElementById('tkdSend').disabled")
+        js("const i=document.getElementById('tkdModNew'); i.value='bad id'; document.getElementById('tkdModAdd').click()")
+        r["module_bad_id"] = js("document.querySelectorAll('#tkdModList input').length === 2 && document.getElementById('tkdForm').textContent.includes('只能用英文')")
+        js("const i=document.getElementById('tkdModNew'); i.value='ghost'; document.getElementById('tkdModAdd').click();"
+           "document.querySelector('#tkdModList input[value=\"admin-auth\"]').click(); document.getElementById('tkdSend').click()")
+        r["module_saved"] = _wait(w, "document.getElementById('tkdMsg').textContent === '已完成' && document.getElementById('tkdFlow').innerText", 20)
+        r["module_queued"] = js("(document.querySelector('#tkdFlow [data-flow=queued]')||{}).textContent || ''")
+        r["module_missing"] = js("(document.querySelector('#tkdFlow [data-flow=missing]')||{}).textContent || ''")
+        r["module_card"] = _wait(w, "(()=>{const c=document.querySelector('#tkBoard .tk-card[data-iid=\"4\"]'); return c && c.querySelector('[data-flow=queued]')"
+                                    " ? [...c.querySelectorAll('.tk-mod')].map(x => x.textContent).join(',') : ''})()", 20)
+        r["module_working"] = js("(document.querySelector('#tkBoard .tk-card[data-iid=\"5\"] [data-flow=working]')||{}).textContent || ''")
+        js("document.getElementById('tkdModBtn').click(); document.querySelector('#tkdModList input[value=\"ghost\"]').click();"
+           "TK.cur.r.updated_at = 'stale'; document.getElementById('tkdSend').click()")
+        r["module_conflict"] = _wait(w, "document.getElementById('tkdMsg').textContent.includes('剛被別人改過') && !!document.getElementById('tkdModList')"
+                                        " && !document.querySelector('#tkdModList input[value=\"ghost\"]').checked", 20)
+        js("document.querySelectorAll('#tkdModList input').forEach(c => { if (c.checked) c.click(); }); document.getElementById('tkdSend').click()")
+        r["module_cleared"] = _wait(w, "document.getElementById('tkdMsg').textContent === '已完成' && document.getElementById('tkdFlow').hidden", 20)
+        js("document.getElementById('tkdClose').click()")
+        api._reports.pop(path, None)
+        js("tkBoard()")
+        _wait(w, "!TK.loading && !document.querySelector('#tkBoard [data-flow]')", 20)
         # ── 詳細視窗的處理按鈕（steps.ticket_actions）──
         if actions is not None:
             try:
@@ -585,6 +613,10 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and r["edit_hidden_13"] and r["edit_form"] == {"title": "報表匯出 Excel 錯誤", "kind": "bug", "desc": "匯出後欄位錯位。"}
             and r["edit_empty_disabled"] and (r["edit_saved"] or "").endswith("報表匯出 Excel 錯誤（自測編輯）") and r["edit_body"]
             and r["edit_card_type"] == "需求" and r["edit_conflict"]
+            and r["module_list"] == "admin-auth,survey" and r["module_same_disabled"] and r["module_bad_id"] and r["module_saved"]
+            and r["module_queued"] == "排隊中（admin-auth 正在處理 WI-003／#5）" and r["module_missing"] == "本機找不到 Module：ghost"
+            and sorted((r["module_card"] or "").split(",")) == ["admin-auth", "ghost"] and r["module_working"] == "處理中：admin-auth WI-003（Design）"
+            and r["module_conflict"] and r["module_cleared"]
             and r["cfg_late_before"] >= 1 and r["cfg_open"] == "3" and r["cfg_bad_prefix"] and r["cfg_saved"]
             and r["cfg_prefix_card"] == "REQ-13" and r["cfg_late_after"] == 0 and r["cfg_search"] == 1
             and (r["cfg_detail_title"] or "").startswith("REQ-13 ") and r["cfg_reopen"] == "REQ" and r["cfg_conflict"]

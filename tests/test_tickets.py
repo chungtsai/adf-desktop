@@ -1471,6 +1471,172 @@ class ApiEditTest(_ApiMixin, TicketsBase):
         self.assertIn("找不到這張議題單", self.api.ticket_edit(self.proj, 99, "t", "bug", "d", "")["error"])
 
 
+class ModuleLabelTest(TicketsBase):
+    """Module 標籤（設計 13.19）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.add_labels([x["name"] for x in tickets.all_labels()] + ["adf-module:admin-auth"])
+
+    def mk(self, labels, state="opened", iid=1):
+        return self.make_issue(iid, ["adf::ticket", *labels], state)
+
+    def set(self, it, mods, seen=None):
+        return tickets.set_modules(self.base, self.tok, self.pid, it["iid"], mods, it["updated_at"] if seen is None else seen)
+
+    def err(self, *a, **kw):
+        with self.assertRaises(gitlab.GitLabError) as c:
+            self.set(*a, **kw)
+        return c.exception
+
+    def test_add_remove_and_create_missing(self):
+        it = self.mk(["adf-status::new", "adf-module:old-one"])
+        r = self.set(it, ["admin-auth", "survey-public", "admin-auth"])
+        self.assertEqual(r, {"ok": True, "changed": True})
+        self.assertEqual(sorted(tickets.modules_of(it["labels"])), ["admin-auth", "survey-public"])
+        self.assertEqual(len(self.posts("/labels")), 1)  # 已存在的不建
+        made = next(x for x in self.fake.labels if x["name"] == "adf-module:survey-public")
+        self.assertEqual(made["color"], tickets.MODULE_COLOR)
+        self.assertEqual(self.fake.puts[-1]["remove_labels"], "adf-module:old-one")
+        d = tickets.detail(self.base, self.tok, self.pid, 1)
+        self.assertEqual((sorted(d["modules"]), d["module_editable"]), (["admin-auth", "survey-public"], True))
+        self.assertEqual(tickets.board(self.base, self.tok, self.pid)["columns"][1]["cards"][0]["modules"],
+                         tickets.modules_of(it["labels"]))
+
+    def test_no_change_no_put(self):
+        it = self.mk(["adf-status::confirmed", "adf-module:admin-auth"])
+        self.assertEqual(self.set(it, ["admin-auth"]), {"ok": True, "changed": False})
+        self.assertFalse(self.fake.puts)
+
+    def test_scoped_label_is_not_module(self):
+        self.assertEqual(tickets.modules_of(["adf-module::x", "adf-module:", "adf-module:a", "adf-module:a", "x"]), ["a"])
+
+    def test_validation_no_request(self):
+        it = self.mk(["adf-status::new"])
+        n = len(self.fake.requests)
+        for mods in [None, "admin-auth", ["a,b"], ["有中文"], [""], ["x" * 65], [1], ["a"] * (tickets.MODULE_MAX + 1)]:
+            with self.subTest(mods=mods):
+                self.assertEqual(self.err(it, mods).kind, "invalid")
+        self.assertEqual(len(self.fake.requests), n)
+
+    def test_state_and_conflict(self):
+        for labels, state in [(["adf-status::closed"], "opened"), (["adf-status::rejected"], "closed"), (["adf-status::done"], "closed")]:
+            self.fake.issues.clear()
+            it = self.mk(labels, state)
+            with self.subTest(labels=labels, state=state):
+                e = self.err(it, ["admin-auth"])
+                self.assertEqual((e.kind, e.message), ("invalid_action", tickets.MODULE_STATE_MSG))
+                self.assertFalse(tickets.detail(self.base, self.tok, self.pid, 1)["module_editable"])
+        self.fake.issues.clear()
+        it = self.mk(["adf-status::done"])  # 待驗收（開啟中）仍可補標
+        self.assertTrue(self.set(it, ["admin-auth"])["changed"])
+        self.assertEqual(self.err(it, [], seen="2020-01-01T00:00:00Z").kind, "conflict")
+
+    def test_label_forbidden(self):
+        self.fake.forbid.add("labels")
+        it = self.mk(["adf-status::new"])
+        self.assertEqual(self.err(it, ["brand-new"]).kind, "labels")
+        self.assertFalse(self.fake.puts)
+        self.assertTrue(self.set(it, ["admin-auth"])["changed"])  # 已存在的標籤不必建立
+
+
+def _mod(mid, wid="WI-001", title="#1 處理", done=1, total=5, current="Design"):
+    return {"id": mid, "work_item_id": wid, "title": title, "done": done, "total": total, "current": current}
+
+
+class LinksTest(unittest.TestCase):
+    """Work Item 對應、處理中與排隊中（設計 13.19），純函式。"""
+
+    def test_wi_ref(self):
+        f = tickets.wi_ref
+        self.assertEqual([f("#128 登入"), f("  #128"), f("#128abc"), f("#1280"), f("REQ-12 x", "REQ"), f("req-12", "REQ")],
+                         [128, 128, 128, 1280, 12, 12])
+        self.assertEqual([f("登入 #128"), f("#0"), f("REQ-12", ""), f("ABC-12", "REQ"), f(None), f("#")], [None] * 6)
+        self.assertFalse(tickets.wi_needs_prefix([_mod("a"), _mod("b", title="無單號")]))
+        self.assertTrue(tickets.wi_needs_prefix([_mod("a", title="REQ-3 x")]))
+
+    def test_module_map(self):
+        m = tickets.module_map([_mod("a", title="#7 x"), _mod("b", wid="CHANGE_ME", title="#8"), _mod("c", wid="", title="#9"),
+                                _mod("d", title="REQ-10", done=5, total=5), {"id": None}], "REQ")
+        self.assertEqual(sorted(m), ["a", "b", "c", "d"])
+        self.assertEqual((m["a"]["iid"], m["a"]["work_item"], m["a"]["finished"]), (7, "WI-001", False))
+        self.assertEqual((m["b"]["iid"], m["c"]["iid"]), (None, None))
+        self.assertEqual((m["d"]["iid"], m["d"]["finished"]), (10, True))
+
+    def test_flow(self):
+        mm = tickets.module_map([_mod("admin-auth", "WI-003", "#125 x"), _mod("survey", "WI-001", "#125 y", current="開發"),
+                                 _mod("done-mod", "WI-002", "#126", done=3, total=3), _mod("idle", "WI-004", "沒有單號")])
+        yes = lambda n: True  # noqa: E731
+        f = tickets.flow(125, "in-progress", "opened", [], mm, yes)  # 一張單被多個 Module 對應（不看標籤）
+        self.assertEqual([(w["module"], w["work_item"], w["stage"]) for w in f["working"]],
+                         [("admin-auth", "WI-003", "Design"), ("survey", "WI-001", "開發")])
+        f = tickets.flow(130, "confirmed", "opened", ["admin-auth", "done-mod", "idle", "ghost"], mm, yes)
+        self.assertEqual(f["queued"], [{"module": "admin-auth", "work_item": "WI-003", "iid": 125}])  # 已完成、沒有單號的不算排隊
+        self.assertEqual((f["working"], f["missing"]), ([], ["ghost"]))
+        self.assertIsNone(tickets.flow(130, "confirmed", "opened", ["admin-auth"], mm, lambda n: False))  # 另一張已結案
+        for st, state in [("done", "opened"), ("closed", "closed"), (None, "opened"), ("new", "closed")]:
+            self.assertIsNone(tickets.flow(125, st, state, ["admin-auth"], mm, yes))
+        self.assertIsNone(tickets.flow(125, "new", "opened", ["admin-auth"], None, yes))  # 沒有本機報告
+        self.assertEqual(tickets.module_busy(mm, "admin-auth", 130)["iid"], 125)
+        self.assertIsNone(tickets.module_busy(mm, "admin-auth", 125))
+        self.assertIsNone(tickets.module_busy(mm, "done-mod", 1))
+
+    def test_annotate_uses_board_status(self):
+        mm = tickets.module_map([_mod("m", title="#1")])
+        cols = tickets.columns([
+            {"iid": 1, "labels": ["adf-status::in-progress"], "state": "opened", "updated_at": "1"},
+            {"iid": 2, "labels": ["adf-status::new", "adf-module:m"], "state": "opened", "updated_at": "2"},
+            {"iid": 3, "labels": ["adf-status::closed", "adf-module:m"], "state": "closed", "updated_at": "3"}])
+        tickets.annotate(cols, mm)
+        cards = {k["iid"]: k for c in cols for k in c["cards"]}
+        self.assertEqual(cards[1]["flow"]["working"][0]["module"], "m")
+        self.assertEqual(cards[2]["flow"]["queued"][0]["iid"], 1)
+        self.assertIsNone(cards[3]["flow"])
+        cols = tickets.columns([{"iid": 2, "labels": ["adf-status::new", "adf-module:m"], "state": "opened", "updated_at": "2"}])
+        tickets.annotate(cols, mm)  # #1 不在看板上：視為已結案，不算排隊
+        self.assertIsNone(cols[1]["cards"][0]["flow"])
+
+
+class ApiModulesTest(_ApiMixin, TicketsBase):
+    def setUp(self):
+        super().setUp()
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.proj = str(Path(td.name) / "repo")
+        subprocess.run(["git", "init", "-q", self.proj], check=True)
+        subprocess.run(["git", "-C", self.proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        self.api = self.make_api()
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def test_board_and_detail_flow(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::in-progress", "adf-module:admin-auth"])
+        it = self.make_issue(2, ["adf::ticket", "adf-status::confirmed", "adf-module:admin-auth", "adf-module:ghost"])
+        r = self.api.ticket_board(self.proj)  # 不是 ADF 專案：沒有對應資訊
+        self.assertEqual(r["modules"], {"ids": None, "problem": None})
+        self.api._reports[self.proj] = {"modules": [_mod("admin-auth", "WI-003", "REQ-1 登入")]}
+        self.fake.issues.append({"id": 5000, "iid": 99, "title": "ADF Desktop 議題單設定（請勿關閉）", "labels": ["adf::config"],
+                                 "state": "opened", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+                                 "description": '<!-- adf-desktop:config {"format":1,"ticket_prefix":"REQ"} -->', "confidential": True})
+        r = self.api.ticket_board(self.proj)
+        self.assertEqual(r["modules"]["ids"], ["admin-auth"])
+        cards = {k["iid"]: k for c in r["columns"] for k in c["cards"]}
+        self.assertEqual(cards[1]["flow"]["working"][0]["work_item"], "WI-003")
+        self.assertEqual((cards[2]["flow"]["queued"][0]["iid"], cards[2]["flow"]["missing"]), (1, ["ghost"]))
+        d = self.api.ticket_detail(self.proj, 2)
+        self.assertEqual((d["flow"]["queued"][0]["iid"], d["local_modules"]), (1, ["admin-auth"]))
+        r = self.api.ticket_modules(self.proj, 2, ["admin-auth"], it["updated_at"])
+        self.assertEqual(r, {"ok": True, "changed": True})
+        self.assertEqual(self.api.ticket_modules(self.proj, 2, [], "old")["kind"], "conflict")
+        for args in [("x", [], ""), (2, "admin-auth", ""), (2, [], None)]:
+            with self.subTest(args=args):
+                self.assertEqual(self.api.ticket_modules(self.proj, *args)["kind"], "invalid")
+        d = self.api.ticket_detail(f"gitlab:{1}", 2)  # 收件匣開啟（沒有本機專案）
+        self.assertIsNone(d.get("local_modules"), d)
+
+
 class InboxTest(_ApiMixin, TicketsBase):
     """收件匣的分組、未讀與已讀（設計 13.18）。"""
 

@@ -1848,3 +1848,40 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **已實作**：`adf_desktop/inbox.py`（分組查詢、未讀標記、已讀位置）；`Api.inbox`、`Api.inbox_seen`；`ticket_detail` 記錄看過（`detail` 加 `project_path`）；左側「收件匣」、分組清單、「全部標為已讀」、依焦點的更新頻率；假 GitLab 支援 `/todos`、`scope=created_by_me`、`assignee_id=None`。`Api.my_todos` 保留（測試與相容）。
 - **測試**：`tests.test_tickets` 116 項通過（新增 `InboxTest` 5 項）；畫面自測 `steps.my_todos` 與其他步驟全部通過，`console_errors`、`dialogs` 為空，1360／1040 寬沒有橫向捲動。
 - **沒有驗證**：內網 GitLab 實機（`/todos` 回應格式、`directly_addressed`、`assignee_id=None`）；PM 加入多個專案時的查詢負擔。
+
+### 13.19 議題單：Module 標籤、Work Item 對應與「排隊中」（2026-12-17，DRAFT）
+
+**目的**：13.7.2「與 ADF 的關聯」的實作（盤點清單第 4 項）：議題單標上相關的 Module，App 依本機專案的 ADF 報告看出「哪張單正由哪個 Work Item 處理」，同 Module 的其他單顯示「排隊中」。「開始處理」（第 5 項）與自動回填（第 3 項）都建立在這一段上。
+
+**與 13.7.2 的差異（需確認）**：
+
+- **Work Item ID 只在 Module 內唯一**：ADF 的 Work Item ID 由各 Module 自己編號（範例專案三個 Module 都是 `WI-001`），所以單上只記 `WI-003` 對不到是哪個 Module。結構區塊改為記 Module 與 ID 一組：`"work_items":[{"module":"admin-auth","id":"WI-003"}]`（一張單可能牽涉多個 Module，所以是清單；同一 Module 只記一組）。13.7.2 的 `"work_item":"WI-003"` 不再使用。
+- **本段只「看出」對應，不寫回 GitLab**：對應由本機報告即時算出（下述），結構區塊寫入 `work_items` 與「對應 Work Item」留言歸到第 3 項自動回填一起做（同一套同步檢查與事件標記去重，13.7.4）。
+
+**做法**：
+
+- **Module 標籤**：
+  - 詳細視窗顯示目前的 Module（`adf-module:<id>` 標籤），動作列加「Module…」：勾選本機專案報告中的 Module（有 `report` 時），也可以輸入 ID（`[A-Za-z0-9._-]`，64 字內；本機沒有這個 Module 時提示「本機專案找不到這個 Module」但仍可加）。
+  - 單開啟中且狀態不是 `rejected`／`closed` 時可改；角色不限制，以 GitLab 權限為準（403 沿用既有訊息）。13.7.3 的「確認前補充內容」與工程師確認後補標都走這裡。
+  - 寫入：重新讀取比 `updated_at`（衝突不寫入，重讀後帶回剛才的勾選）；一次 `PUT` 的 `add_labels`／`remove_labels`；缺少的標籤先補建（沒有顏色群組，用一種固定顏色）；沒有變更不呼叫 GitLab。`adf-module:` 不是互斥群組。
+  - 看板卡片顯示 Module（最多 2 個，其餘「+n」）。
+- **Work Item 對應（即時算出，`tickets.links`，純函式）**：
+  - 來源：本機專案的 ADF 報告（`report.mjs --json`，App 已快取的那份；沒有報告或專案未安裝 ADF 時不顯示對應與排隊）。每個 Module 取目前的 `work_item.id`、`title` 與進度。
+  - `title` 開頭是 `#128` 或 `<單號前綴>-128`（13.16 的前綴）時，這個 Module 目前的 Work Item 對應到 #128；`id` 為 `CHANGE_ME`、空白，或 `title` 沒有單號時不對應。只認同一個 GitLab 專案的單。
+  - 一個 Work Item 只對應一張單；一張單可以同時被多個 Module 的 Work Item 對應。
+- **顯示**（看板卡片與詳細視窗，單未關閉且狀態不是 `done`／`rejected`／`closed` 時）：
+  - 「處理中：admin-auth WI-003（Design）」：單被某個 Module 目前的 Work Item 對應，括號是目前階段（報告的 `current`）。
+  - 「排隊中（admin-auth 正在處理 WI-003／#125）」：單有 `adf-module:admin-auth` 標籤、沒有被它對應，而這個 Module 目前的 Work Item 對應到另一張未結案的單。Work Item 的進度已全部完成、或沒有對應任何單時不算排隊。
+  - 單有 Module 標籤但本機報告找不到這個 Module 時顯示「本機找不到 Module：xxx」（可能是別的分支或尚未建立）。
+- **給第 5 項用**：`tickets.module_busy(links, module_id, iid)` 回傳「這個 Module 目前正在處理別張單」的資訊，第 5 項「開始處理」前的提示（13.7.2）直接用。
+
+**本段不做**：寫回 `work_items` 與「對應 Work Item」留言（第 3 項）；「開始處理」（第 5 項）；依 Module 篩選看板與統計（第 7 項）；跨專案的對應（報告只看本機開啟的專案）。
+
+**測試**：`tests.test_tickets` 加 `ModuleLabelTest`（加減標籤、不合法 ID 不呼叫 GitLab、衝突不寫入、已關閉／不處理不能改、沒有變更不送 `PUT`、缺少的標籤補建）、`LinksTest`（`#128`／前綴、`CHANGE_ME`、別的專案、一個 Module 對應一張、多個 Module 對應同一張、處理中／排隊中／進度已完成不算排隊／本機找不到 Module）；畫面自測 `steps.tickets` 加 `module_*`。
+
+#### 13.19.1 實作狀態（2026-12-17）
+
+- **已實作**：`tickets.modules_of`、`module_editable`、`set_modules`（加減 `adf-module:` 標籤，缺少的以固定顏色補建）、`wi_ref`、`wi_needs_prefix`、`module_map`、`module_busy`、`flow`、`annotate`、`ticket_open`；`project.summarize` 加 `work_item_id`；`Api._module_map`（沿用進度頁的報告快取，沒有時執行一次 `report.mjs`；Work Item 標題以「英文-數字」開頭時才讀設定單的前綴）、`Api.ticket_board` 回傳 `modules` 與每張卡片的 `flow`（看板「重新整理」會重新產生本機報告）、`ticket_detail` 加 `flow`、`local_modules`、`modules_problem`、`Api.ticket_modules`；看板卡片的 Module 與處理中／排隊中／本機找不到，詳細視窗的「Module…」表單（衝突時帶回剛才的勾選）。
+- 判斷別張單是否未結案：看板以看板上的欄位為準（不在看板上的視為已結案）；詳細視窗逐張讀取該單。
+- **測試**：`tests.test_tickets` 127 項通過（新增 `ModuleLabelTest` 6、`LinksTest` 4、`ApiModulesTest` 1）；畫面自測 `steps.tickets` 的 `module_*` 與其他步驟全部通過，`console_errors`、`dialogs` 為空，1360／1040 寬沒有橫向捲動。
+- **沒有驗證**：內網 GitLab 實機；Reporter 建立 `adf-module:` 標籤與修改別人 Issue 標籤的權限（13.9 實作前驗證第 3 項）；真實 ADF 專案的報告產生時間對看板讀取速度的影響。

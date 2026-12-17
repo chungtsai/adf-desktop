@@ -34,6 +34,8 @@ COMMENT_REQUIRED_MSG = "這個動作需要填寫留言"
 COMMENT_TOO_LONG_MSG = f"留言不可超過 {NOTE_MAX} 字"
 MEMBER_MAX = 20
 INVALID_ASSIGNEE_MSG = "負責人編號不正確"
+MODULE_LABEL = "adf-module:"  # 單冒號：不屬於互斥群組，可以多個（設計 13.7.2、13.19）
+MODULE_COLOR = "#2e86c1"
 
 # 動作表（設計 13.12.1）：to＝目標狀態（None 表示狀態不變）、state_event＝要把 Issue 關閉／重開（None 表示不動）
 ACTIONS: dict[str, dict] = {
@@ -124,7 +126,8 @@ def ensure_labels(base: str, token: str, pid: str, names: list[str]) -> list[dic
         if n in have:
             out.append({"name": n, "result": "exists"})
             continue
-        s = spec.get(n, {"name": n, "color": "#7f8c8d", "description": ""})
+        s = spec.get(n) or ({"name": n, "color": MODULE_COLOR, "description": f"ADF Module：{n[len(MODULE_LABEL):]}"}
+                            if n.startswith(MODULE_LABEL) else {"name": n, "color": "#7f8c8d", "description": ""})
         try:
             gitlab.api(base, token, "POST", f"/projects/{_pid(pid)}/labels", body=
                        {"name": n, "color": s["color"], "description": s["description"]})
@@ -229,7 +232,7 @@ def columns(issues: list[dict]) -> list[dict]:
         kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::")]
         kind = kinds[0] if len(kinds) == 1 and kinds[0] in TYPES else ""
         assignees = it.get("assignees") or []
-        by[key]["cards"].append({
+        by[key]["cards"].append({"modules": modules_of(labels),
             "iid": it.get("iid"), "title": it.get("title", ""), "type": kind,
             "type_name": TYPES.get(kind, "未標示"), "author": _person(it.get("author")),
             "assignee": _person(assignees[0]) if assignees else "未指派",
@@ -333,6 +336,7 @@ def detail(base: str, token: str, pid: str, iid: int) -> dict:
     kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::") and x[len("adf-type::"):] in TYPES]
     return {"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status, "labels": labels,
             "type": kinds[0] if len(kinds) == 1 else "", "editable": _editable(status, state),
+            "modules": modules_of(labels), "module_editable": module_editable(status, state),
             "project_path": _project_path_of(issue),
             "block_missing": _block_of(issue.get("description") or "") is None,
             "description": _strip_block(issue.get("description") or ""), "web_url": issue.get("web_url", ""),
@@ -545,6 +549,148 @@ def edit(base: str, token: str, pid: str, iid: int, title: str, kind: str, descr
     if put:
         gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
     return {"ok": True, "changed": bool(put), "rebuilt": rebuilt and "description" in put}
+
+
+# ── Module 標籤、Work Item 對應與「排隊中」（設計 13.19）──────────
+
+MODULE_MAX = 20
+_MODULE_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+MODULE_ID_MSG = "Module ID 只能用英文、數字與 . _ -，最多 64 字"
+MODULE_STATE_MSG = "已結案或不處理的單不能改 Module，已重新載入"
+_OPEN_STATUSES = ("new", "need-info", "confirmed", "in-progress", "waiting")
+_WI_REF = re.compile(r"\s*(?:#|([A-Za-z][A-Za-z0-9]{0,9})-)(\d+)(?!\d)")
+_WI_NONE = ("", "CHANGE_ME")
+
+
+def modules_of(labels: list[str]) -> list[str]:
+    """adf-module:<id> 標籤的 Module ID（不含 adf-module:: 這種範圍標籤），依出現順序、不重複。"""
+    out: list[str] = []
+    for x in labels:
+        if isinstance(x, str) and x.startswith(MODULE_LABEL) and not x.startswith(MODULE_LABEL + ":"):
+            m = x[len(MODULE_LABEL):]
+            if m and m not in out:
+                out.append(m)
+    return out
+
+
+def module_editable(status: str | None, state: str) -> bool:
+    return state != "closed" and status not in ("closed", "rejected")
+
+
+def set_modules(base: str, token: str, pid: str, iid: int, modules, seen_updated_at: str) -> dict:
+    """把單的 Module 標籤改成 modules（加上沒有的、移除不在清單的）；沒有變更不呼叫 PUT。"""
+    if not isinstance(modules, list) or len(modules) > MODULE_MAX:
+        raise gitlab.GitLabError("invalid", f"Module 最多 {MODULE_MAX} 個")
+    if any(not isinstance(m, str) or not _MODULE_ID.fullmatch(m) for m in modules):
+        raise gitlab.GitLabError("invalid", MODULE_ID_MSG)
+    want = list(dict.fromkeys(modules))
+    issue = _issue(base, token, pid, iid)
+    if (issue.get("updated_at") or "") != (seen_updated_at or ""):
+        raise gitlab.GitLabError("conflict", CONFLICT_MSG)
+    labels, status, _reason, state, _acts = _view(issue)
+    if not module_editable(status, state):
+        raise gitlab.GitLabError("invalid_action", MODULE_STATE_MSG)
+    have = modules_of(labels)
+    add = [m for m in want if m not in have]
+    rem = [m for m in have if m not in want]
+    if not add and not rem:
+        return {"ok": True, "changed": False}
+    put: dict = {}
+    if add:
+        names = [MODULE_LABEL + m for m in add]
+        if any(r["result"] == "forbidden" for r in ensure_labels(base, token, pid, names)):
+            raise gitlab.GitLabError("labels", "沒有權限建立 Module 標籤（" + "、".join(names) + "），請專案的 Maintainer 協助")
+        put["add_labels"] = ",".join(names)
+    if rem:
+        put["remove_labels"] = ",".join(MODULE_LABEL + m for m in rem)
+    gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
+    return {"ok": True, "changed": True}
+
+
+def wi_ref(title, prefix: str = "") -> int | None:
+    """Work Item 的 title 開頭指向的單號：「#128」或「<前綴>-128」（前綴不分大小寫）；沒有時 None。"""
+    m = _WI_REF.match(str(title or ""))
+    if not m:
+        return None
+    if m.group(1) is not None and (not prefix or m.group(1).lower() != prefix.lower()):
+        return None
+    n = int(m.group(2))
+    return n if n > 0 else None
+
+
+def wi_needs_prefix(modules: list[dict]) -> bool:
+    """有 Work Item 的 title 以「英文-數字」開頭時才需要讀設定單的前綴（避免每次都多一個請求）。"""
+    for m in modules:
+        r = _WI_REF.match(str(m.get("title") or ""))
+        if r and r.group(1) is not None:
+            return True
+    return False
+
+
+def module_map(modules: list[dict], prefix: str = "") -> dict:
+    """本機 ADF 報告（project.summarize 的 modules）→ {Module ID: 目前的 Work Item 與它對應的單}。"""
+    out: dict = {}
+    for m in modules:
+        mid = m.get("id")
+        if not isinstance(mid, str) or not mid:
+            continue
+        wid = str(m.get("work_item_id") or "").strip()
+        valid = wid not in _WI_NONE
+        total, done = m.get("total") or 0, m.get("done") or 0
+        out[mid] = {"module": mid, "work_item": wid if valid else "", "iid": wi_ref(m.get("title"), prefix) if valid else None,
+                    "stage": m.get("current") or "", "finished": bool(total) and done >= total}
+    return out
+
+
+def module_busy(mmap: dict, module_id: str, iid: int) -> dict | None:
+    """這個 Module 目前的 Work Item 正在處理別張單（進度未全部完成）時回 {module, work_item, iid}。"""
+    mm = (mmap or {}).get(module_id)
+    if mm and mm["iid"] and mm["iid"] != iid and not mm["finished"]:
+        return {"module": module_id, "work_item": mm["work_item"], "iid": mm["iid"]}
+    return None
+
+
+def flow(iid: int, status: str | None, state: str, modules: list[str], mmap: dict | None, is_open) -> dict | None:
+    """單在本機 ADF 的處理情形：working（被哪個 Module 目前的 Work Item 處理）、queued（排隊中）、
+    missing（本機找不到的 Module）。單已結束、狀態不明或沒有本機報告時 None。is_open(iid) 判斷別張單是否未結案。"""
+    if mmap is None or state == "closed" or status not in _OPEN_STATUSES:
+        return None
+    working = [{"module": k, "work_item": v["work_item"], "stage": v["stage"], "finished": v["finished"]}
+               for k, v in sorted(mmap.items()) if v["iid"] == iid]
+    mine = {w["module"] for w in working}
+    queued, missing = [], []
+    for m in modules:
+        if m in mine:
+            continue
+        if m not in mmap:
+            missing.append(m)
+            continue
+        b = module_busy(mmap, m, iid)
+        if b and is_open(b["iid"]):
+            queued.append(b)
+    if not (working or queued or missing):
+        return None
+    return {"working": working, "queued": queued, "missing": missing}
+
+
+def annotate(cols: list[dict], mmap: dict | None) -> None:
+    """看板每張卡片加上 flow；別張單是否未結案以看板上的欄位判斷（不在看板上的視為已結案）。"""
+    open_iids = {k["iid"] for c in cols if c["key"] in _OPEN_STATUSES for k in c["cards"]}
+    for c in cols:
+        for k in c["cards"]:
+            k["flow"] = flow(k["iid"], c["key"] if c["key"] in _STATUS_NAMES else None, "opened",
+                             k.get("modules") or [], mmap, lambda n: n in open_iids)
+
+
+def ticket_open(base: str, token: str, pid: str, iid: int) -> bool:
+    """別張單是否未結案（開啟中且狀態是待確認～等待）；讀不到（刪除、不是議題單、沒有權限）視為否。"""
+    try:
+        _labels, status, _r, state, _a = _view(_issue(base, token, pid, iid))
+    except gitlab.GitLabError as e:
+        if e.kind == "unauthorized":
+            raise
+        return False
+    return state != "closed" and status in _OPEN_STATUSES
 
 
 def members(base: str, token: str, pid: str, query: str) -> list[dict]:

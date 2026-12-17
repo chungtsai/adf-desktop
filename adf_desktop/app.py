@@ -756,8 +756,39 @@ class Api:
             self._ticket_picked.clear()
         return r
 
-    def ticket_board(self, path: str) -> dict:
-        return self._ticket(path, tickets.board)
+    def _module_map(self, path: str, base: str, token: str, pid: str, fresh: bool = False) -> tuple[dict | None, str | None]:
+        """本機專案的 ADF 報告 → tickets.module_map（設計 13.19）。不是本機專案或沒有安裝 ADF 時 (None, None)；
+        報告讀不到時 (None, 原因)。fresh=False 時沿用進度頁已算好的報告。"""
+        if not isinstance(path, str) or path.startswith("gitlab:"):
+            return None, None
+        summary = None if fresh else self._reports.get(path)
+        if summary is None:
+            info = self._project(path)
+            if info.get("state") != "installed" or not info.get("module_root"):
+                return None, None
+            try:
+                data = proj.raw_report(info)
+            except Exception as e:  # noqa: BLE001  報告讀不到不影響看板
+                return None, f"讀不到本機 ADF 報告，無法顯示處理中與排隊中（{self._redact_obj(str(e))[:200]}）"
+            self._reports[path] = summary = proj.friendly(proj.summarize(data), info)
+        mods = summary.get("modules") or []
+        prefix = ""
+        if tickets.wi_needs_prefix(mods):
+            try:
+                prefix = tickets.read_config(base, token, pid)["config"].get("ticket_prefix") or ""
+            except gitlab.GitLabError as e:
+                if e.kind == "unauthorized":
+                    raise
+        return tickets.module_map(mods, prefix), None
+
+    def ticket_board(self, path: str, fresh: bool = False) -> dict:
+        def run(base, token, pid):
+            r = tickets.board(base, token, pid)
+            mmap, problem = self._module_map(path, base, token, pid, fresh is True)
+            tickets.annotate(r["columns"], mmap)
+            r["modules"] = {"ids": sorted(mmap) if mmap is not None else None, "problem": problem}
+            return r
+        return self._ticket(path, run)
 
     def _ticket_item(self, path: str, fn) -> dict:
         """單張議題單的操作：404 是「這張單不在了」，不是「專案不存在」。"""
@@ -785,6 +816,11 @@ class Api:
             return self._ticket_bad("議題編號不正確")
         def run(base, token, pid):
             d = tickets.detail(base, token, pid, iid)
+            mmap, problem = self._module_map(path, base, token, pid)
+            d["flow"] = tickets.flow(d["iid"], d.get("status"), d.get("state"), d.get("modules") or [], mmap,
+                                     lambda n: tickets.ticket_open(base, token, pid, n))
+            d["local_modules"] = sorted(mmap) if mmap is not None else None
+            d["modules_problem"] = problem
             self._inbox_seen(base, inbox._key(d.get("project_path") or "", pid, d.get("iid")), d.get("updated_at") or "")
             return d
         return self._ticket_item(path, run)
@@ -826,6 +862,15 @@ class Api:
             return self._ticket_bad("參數不正確")
         return self._ticket_item(path, lambda b, t, p: tickets.edit(b, t, p, n, title, kind, description,
                                                                    seen_updated_at, APP_VERSION))
+
+    def ticket_modules(self, path: str, iid: int, modules, seen_updated_at: str) -> dict:
+        """改單的 Module 標籤（設計 13.19）；已結案或不處理的單不能改。"""
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if not isinstance(modules, list) or not isinstance(seen_updated_at, str):
+            return self._ticket_bad("參數不正確")
+        return self._ticket_item(path, lambda b, t, p: tickets.set_modules(b, t, p, n, modules, seen_updated_at))
 
     def ticket_members(self, path: str, query: str = "") -> dict:
         if not isinstance(query, str):
