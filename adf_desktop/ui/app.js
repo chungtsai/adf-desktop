@@ -297,7 +297,8 @@ function skillMenuClose() { $('skillMenu').hidden = true; skillShown = []; }
 function skillMenuOpen(q) {
   const m = $('skillMenu'); const all = skillsOf[current] || [];
   const k = (q || '').toLowerCase();
-  skillShown = all.filter(s => !k || s.name.toLowerCase().includes(k) || (s.description || '').toLowerCase().includes(k)).slice(0, 12);
+  const hit = all.filter(s => !k || s.name.toLowerCase().includes(k) || (s.description || '').toLowerCase().includes(k));
+  skillShown = hit.slice(0, 12);
   m.textContent = '';
   if (!skillShown.length) { skillMenuClose(); return; }
   skillSel = Math.min(skillSel, skillShown.length - 1);
@@ -309,11 +310,16 @@ function skillMenuOpen(q) {
     d.onmousedown = ev => { ev.preventDefault(); skillPick(s.name); };
     m.appendChild(d);
   });
+  if (hit.length > skillShown.length) {  // 提示還有更多；不可選取
+    const e = document.createElement('div'); e.className = 'sk-empty'; e.textContent = `還有 ${hit.length - skillShown.length} 個，請輸入文字過濾`;
+    e.onmousedown = ev => ev.preventDefault(); m.appendChild(e);
+  }
   clearTimeout(skillBlurTimer); m.hidden = false;
   const on = m.querySelector('.sk.on'); if (on) on.scrollIntoView({block: 'nearest'});
 }
 function skillPick(name) {
-  const i = $('input'); const draft = i.value; i.value = '/' + name + ' ' + (!draft.trim() || draft.startsWith('/') ? '' : draft); skillMenuClose(); i.focus();
+  const i = $('input'); const draft = i.value; const m = draft.match(/^\/\S*\s*([\s\S]*)$/);
+  i.value = '/' + name + ' ' + (m ? m[1] : draft); skillMenuClose(); i.focus();
   i.setSelectionRange(i.value.length, i.value.length);
 }
 function skillInputChanged() {
@@ -988,7 +994,8 @@ function copyPlain(text, btn) {
 
 // ---------- Git ----------
 async function loadGit() {
-  const path = current, box = $('tab-git'); box.innerHTML = '<p class="mute">讀取中…</p>';
+  const path = current, box = $('tab-git');
+  const keep = new Set([...box.querySelectorAll('.pick:checked')].map(x => x.dataset.rel)); box.innerHTML = '<p class="mute">讀取中…</p>';
   const g = await api().git_changes(path); if (path !== current) return;
   if (!g.git) { box.innerHTML = '<p class="mute">這個資料夾不是 Git repository。可以用左上角「Clone 專案」從遠端下載。</p>'; return; }
   if (g.error) { box.innerHTML = '<p></p>'; box.querySelector('p').textContent = '⚠ ' + g.error; return; }
@@ -1012,7 +1019,7 @@ async function loadGit() {
     const b = $('gUpd').querySelector('button'); b.onclick = () => copyPlain(ud.msg, b);
   }
   box.querySelector('.r').textContent = g.remote || '（無）'; box.querySelector('.b').textContent = g.branch;
-  if (g.change_count) renderChanges(path, g, box.querySelector('.chg-list'));
+  if (g.change_count) { const l = box.querySelector('.chg-list'); renderChanges(path, g, l); l.querySelectorAll('.pick').forEach(x => { if (keep.has(x.dataset.rel)) x.checked = true; }); refreshBringBtn(l); }
   renderGitNag(path, g, $('gNagBox'), true);
   for (const c of g.commits) {
     const d = document.createElement('div'); d.className = 'commit'; d.innerHTML = '<div class="s"></div><small></small>';
@@ -1593,7 +1600,7 @@ function setPanelWide(on) {
 $('panelExpand').onclick = () => setPanelWide(!document.body.classList.contains('panel-wide'));
 document.addEventListener('keydown', ev => {
   // 不搶其他 Esc：對話框開著、Skill 選單（輸入框已處理並 preventDefault）時不動作
-  if (ev.key !== 'Escape' || ev.defaultPrevented || !document.body.classList.contains('panel-wide')) return;
+  if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || !document.body.classList.contains('panel-wide')) return;
   if (document.querySelector('dialog[open]') || !$('skillMenu').hidden) return;
   setPanelWide(false);
 });
@@ -2122,7 +2129,7 @@ $('glTest').onclick = async () => {
     d.textContent = `${s.ok ? '✓' : '✗'} ${s.step}${s.detail ? '：' + s.detail : ''}`; out.appendChild(d);
   }
 };
-$('glDisconnect').onclick = async () => { await api().gitlab_disconnect(); TODO.configured = false; TODO.count = 0; TODO.items = []; todoPaint(); await glStatus(); glErr(''); glShow(true); };
+$('glDisconnect').onclick = async () => { TODO.gen++; TODO.again = false; await api().gitlab_disconnect(); TODO.configured = false; TODO.count = 0; TODO.items = []; todoPaint(); await glStatus(); glErr(''); glShow(true); };
 
 let pushPath = null;
 async function openPush(path) {
@@ -2183,11 +2190,13 @@ async function pushFollow(path, x) {
   }
 }
 // ---------- 我的待辦（設計 13.14.4）----------
-const TODO = {count: 0, items: [], stale: false, last: 0, loading: false, configured: false};
+const TODO = {count: 0, items: [], stale: false, last: 0, loading: false, configured: false, gen: 0, again: false};
 async function todoLoad(force) {
-  if (TODO.loading) return; if (!force && Date.now() - TODO.last < 60000) return;
-  TODO.loading = true;
+  if (TODO.loading) { if (force) TODO.again = true; return; } if (!force && Date.now() - TODO.last < 60000) return;
+  TODO.loading = true; const gen = TODO.gen;
   let r; try { r = await api().my_todos(); } catch (e) { r = {error: String(e)}; } finally { TODO.loading = false; }
+  if (TODO.again) { TODO.again = false; setTimeout(() => todoLoad(true), 0); }
+  if (gen !== TODO.gen) return;  // 中斷連線後才回來的舊結果不採用
   TODO.last = Date.now();
   if (r.error) { TODO.stale = true; if (r.unauthorized) glStatus(); }  // 失敗：保留上次的數字，改灰色，不跳視窗；token 失效時更新側邊的「重新設定」提示
   else { TODO.configured = !!r.configured; TODO.items = r.items || []; TODO.count = r.count || 0; TODO.stale = false; }

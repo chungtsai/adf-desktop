@@ -223,7 +223,7 @@ class Api:
             detail = str(e)
         else:
             self._open_target(url, title, external)
-            return {"ok": True, "url": url, "live": True}
+            return {"ok": True, "live": True}  # 網址含 token，只在 Python 端使用，不回傳給畫面
         out = self._store.dir / "cache" / f"report-{hashlib.sha1(path.encode()).hexdigest()[:12]}.html"
         try:
             proj.export_report(info, out)

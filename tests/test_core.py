@@ -1073,7 +1073,9 @@ class ReportServerTest(unittest.TestCase):
         with unittest.mock.patch.object(proj, "open_report_server", return_value="http://127.0.0.1:1/?t=z"), \
                 unittest.mock.patch("adf_desktop.app.webview.create_window") as cw:
             r = api.open_report(self.tmp.name)
-        self.assertEqual((r["live"], r["url"]), (True, "http://127.0.0.1:1/?t=z"))
+        self.assertIs(r["live"], True)
+        self.assertNotIn("t=", str(r))  # 報表 token 不回傳給畫面
+        self.assertNotIn("url", r)
         self.assertEqual(cw.call_args.kwargs["url"], "http://127.0.0.1:1/?t=z")
 
 
