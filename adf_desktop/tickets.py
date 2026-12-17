@@ -498,7 +498,7 @@ def _project_path_of(it: dict) -> str:
     full = ((it.get("references") or {}).get("full") or "") if isinstance(it.get("references"), dict) else ""
     if "#" in full:
         return full.rsplit("#", 1)[0]
-    m = re.search(r"^https?://[^/]+/(.+?)/-/issues/\d+", it.get("web_url") or "")
+    m = re.search(r"^https?://[^/]+/(.+?)/-/(?:issues|work_items)/\d+", it.get("web_url") or "")
     return m.group(1) if m else ""
 
 

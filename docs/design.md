@@ -1182,6 +1182,13 @@ PoC 期間的發現：
 6. 內網 GitLab 是否支援 token 建立頁的預填網址（13.10.1）：版本 19.5.8 應已支援；19 版的「Generate token」有傳統與細部權限兩種，實測時確認預填網址開的是傳統 token 表單，且預填了 `api`。
 7. PM、SA 電腦上的 git 版本是否 2.31 以上，以及 Windows 的 Git（schannel）能否直接驗證內網憑證（13.10.3）。
 
+**實機驗證結果（2026-12-17，內網 GitLab 19.5.8，`pftz_a/pftz_a_ap2`，Maintainer 帳號）**：以 `tickets.py` 的函式實際操作一張測試議題單（#5，測完以「不處理」關閉）。
+
+- 通過：補建標籤（16 個都已存在）；`POST uploads` 回應含 `markdown`、`full_path`、`url`、`alt`、`id`；建立含附件的議題單；`members/all`；狀態流程 `need_info → resubmit → confirm（同時指派）→ start → wait → resume → finish → accept（關閉）→ reopen → reject（關閉）`，每步標籤與開關狀態正確；取消指派送 `assignee_ids: []` 有效；「開始處理」在沒有負責人時指派給自己；舊 `updated_at` 回 `conflict` 不寫入；留言；`resource_label_events` 可讀（13.7.5 統計可用）；全站 `assigned_to_me` 的「我的待辦」；「ADF 議題單」看板已存在時只補清單（無缺少）。
+- 免費版**允許同一專案有多個看板**（該專案同時有 Development 與 ADF 議題單）。
+- GitLab 19 回傳的 Issue `web_url` 是 `/-/work_items/<iid>`，不是 `/-/issues/<iid>`；`_project_path_of` 的備用解析已改為兩者都接受。
+- **仍未驗證**：以上全部是 Maintainer 權限，Reporter（PM、SA 的設計權限）能否建立標籤、上傳、改別人 Issue 的標籤、指派、關閉／重開、讀 `members/all`、建立看板，需要 Reporter 帳號另測（上方第 2–4 項、13.11.6、13.12.4）。
+
 ### 13.10 從 GitLab 取得專案（2026-12-10，DRAFT）
 
 **目的**：PM、SA 不會 git，也不知道 repository 網址。現在的「從 Git Clone 專案」要貼網址，私有專案還要先在終端機登入，這兩步他們都做不到。改成：在 App 設定一次 GitLab 連線，之後從「我是成員的專案」清單點選，App 就完成 clone、加入專案；之後的拉取更新也不用再登入。

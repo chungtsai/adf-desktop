@@ -933,6 +933,16 @@ class _ApiMixin:
         return api
 
 
+class ProjectPathOfTest(unittest.TestCase):
+    def test_references_and_web_url_fallback(self):
+        f = tickets._project_path_of
+        self.assertEqual(f({"references": {"full": "g/sub/p#5"}}), "g/sub/p")
+        self.assertEqual(f({"web_url": "https://h/g/p/-/issues/5"}), "g/p")
+        # GitLab 19 的 web_url 是 work_items（2026-12-17 內網實測）
+        self.assertEqual(f({"web_url": "https://h/g/sub/p/-/work_items/5"}), "g/sub/p")
+        self.assertEqual(f({"web_url": "https://h/g/p"}), "")
+
+
 class MyTodosTest(_ApiMixin, TicketsBase):
     def setUp(self):
         super().setUp()
