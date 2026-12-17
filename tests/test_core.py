@@ -1052,3 +1052,73 @@ class ReportServerTest(unittest.TestCase):
             r = api.open_report(self.tmp.name)
         self.assertEqual((r["live"], r["url"]), (True, "http://127.0.0.1:1/?t=z"))
         self.assertEqual(cw.call_args.kwargs["url"], "http://127.0.0.1:1/?t=z")
+
+
+class SkillListTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _skill(self, base: str, folder: str, text: str | None) -> None:
+        d = self.root / base / folder
+        d.mkdir(parents=True)
+        if text is not None:
+            (d / "SKILL.md").write_text(text, "utf-8")
+
+    def _list(self):
+        return proj.list_skills(proj.detect(self.root))
+
+    def test_skills_listed(self):
+        self._skill(".claude/skills", "adf-b", "---\nname: adf-b\ndescription: 乙\n---\n# x\n")
+        self._skill(".claude/skills", "adf-a", "---\nname: adf-a\ndescription: 甲\n---\n")
+        self._skill(".claude/skills", "other", "---\nname: other\ndescription: 不收\n---\n")
+        self.assertEqual(self._list(), [{"name": "adf-a", "description": "甲"}, {"name": "adf-b", "description": "乙"}])
+
+    def test_skills_frontmatter_variants(self):
+        self._skill(".claude/skills", "adf-nofm", "# 沒有 frontmatter\n")
+        self._skill(".claude/skills", "adf-folded", "---\nname: adf-folded\ndescription: >\n  第一行\n  第二行\n---\n")
+        self._skill(".claude/skills", "adf-literal", "---\nname: adf-literal\ndescription: |\n  甲\n  乙\nother: 1\n---\n")
+        self._skill(".claude/skills", "adf-noname", "---\ndescription: \"引號 說明\"\n---\n")
+        self._skill(".claude/skills", "adf-nofile", None)
+        self._skill(".claude/skills", "adf-bad", "---\nname: adf-bad\n---\n")
+        (self.root / ".claude/skills/adf-bad/SKILL.md").write_bytes(b"---\nname: adf-bad\ndescription: \xff\xfe\n---\n")
+        got = {s["name"]: s["description"] for s in self._list()}
+        self.assertNotIn("adf-nofm", got)
+        self.assertNotIn("adf-nofile", got)
+        self.assertEqual(got["adf-folded"], "第一行 第二行")
+        self.assertEqual(got["adf-literal"], "甲 乙")
+        self.assertEqual(got["adf-noname"], "引號 說明")
+        self.assertIn("adf-bad", got)  # 壞編碼不可讓整個清單失敗
+
+    def test_skills_read_error_skipped(self):
+        self._skill(".claude/skills", "adf-ok", "---\nname: adf-ok\ndescription: 好\n---\n")
+        self._skill(".claude/skills", "adf-err", "---\nname: adf-err\ndescription: 壞\n---\n")
+        real = Path.read_text
+
+        def fake(self_, *a, **k):
+            if self_.parent.name == "adf-err":
+                raise OSError("x")
+            return real(self_, *a, **k)
+        with unittest.mock.patch.object(Path, "read_text", fake):
+            self.assertEqual([s["name"] for s in self._list()], ["adf-ok"])
+
+    def test_skills_both_dirs_dedup(self):
+        self._skill(".claude/skills", "adf-a", "---\nname: adf-a\ndescription: claude 版\n---\n")
+        self._skill(".agents/skills", "adf-a", "---\nname: adf-a\ndescription: agents 版\n---\n")
+        self._skill(".agents/skills", "adf-z", "---\nname: adf-z\ndescription: 只在 agents\n---\n")
+        self.assertEqual(self._list(), [{"name": "adf-a", "description": "claude 版"},
+                                        {"name": "adf-z", "description": "只在 agents"}])
+
+    def test_skills_empty_and_api(self):
+        self.assertEqual(self._list(), [])
+        self.assertEqual(proj.list_skills({"path": str(self.root / "nope")}), [])
+
+    def test_acp_skill_text(self):
+        from adf_desktop import prompts as pr
+        self.assertEqual(pr.skill_for_acp("/adf-report 說明目前進度"), "請使用 ADF Skill `adf-report`：說明目前進度")
+        self.assertEqual(pr.skill_for_acp("/adf-ask"), "請使用 ADF Skill `adf-ask`")
+        self.assertEqual(pr.skill_for_acp("/etc/hosts 看一下"), "/etc/hosts 看一下")
+        self.assertEqual(pr.skill_for_acp("一般訊息"), "一般訊息")

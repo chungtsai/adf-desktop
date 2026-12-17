@@ -198,3 +198,15 @@ def response_prompt(issue: dict, decision_text: str, note: str) -> str:
     return (f"我對 Module「{issue['module']}」的「{issue['code']} {issue['title']}」回應：{decision_text}"
             f"{'，補充：' + note if note else ''}。請依 ADF 流程說明接下來的處理方式、要交給誰、"
             "需要使用哪個 Skill。不要自行核准或修改任何核准狀態。")
+
+
+_SKILL_CALL = re.compile(r"^/(adf-[A-Za-z0-9_-]+)(?:\s+(.*))?$", re.S)
+
+
+def skill_for_acp(text: str) -> str:
+    """ACP 代理不認得 `/<name>`：把開頭的 `/adf-xxx 說明` 轉成「請使用 ADF Skill `adf-xxx`：說明」。非 Skill 呼叫原樣回傳。"""
+    m = _SKILL_CALL.match(text.strip())
+    if not m:
+        return text
+    rest = (m.group(2) or "").strip()
+    return f"請使用 ADF Skill `{m.group(1)}`：{rest}" if rest else f"請使用 ADF Skill `{m.group(1)}`"

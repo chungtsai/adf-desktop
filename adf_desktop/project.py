@@ -40,6 +40,71 @@ def _has_adf_skills(project: Path) -> bool:
         return False
 
 
+def _parse_frontmatter(text: str) -> dict[str, str]:
+    """只解析開頭 --- 區塊的 `key: value`、`>`／`|` 多行區塊（不引入 YAML 套件）。沒有 frontmatter 回 {}。"""
+    lines = text.lstrip("\ufeff").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    out: dict[str, str] = {}
+    key = None
+    block: list[str] = []
+
+    def flush():
+        if key is not None and block is not None:
+            out[key] = " ".join(x for x in block if x)
+    in_block = False
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if in_block and (line.startswith((" ", "\t")) or not line.strip()):
+            block.append(line.strip())
+            continue
+        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if not m:
+            continue
+        if in_block:
+            flush()
+        key, val = m.group(1), m.group(2).strip()
+        if val[:1] in (">", "|"):
+            in_block, block = True, []
+        else:
+            in_block, block = False, []
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            out[key] = val
+            key = None
+    if in_block:
+        flush()
+    return out
+
+
+def list_skills(info: dict) -> list[dict]:
+    """專案內 `.claude/skills`、`.agents/skills` 下 adf- 開頭的 Skill：[{name, description}]，依 name 排序；
+    同名以 `.claude` 優先；沒有 frontmatter 或讀不到的略過；name 缺少時用資料夾名稱。"""
+    root = info.get("path")
+    found: dict[str, str] = {}
+    if not root:
+        return []
+    for d in SKILL_DIRS:
+        try:
+            folders = sorted((Path(root) / d).iterdir())
+        except OSError:
+            continue
+        for f in folders:
+            if not f.name.startswith("adf-"):
+                continue
+            try:
+                fm = _parse_frontmatter((f / "SKILL.md").read_text("utf-8", errors="replace"))
+            except OSError:
+                continue
+            if not fm:
+                continue
+            name = fm.get("name") or f.name
+            if name.startswith("adf-") and name not in found:
+                found[name] = fm.get("description", "")
+    return [{"name": n, "description": found[n]} for n in sorted(found)]
+
+
 def detect(path: str | Path) -> dict:
     """依 ADF 規則判斷專案狀態（與 install／update 腳本的判斷一致）。"""
     project = Path(path)

@@ -265,7 +265,7 @@ async function selectProject(path) {
   const c = chatOf(path); c.el.classList.add('on'); setState(c.state);
   if (!c.el.childElementCount) welcome(p);
   tkReset(); if (lastPanelTab === 'tickets') loadTickets();
-  loadGlossary(); loadStatus(); loadGit(); loadClips(); renderDoc(); refreshGitNag(path);
+  loadGlossary(); loadStatus(); loadGit(); loadClips(); renderDoc(); refreshGitNag(path); loadSkills(path);
 }
 
 function welcome(p) {
@@ -279,6 +279,61 @@ function welcome(p) {
     : `這個資料夾${PROJECT_STATE[p.state] ? '「' + PROJECT_STATE[p.state](p.version) + '」' : ''}，進度與待確認功能需要已安裝 ADF 的專案。仍然可以問 AI 一般問題。`;
   addBot(p.path, text, true);
 }
+
+// ---------- ADF Skill 選單 ----------
+const skillsOf = {};  // 專案路徑 → [{name, description}]
+let skillSel = 0, skillShown = [];
+async function loadSkills(path) {
+  let r; try { r = await api().skills(path); } catch (e) { r = {}; }
+  skillsOf[path] = (r && r.skills) || [];
+  if (path === current) refreshSkillBtn();
+}
+function refreshSkillBtn() {
+  const none = !(skillsOf[current] || []).length;
+  $('skillBtn').disabled = none; $('skillBtn').title = none ? '這個專案沒有 ADF Skill' : '選擇這個專案的 ADF Skill';
+}
+function skillMenuClose() { $('skillMenu').hidden = true; skillShown = []; }
+function skillMenuOpen(q) {
+  const m = $('skillMenu'); const all = skillsOf[current] || [];
+  const k = (q || '').toLowerCase();
+  skillShown = all.filter(s => !k || s.name.toLowerCase().includes(k) || (s.description || '').toLowerCase().includes(k)).slice(0, 12);
+  m.textContent = '';
+  if (!skillShown.length) { skillMenuClose(); return; }
+  skillSel = Math.min(skillSel, skillShown.length - 1);
+  skillShown.forEach((s, i) => {
+    const d = document.createElement('div'); d.className = 'sk' + (i === skillSel ? ' on' : '');
+    const b = document.createElement('b'); b.textContent = '/' + s.name;
+    const t = document.createElement('span'); t.textContent = s.description || '';
+    d.append(b, t);
+    d.onmousedown = ev => { ev.preventDefault(); skillPick(s.name); };
+    m.appendChild(d);
+  });
+  m.hidden = false;
+}
+function skillPick(name) {
+  const i = $('input'); i.value = '/' + name + ' '; skillMenuClose(); i.focus();
+  i.setSelectionRange(i.value.length, i.value.length);
+}
+function skillInputChanged() {
+  const v = $('input').value;
+  if (/^\/[^\s]*$/.test(v)) { skillSel = 0; skillMenuOpen(v.slice(1)); } else skillMenuClose();
+}
+function skillKey(ev) {  // 清單開啟時才攔截按鍵；關閉時不影響 Enter 送出
+  if ($('skillMenu').hidden || !skillShown.length || ev.isComposing) return false;
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault(); skillSel = (skillSel + (ev.key === 'ArrowDown' ? 1 : -1) + skillShown.length) % skillShown.length;
+    skillMenuOpen($('input').value.slice(1).trim() && /^\/[^\s]*$/.test($('input').value) ? $('input').value.slice(1) : ''); return true;
+  }
+  if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); skillPick(skillShown[skillSel].name); return true; }
+  if (ev.key === 'Escape') { ev.preventDefault(); skillMenuClose(); return true; }
+  return false;
+}
+$('skillBtn').onclick = () => {
+  if (!$('skillMenu').hidden) { skillMenuClose(); return; }
+  skillSel = 0; skillMenuOpen(''); $('input').focus();
+};
+$('input').addEventListener('input', skillInputChanged);
+$('input').addEventListener('blur', () => setTimeout(skillMenuClose, 150));
 
 // ---------- 對話 ----------
 function setState(s) {
@@ -307,7 +362,8 @@ async function send(text) {
   if (!current || !text.trim()) return;
   const c = chatOf(current); if (c.busy) return;
   if (updating[current]) { notice(current, '正在安裝或更新 ADF，完成後才能送出訊息。'); return; }
-  const bg = c.background; addUser(current, text, bg); c.botMsg = null;
+  const bg = /^\/adf-/.test(text.trim()) ? null : c.background;  // 呼叫 Skill 時 / 要在最前面，不併入背景補充詞
+  addUser(current, text, bg); c.botMsg = null;
   c.busy = true; renderProjects(); setState('thinking');
   const r = await api().send(current, bg ? bg.text + '\n\n---\n\n' + text : text);
   if (r.ok && bg) c.background = null;
@@ -1738,7 +1794,7 @@ document.querySelectorAll('.tabs button[data-tab]').forEach(b => b.onclick = () 
 document.addEventListener('click', ev => { const t = ev.target.closest('.term'); if (t) showTerm(t.dataset.term); });
 $('gSearch').oninput = renderGlossary;
 $('form').onsubmit = ev => { ev.preventDefault(); const v = $('input').value; if (v.trim() && !chats[current]?.busy) { $('input').value = ''; send(v); } };
-$('input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); $('form').requestSubmit(); } };
+$('input').onkeydown = ev => { if (skillKey(ev)) return; if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); $('form').requestSubmit(); } };
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
 $('role').onchange = async () => {
   await saveSettings({role: $('role').value}); fillStyles(); fillApproval();

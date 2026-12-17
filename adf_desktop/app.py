@@ -235,6 +235,13 @@ class Api:
     def glossary(self, path: str) -> dict:
         return self._gloss(path)
 
+    def skills(self, path: str) -> dict:
+        """專案的 ADF Skill 清單（給對話框的 / 選單）；沒有 ADF 時回空清單。"""
+        try:
+            return {"skills": proj.list_skills(self._project(path))}
+        except Exception:  # noqa: BLE001
+            return {"skills": []}
+
     # ---- ADF 版本與更新（設計 12.1）----
     def adf_version(self, path: str, refresh: bool = False) -> dict:
         """目前版本、可取得的最新版本與要不要顯示更新按鈕。tag 清單快取 6 小時，refresh=True 強制重查。"""
@@ -1003,6 +1010,8 @@ class Api:
         if path in self._updating:
             return {"error": "正在安裝或更新 ADF，完成後才能送出訊息"}
         agent_id = self._store.settings.get("agent")
+        if next((a for a in agents() if a["id"] == agent_id), {}).get("kind") == "acp":
+            text = prompts.skill_for_acp(text)  # ACP 代理不認得 /<name>，改成明確的請求；Claude 代理維持原樣
         if (self._auth.get(agent_id) or {}).get("status") == "logged_out":
             return {"error": "目前選的 AI 尚未登入", "auth": agent_id}
         try:

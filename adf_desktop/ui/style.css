@@ -71,7 +71,7 @@ main { display:flex; flex-direction:column; border-right:1px solid var(--line); 
 .card .opt.primary small { color:#dfe7fb; }
 .quick { display:flex; gap:6px; flex-wrap:wrap; padding:8px 18px 0; }
 .quick button { font-size:12px; padding:3px 10px; border-radius:14px; }
-#form { display:flex; gap:8px; padding:10px 18px 14px; }
+#form { position:relative; display:flex; gap:8px; padding:10px 18px 14px; }
 #input { flex:1; resize:none; height:52px; border-radius:10px; padding:9px 10px; }
 
 /* 機器人狀態 */
@@ -489,3 +489,11 @@ blockquote p { margin:.2em 0; }
 .tk-ok { font-size:12px; background:#eef8f0; border:1px solid #b7dfc0; border-radius:8px; padding:6px 10px; overflow-wrap:anywhere; }
 #tkdMsg { margin-top:6px; }
 #tkdMsg[hidden], .tk-form[hidden] { display:none; }
+
+#skillMenu { position:absolute; left:18px; right:18px; bottom:100%; max-height:300px; overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 -6px 20px rgba(20,26,36,.12); z-index:6; padding:4px; }
+#skillMenu[hidden] { display:none; }
+#skillMenu .sk { padding:5px 9px; border-radius:7px; cursor:pointer; }
+#skillMenu .sk.on, #skillMenu .sk:hover { background:#eef4ff; }
+#skillMenu .sk b { font-weight:600; }
+#skillMenu .sk span { display:block; font-size:12px; color:var(--mute); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#skillMenu .sk-empty { padding:6px 9px; color:var(--mute); font-size:12px; }
