@@ -1791,3 +1791,27 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **已實作**：`tickets.default_config`／`check_config`／`parse_config`／`config_body`／`read_config`／`save_config`；`all_labels` 加 `adf::config`；看板卡片加 `created_at`；`Api.ticket_config`、`Api.ticket_config_save`，`ticket_context` 帶 `config`／`config_problem`；畫面「議題單設定」對話框、看板與詳細視窗的前綴、逾期標示、看板上方的設定問題提示；假 GitLab 支援 `PUT` 說明／`discussion_locked`、建立時的 `confidential`、`order_by=created_at`。
 - **測試**：`tests.test_tickets` 100 項通過（新增 `ConfigParseTest` 5、`ConfigIssueTest` 9、`ApiConfigTest` 2）；畫面自測 `steps.tickets` 的 `cfg_*` 全部通過，`steps` 其他項目仍通過，`console_errors`、`dialogs` 為空。
 - **沒有驗證**：內網 GitLab 實機（機密 Issue 建立、`discussion_locked` 的權限）；Reporter 能否建立或修改設定單（13.9 實作前驗證第 3 項，目前預期 Reporter 會收到 403 而唯讀）。
+
+### 13.17 議題單：編輯單的內容（2026-12-17，DRAFT）
+
+**目的**：13.7.3「確認前，PM 或 SA 可以補充內容（編輯說明與結構區塊）」與 13.7.2「人在 GitLab 網頁改過說明，App 下次更新時重建結構區塊」的實作。`adf-module:` 標籤（13.7 第 4 項）不在本節。
+
+**做法**：
+
+- 入口：詳細視窗動作列的「編輯內容…」，只在單是**待確認或退回補充、且 GitLab 開啟中**時出現（`detail` 回傳 `editable`）。角色不限制，能不能改以 GitLab 權限為準。從「我的待辦」開啟的單也可以編輯。
+- 表單（在詳細視窗內展開，與動作的留言框相同位置）：類型、標題（必填，255 字內）、說明（50,000 字內，預填目前的說明，不含結構區塊）。附件連結留在說明中；本版不能在編輯時加附件（到 GitLab 上傳）。結構區塊讀不到時表單上方提示「儲存時會依標籤重建」。
+- 寫入（`tickets.edit`）：
+  1. 先檢查參數（不呼叫 GitLab），再重新讀取：`updated_at` 與開啟時不同 → `conflict`；狀態已不是待確認／退回補充或已關閉 → `invalid_action`「只有待確認、退回補充的單可以編輯內容，已重新載入」。兩者都重讀詳細內容，還能編輯就把剛才輸入的內容帶回表單，否則把說明放在唯讀框讓使用者複製。
+  2. 結構區塊：沿用說明**最後一行**的結構區塊（其他欄位如 `from`、`app`、之後的 `work_item` 原樣保留），只把 `type` 改成新類型。最後一行讀不到（有人在網頁上改過或刪掉）時依標籤重建：`{"format":1,"from":<adf-from 標籤或 other>,"app":<目前 App 版本>,"type":…}`。說明中間出現的同樣字樣一律當一般文字（與 `detail` 的規則相同），不能藉此偽造結構區塊。結構區塊 JSON 中的 `-->` 以 `\u003e` 跳脫。
+  3. 新說明 = 使用者的說明（換行統一為 `\n`、去掉頭尾空白）＋空行＋結構區塊。
+  4. 類型是互斥群組：同一次 `PUT` 加上 `adf-type::<新>`、移除其他 `adf-type::` 值（順便清掉人手動加的多個值）；缺少的標籤先補建，沒有權限時沿用標籤訊息。
+  5. 只送有變的欄位；標題、說明、類型都沒變時不呼叫 `PUT`，畫面顯示「內容沒有變更」。修改紀錄由 GitLab 的說明歷史保留，App 不另外留言。
+- `create` 的結構區塊改用同一個 `_block_line`（同樣跳脫 `-->`）。
+
+**測試**：`tests.test_tickets` 的 `EditTest`（保留結構區塊其他欄位只改 `type`、改類型時移除舊值、結構區塊遺失時依標籤重建、說明中假造的結構區塊不被當成結構區塊、`-->` 跳脫、沒有變更不送 `PUT`、多個類型標籤清成一個、已確認／已關閉／狀態不明不能編輯、衝突不寫入、參數不合法不呼叫 GitLab、標籤與更新被拒、非議題單）、`ApiEditTest`（經 Api 編輯、衝突、參數型別、404 訊息）；畫面自測 `steps.tickets` 加 `edit_*`：等待中的 #13 沒有「編輯內容…」、待確認的 #2 表單預填、標題空白時停用、改標題／類型／說明後詳細視窗與看板卡片更新、被別人改過時重讀並帶回剛才輸入的標題。
+
+#### 13.17.1 實作狀態（2026-12-17）
+
+- **已實作**：`tickets.edit`、`_block_of`、`_block_line`；`detail` 加 `type`、`editable`、`block_missing`；`Api.ticket_edit`；詳細視窗「編輯內容…」與表單、衝突時帶回輸入內容。
+- **測試**：`tests.test_tickets` 111 項通過（新增 `EditTest` 10、`ApiEditTest` 1）；畫面自測 `steps.tickets` 的 `edit_*` 與其他步驟全部通過，`console_errors`、`dialogs` 為空。
+- **沒有驗證**：內網 GitLab 實機；Reporter 修改別人建立的 Issue 標題、說明、標籤的權限（13.9 實作前驗證第 3 項）。

@@ -526,3 +526,5 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .push-follow { margin-top:10px; border-top:1px solid var(--line, #ddd); padding-top:8px; }
 .push-follow .pf-item { margin:6px 0; }
 .push-follow .pf-item .btnrow { margin-top:4px; }
+#tkdForm label:has(#tkdEditKind), #tkdForm label:has(#tkdEditTitle), #tkdForm label:has(#tkdEditDesc) { display:flex; flex-direction:column; gap:2px; }
+#tkdEditTitle { width:100%; box-sizing:border-box; }

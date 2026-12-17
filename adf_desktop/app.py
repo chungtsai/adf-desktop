@@ -813,6 +813,16 @@ class Api:
         return self._ticket_item(path, lambda b, t, p: tickets.act(
             b, t, p, n, action, seen_updated_at, comment, assignee_id, to_status))
 
+    def ticket_edit(self, path: str, iid: int, title: str, kind: str, description: str, seen_updated_at: str) -> dict:
+        """編輯單的標題、類型、說明（設計 13.17）；只有待確認、退回補充的單可以改。"""
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if not all(isinstance(x, str) for x in (title, kind, description, seen_updated_at)):
+            return self._ticket_bad("參數不正確")
+        return self._ticket_item(path, lambda b, t, p: tickets.edit(b, t, p, n, title, kind, description,
+                                                                   seen_updated_at, APP_VERSION))
+
     def ticket_members(self, path: str, query: str = "") -> dict:
         if not isinstance(query, str):
             return self._ticket_bad("參數不正確")

@@ -463,6 +463,28 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
            " document.getElementById('input').value = ''")
         r["chat_cancelled"] = js("chatOf(current).ticket === null")
         js("document.getElementById('tkdClose').click()")
+        # ── 編輯內容（設計 13.17）：等待中的 #13 不能編輯；待確認的 #2 改標題、類型、說明；被別人改過時帶回剛才的內容 ──
+        js("tkOpenAt(TK.path, 13, TK.ctx)")
+        r["edit_hidden_13"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.querySelectorAll('#tkdActs button').length > 0"
+                                       " && !document.getElementById('tkdEditBtn')", 20)
+        js("tkOpenAt(TK.path, 2, TK.ctx)")
+        _wait(w, "!!document.getElementById('tkdEditBtn')", 20)
+        js("document.getElementById('tkdEditBtn').click()")
+        r["edit_form"] = json.loads(js("JSON.stringify({title: document.getElementById('tkdEditTitle').value, kind: document.getElementById('tkdEditKind').value,"
+                                       " desc: document.getElementById('tkdEditDesc').value})"))
+        js("const t=document.getElementById('tkdEditTitle'); t.value='  '; t.oninput()")
+        r["edit_empty_disabled"] = js("document.getElementById('tkdSend').disabled")
+        js("const t=document.getElementById('tkdEditTitle'); t.value='報表匯出 Excel 錯誤（自測編輯）'; t.oninput();"
+           "const k=document.getElementById('tkdEditKind'); k.value='feature'; k.onchange();"
+           "document.getElementById('tkdEditDesc').value += '\\n補充：自測編輯'; document.getElementById('tkdSend').click()")
+        r["edit_saved"] = _wait(w, "document.getElementById('tkdMsg').textContent === '已完成' && document.getElementById('tkdTitle').textContent", 20)
+        r["edit_body"] = js("document.getElementById('tkdBody').textContent.includes('補充：自測編輯')")
+        r["edit_card_type"] = _wait(w, "(()=>{const c=document.querySelector('#tkBoard .tk-card[data-iid=\"2\"]'); return c && c.querySelector('.tk-c2').textContent.includes('自測編輯') ? c.querySelector('.tk-type').textContent : ''})()", 20)
+        js("document.getElementById('tkdEditBtn').click(); const t=document.getElementById('tkdEditTitle'); t.value='衝突時保留的標題'; t.oninput();"
+           "TK.cur.r.updated_at = 'stale'; document.getElementById('tkdSend').click()")
+        r["edit_conflict"] = _wait(w, "document.getElementById('tkdMsg').textContent.includes('剛被別人改過') && document.getElementById('tkdEditTitle')"
+                                      " && document.getElementById('tkdEditTitle').value === '衝突時保留的標題'", 20)
+        js("document.getElementById('tkdCancel').click(); document.getElementById('tkdClose').click()")
         # ── 詳細視窗的處理按鈕（steps.ticket_actions）──
         if actions is not None:
             try:
@@ -541,6 +563,9 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and d["title_literal"] and d["bold_in_title"] == 0 and d["notes"] == 1 and d["open_button"]
             and r["chat_ready"] and r["chat_checks"]["iid"] == 13 and r["chat_checks"]["block"] and r["chat_checks"]["ends"] == 1
             and r["chat_checks"]["notice"] and r["chat_checks"]["input"] == "請協助我處理議題單 #13：" and r["chat_cancelled"]
+            and r["edit_hidden_13"] and r["edit_form"] == {"title": "報表匯出 Excel 錯誤", "kind": "bug", "desc": "匯出後欄位錯位。"}
+            and r["edit_empty_disabled"] and (r["edit_saved"] or "").endswith("報表匯出 Excel 錯誤（自測編輯）") and r["edit_body"]
+            and r["edit_card_type"] == "需求" and r["edit_conflict"]
             and r["cfg_late_before"] >= 1 and r["cfg_open"] == "3" and r["cfg_bad_prefix"] and r["cfg_saved"]
             and r["cfg_prefix_card"] == "REQ-13" and r["cfg_late_after"] == 0 and r["cfg_search"] == 1
             and (r["cfg_detail_title"] or "").startswith("REQ-13 ") and r["cfg_reopen"] == "REQ" and r["cfg_conflict"]

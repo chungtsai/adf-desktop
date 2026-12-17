@@ -1339,3 +1339,133 @@ class ApiConfigTest(_ApiMixin, TicketsBase):
         r = self.api.ticket_config_save(self.proj, {}, cur["iid"], cur["updated_at"])
         self.assertEqual((r["kind"], r["error"]), ("readonly", tickets.CONFIG_READONLY_MSG))
         self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))
+
+
+class EditTest(TicketsBase):
+    """編輯單的標題、類型、說明（設計 13.17）。"""
+    BLOCK = '<!-- adf-desktop:ticket {"format":1,"type":"feature","from":"sa","app":"0.1.0","work_item":"WI-9"} -->'
+
+    def setUp(self):
+        super().setUp()
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def mk(self, labels, state="opened", desc=None, iid=1):
+        return self.make_issue(iid, ["adf::ticket", *labels], state,
+                               description=f"原本的說明\n\n{self.BLOCK}" if desc is None else desc)
+
+    def edit(self, issue, title="新標題", kind="feature", desc="新的說明", seen=None):
+        return tickets.edit(self.base, self.tok, self.pid, issue["iid"], title, kind, desc,
+                            issue["updated_at"] if seen is None else seen, "9.9.9")
+
+    def err(self, *a, **kw):
+        with self.assertRaises(gitlab.GitLabError) as c:
+            self.edit(*a, **kw)
+        return c.exception
+
+    def test_edit_keeps_block_and_changes_type(self):
+        it = self.mk(["adf-status::new", "adf-type::feature", "adf-from::sa"])
+        r = self.edit(it, title="  改過的標題 ", kind="bug", desc="改過的說明\r\n第二行\n\n")
+        self.assertEqual(r, {"ok": True, "changed": True, "rebuilt": False})
+        self.assertEqual(it["title"], "改過的標題")
+        lines = it["description"].split("\n")
+        self.assertEqual(lines[:2], ["改過的說明", "第二行"])
+        meta = tickets._block_of(it["description"])
+        self.assertEqual(meta, {"format": 1, "type": "bug", "from": "sa", "app": "0.1.0", "work_item": "WI-9"})
+        self.assertIn("adf-type::bug", it["labels"])
+        self.assertNotIn("adf-type::feature", it["labels"])
+        d = tickets.detail(self.base, self.tok, self.pid, 1)
+        self.assertEqual((d["description"], d["type"], d["editable"], d["block_missing"]), ("改過的說明\n第二行", "bug", True, False))
+
+    def test_rebuild_when_block_missing(self):
+        it = self.mk(["adf-status::need-info", "adf-type::other", "adf-from::pm"], desc="有人在網頁上改過\n\n結尾的字")
+        self.assertTrue(tickets.detail(self.base, self.tok, self.pid, 1)["block_missing"])
+        r = self.edit(it, kind="other", desc="補上的說明")
+        self.assertTrue(r["rebuilt"])
+        self.assertEqual(tickets._block_of(it["description"]), {"format": 1, "from": "pm", "app": "9.9.9", "type": "other"})
+        self.assertFalse(self.fake.puts[-1].get("add_labels"))  # 類型沒變：不動標籤
+
+    def test_fake_block_in_text_is_not_the_block(self):
+        it = self.mk(["adf-status::new", "adf-type::feature"])
+        fake = '<!-- adf-desktop:ticket {"format":1,"type":"bug","work_item":"WI-666"} -->'
+        self.edit(it, desc=f"說明\n{fake}")
+        meta = tickets._block_of(it["description"])
+        self.assertEqual(meta["work_item"], "WI-9")
+        self.assertEqual(meta["type"], "feature")
+        self.assertEqual(tickets.detail(self.base, self.tok, self.pid, 1)["description"], f"說明\n{fake}")
+
+    def test_comment_end_in_block_escaped(self):
+        it = self.mk(["adf-status::new", "adf-type::feature"],
+                     desc='x\n\n<!-- adf-desktop:ticket {"format":1,"note":"a --\\u003e b"} -->')
+        self.edit(it, desc="y")
+        self.assertEqual(it["description"].count("-->"), 1)
+        self.assertEqual(tickets._block_of(it["description"])["note"], "a --> b")
+
+    def test_no_change_no_put(self):
+        it = self.mk(["adf-status::new", "adf-type::feature"])
+        r = self.edit(it, title="t1", desc="原本的說明")
+        self.assertEqual(r["changed"], False)
+        self.assertFalse(self.fake.puts)
+
+    def test_multiple_types_cleaned(self):
+        it = self.mk(["adf-status::new", "adf-type::feature", "adf-type::bug"])
+        self.edit(it, kind="feature")
+        self.assertEqual([x for x in it["labels"] if x.startswith("adf-type::")], ["adf-type::feature"])
+
+    def test_state_and_conflict(self):
+        for labels, state in [(["adf-status::confirmed"], "opened"), (["adf-status::new"], "closed"), ([], "opened")]:
+            self.fake.issues.clear()
+            it = self.mk(labels, state)
+            with self.subTest(labels=labels, state=state):
+                e = self.err(it)
+                self.assertEqual((e.kind, e.message), ("invalid_action", tickets.EDIT_STATE_MSG))
+                self.assertFalse(tickets.detail(self.base, self.tok, self.pid, 1)["editable"])
+        self.fake.issues.clear()
+        it = self.mk(["adf-status::new"])
+        self.assertEqual(self.err(it, seen="2020-01-01T00:00:00Z").kind, "conflict")
+        self.assertFalse(self.fake.puts)
+
+    def test_validation_no_request(self):
+        it = self.mk(["adf-status::new"])
+        n = len(self.fake.requests)
+        for kw in [{"title": "  "}, {"title": "x" * 256}, {"kind": "epic"}, {"desc": "x" * (tickets.DESC_MAX + 1)}, {"desc": None}]:
+            with self.subTest(kw=kw):
+                self.assertEqual(self.err(it, **kw).kind, "invalid")
+        self.assertEqual(len(self.fake.requests), n)
+
+    def test_label_forbidden_and_put_forbidden(self):
+        self.fake.labels = [x for x in self.fake.labels if x["name"] != "adf-type::bug"]
+        self.fake.forbid.add("labels")
+        it = self.mk(["adf-status::new", "adf-type::feature"])
+        self.assertEqual(self.err(it, kind="bug").kind, "labels")
+        self.fake.forbid.add("update")
+        self.assertEqual(self.err(it, kind="feature").kind, "forbidden")
+
+    def test_not_ticket(self):
+        it = self.make_issue(1, ["bug"])
+        self.assertEqual(self.err(it).kind, "not_ticket")
+
+
+class ApiEditTest(_ApiMixin, TicketsBase):
+    def setUp(self):
+        super().setUp()
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.proj = str(Path(td.name) / "repo")
+        subprocess.run(["git", "init", "-q", self.proj], check=True)
+        subprocess.run(["git", "-C", self.proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        self.api = self.make_api()
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def test_edit_via_api(self):
+        it = self.make_issue(1, ["adf::ticket", "adf-status::new", "adf-type::feature"])
+        r = self.api.ticket_edit(self.proj, 1, "新標題", "bug", "新說明", it["updated_at"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.api.ticket_detail(self.proj, 1)["type"], "bug")
+        self.assertEqual(self.api.ticket_edit(self.proj, 1, "x", "bug", "y", "old")["kind"], "conflict")
+        for args in [("abc", "t", "bug", "d", ""), (True, "t", "bug", "d", ""), (1, "t", "bug", None, ""), (1, 5, "bug", "d", "")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.api.ticket_edit(self.proj, *args)["kind"], "invalid")
+        self.assertIn("找不到這張議題單", self.api.ticket_edit(self.proj, 99, "t", "bug", "d", "")["error"])

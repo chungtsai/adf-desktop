@@ -2510,6 +2510,7 @@ function tkMarkdown(el, text, web) {  // 先跳脫（md 內部）再轉 markdown
 }
 TK.dseq = 0; TK.cur = null; TK.dpath = null; TK.dctx = null;
 const TK_STATUSES = [['new', '待確認'], ['need-info', '退回補充'], ['confirmed', '已確認'], ['in-progress', '處理中'], ['waiting', '等待'], ['done', '待驗收'], ['closed', '已結案'], ['rejected', '不處理']].map(([key, name]) => ({key, name}));
+const TK_TYPES = {feature: '需求', bug: '問題', other: '其他'};  // 從「我的待辦」開啟時沒有專案的 ticket_context
 // target 可以是本機專案路徑，或「gitlab:<專案編號>」（我的待辦裡不在專案清單的單）；ctx 沒有時用目前角色與固定的狀態名稱
 function tkOpenAt(target, iid, ctx, msg, opts) {
   TK.dpath = target; TK.dctx = ctx || {role: S.settings.role, statuses: TK_STATUSES, web_url: ''};
@@ -2523,10 +2524,12 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   $('tkdOpen').hidden = true; $('tkdChat').hidden = true; if (!$('tkDetailDlg').open) $('tkDetailDlg').showModal();
   let r; try { r = await api().ticket_detail(path, iid); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
   if (!$('tkDetailDlg').open || path !== TK.dpath || my !== TK.dseq) return;
-  const kept = opts ? (opts.keepText || opts.noteText || '') : '';
+  const kept = opts ? (opts.keepText || opts.noteText || '') : '', editKeep = opts?.editKeep;
   if (r.error) {  // 重讀失敗：仍顯示原本的訊息，並保留使用者打的字（唯讀框可複製）
     $('tkdTitle').textContent = tkNo(iid, TK.dctx); const p = tkEl('p', 'gl-err', '⚠ ' + r.error); $('tkdBody').append(p);
-    tkdShowMsg(msg); if (kept) tkdKeepBox(kept, '重新讀取失敗，你剛才打的留言在下面，可以複製：');
+    tkdShowMsg(msg);
+    if (editKeep) tkdKeepBox(editKeep.desc, '重新讀取失敗，你剛才編輯的說明在下面，可以複製：');
+    else if (kept) tkdKeepBox(kept, '重新讀取失敗，你剛才打的留言在下面，可以複製：');
     return;
   }
   TK.cur = {iid: r.iid, r};
@@ -2551,7 +2554,9 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   $('tkdChat').hidden = false; $('tkdChat').disabled = remote;
   $('tkdChat').title = remote ? '這個專案不在 App 的專案清單，無法在對話中討論' : '把這張單的內容帶進 AI 對話（下一則訊息附上，不會自動送出）';
   tkdActions(r); tkdShowMsg(msg);
-  if (opts && opts.noteText !== undefined) tkdOpenForm('comment', null, opts.noteText);
+  if (editKeep) {  // 編輯時衝突或狀態已變：還能編輯就帶回剛才的內容，否則把說明放在唯讀框
+    if (r.editable) tkdOpenForm('edit', null, editKeep); else tkdKeepBox(editKeep.desc, '這張單已不能在 App 編輯內容，你剛才編輯的說明在下面，可以複製：');
+  } else if (opts && opts.noteText !== undefined) tkdOpenForm('comment', null, opts.noteText);
   else if (kept) {  // 衝突／狀態已改後重讀：同一個動作還在就帶回該動作的表單，否則改成留言框或唯讀框
     const a = opts.actionId && (r.actions || []).find(x => x.id === opts.actionId);
     if (a) tkdOpenForm('action', a, kept);
@@ -2599,9 +2604,10 @@ function tkdShowMsg(m) {
 function tkdActions(r) {
   const row = $('tkdActs'); row.innerHTML = '';
   for (const a of tkSortActs(r.actions || [])) { const b = tkBtn(a.name, () => tkdOpenForm('action', a), 'tk-actb'); b.dataset.act = a.id; row.append(b); }
+  if (r.editable) { const e = tkBtn('編輯內容…', () => tkdOpenForm('edit')); e.id = 'tkdEditBtn'; e.style.marginLeft = 'auto'; row.append(e); }
   if (r.state !== 'closed') {
     const g = tkBtn('指派…', () => tkdOpenForm('assign')), c = tkBtn('留言…', () => tkdOpenForm('comment'));
-    g.id = 'tkdAssignBtn'; c.id = 'tkdCommentBtn'; g.style.marginLeft = 'auto'; row.append(g, c);
+    g.id = 'tkdAssignBtn'; c.id = 'tkdCommentBtn'; if (!r.editable) g.style.marginLeft = 'auto'; row.append(g, c);
   }
 }
 function tkdCloseForm() { if (TK.pickClear) { TK.pickClear(); TK.pickClear = null; } const f = $('tkdForm'); f.innerHTML = ''; f.hidden = true; }
@@ -2627,10 +2633,34 @@ function tkPicker(onPick) {  // 可搜尋的成員清單：輸入停 300ms 再�
   TK.pickClear = () => { clearTimeout(timer); seq++; };
   box.append(q, st, list); load(); return box;
 }
-function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment
+function tkdEditForm(box, r, keep) {  // 編輯內容（設計 13.17）：標題、類型、說明；keep = 衝突重讀前使用者打的內容
+  box.append(tkEl('h4', '', '編輯內容'));
+  if (r.block_missing) box.append(tkEl('div', 'tk-reason', '說明最後的程式資料區塊讀不到（可能在 GitLab 網頁上改過），儲存時會依標籤重建。'));
+  const err = tkEl('div', 'gl-err'); err.hidden = true;
+  const sel = tkEl('select'); sel.id = 'tkdEditKind'; sel.add(new Option('請選擇類型', ''));
+  for (const [k, n] of Object.entries(TK.dctx?.types || TK_TYPES)) sel.add(new Option(n, k));
+  const title = tkEl('input'); title.id = 'tkdEditTitle'; title.maxLength = 255; title.autocomplete = 'off';
+  const ta = tkEl('textarea'); ta.id = 'tkdEditDesc'; ta.rows = 10; ta.maxLength = 50000;
+  sel.value = keep ? keep.kind : (r.type || ''); title.value = keep ? keep.title : r.title; ta.value = keep ? keep.desc : (r.description || '');
+  const lab = (t, el) => { const l = tkEl('label', '', t); l.append(el); return l; };
+  box.append(lab('類型', sel), lab('標題（必填，最多 255 字）', title), lab('說明', ta),
+             tkEl('div', 'mute', '附件連結請保留在說明中；要加新附件請到 GitLab 上傳。按「儲存」才會寫到 GitLab，修改紀錄留在 GitLab 的說明歷史。'));
+  let send = null;
+  const refresh = () => { send.disabled = TK.sending || !sel.value || !title.value.trim(); };
+  send = tkBtn('儲存', () => {
+    if (send.disabled) return;
+    const v = {kind: sel.value, title: title.value, desc: ta.value};
+    tkdSubmit((p, i) => api().ticket_edit(p, i, v.title, v.kind, v.desc, r.updated_at), {err, send, refresh, edit: v, board: true, label: '儲存'});
+  }, 'primary'); send.id = 'tkdSend';
+  sel.onchange = refresh; title.oninput = refresh;
+  const cancel = tkBtn('取消', () => { if (!TK.sending) tkdCloseForm(); }); cancel.id = 'tkdCancel';
+  const row = tkEl('div', 'btnrow'); row.append(send, cancel); box.append(row, err); refresh(); title.focus();
+}
+function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment | edit
   const r = TK.cur?.r; if (!r || TK.sending) return;
   if (TK.pickClear) { TK.pickClear(); TK.pickClear = null; }
   const box = $('tkdForm'); box.innerHTML = ''; box.hidden = false;
+  if (kind === 'edit') { tkdEditForm(box, r, preText); box.scrollIntoView({block: 'nearest'}); return; }
   const req = kind === 'comment' || (kind === 'action' && act.comment === 'required');
   box.append(tkEl('h4', '', kind === 'assign' ? '指派負責人' : kind === 'comment' ? '留言' : act.name));
   const err = tkEl('div', 'gl-err'); err.hidden = true;
@@ -2676,12 +2706,12 @@ function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment
 async function tkdSubmit(call, ui) {
   if (TK.sending || !TK.cur) return;
   const path = TK.dpath, iid = TK.cur.iid;
-  TK.sending = true; $('tkdFs').disabled = true; ui.err.hidden = true; if (ui.send) ui.send.textContent = '送出中…';
+  TK.sending = true; $('tkdFs').disabled = true; ui.err.hidden = true; if (ui.send) ui.send.textContent = (ui.label || '送出') + '中…';
   let r; try { r = await call(path, iid); } catch (e) { r = {error: `送出失敗：${e}`, kind: 'error'}; }
-  finally { TK.sending = false; $('tkdFs').disabled = false; if (ui.send) { ui.send.textContent = '送出'; ui.refresh(); } }
+  finally { TK.sending = false; $('tkdFs').disabled = false; if (ui.send) { ui.send.textContent = ui.label || '送出'; ui.refresh(); } }
   if (path !== TK.dpath || !$('tkDetailDlg').open || TK.cur?.iid !== iid) return;
   if (r.error) {
-    if (['conflict', 'invalid_action', 'not_ticket', 'not_found'].includes(r.kind)) { tkdCloseForm(); return openTicket(iid, {text: '⚠ ' + r.error, bad: true}, {keepText: ui.text || '', actionId: ui.actionId}); }
+    if (['conflict', 'invalid_action', 'not_ticket', 'not_found'].includes(r.kind)) { tkdCloseForm(); return openTicket(iid, {text: '⚠ ' + r.error, bad: true}, {keepText: ui.text || '', actionId: ui.actionId, editKeep: ui.edit}); }
     ui.err.hidden = false; ui.err.innerHTML = ''; ui.err.append(document.createTextNode('⚠ ' + r.error));  // 其他錯誤：保留文字，可以再送
     if (glAuthKind(r.kind)) ui.err.append(document.createElement('br'), tkBtn('連線設定', () => openGitlab(true, r.error)));
     return;
@@ -2690,7 +2720,7 @@ async function tkdSubmit(call, ui) {
   if (ui.board && TK.dpath === TK.path) tkBoard();
   todoLoad(true);
   if (r.note_error) return openTicket(iid, {text: '⚠ ' + r.note_error, bad: true, auth: !!r.unauthorized}, {noteText: ui.text || ''});  // 狀態已改：留言留在框內，改為只送留言
-  openTicket(iid, {text: '已完成'});
+  openTicket(iid, {text: r.changed === false ? '內容沒有變更' : '已完成'});
 }
 
 // ---------- AI 登入狀態與引導 ----------

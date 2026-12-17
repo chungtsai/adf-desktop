@@ -148,9 +148,7 @@ def body(description: str, uploads_md: list[str], kind: str, role: str, app_vers
         parts.append(desc)
     if uploads_md:
         parts.append("附件\n\n" + "\n".join(uploads_md))
-    block = json.dumps({"format": 1, "type": kind, "from": role, "app": app_version},
-                       ensure_ascii=False, separators=(",", ":"))
-    parts.append(f"<!-- adf-desktop:ticket {block} -->")
+    parts.append(_block_line({"format": 1, "type": kind, "from": role, "app": app_version}))
     return "\n\n".join(parts)
 
 
@@ -279,6 +277,24 @@ def board(base: str, token: str, pid: str, now: datetime | None = None) -> dict:
 
 # ── 詳細 ──────────────────────────────────────────────
 
+def _block_of(text: str) -> dict | None:
+    """說明最後一行的結構區塊（JSON 物件）；不是最後一行或讀不到時 None（中間的同樣字樣視為一般文字）。"""
+    lines = (text or "").rstrip().split("\n")
+    m = re.match(r"^<!-- adf-desktop:ticket (\{.*\}) -->$", lines[-1].strip()) if lines else None
+    if not m:
+        return None
+    try:
+        d = json.loads(m.group(1))
+    except (ValueError, RecursionError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def _block_line(meta: dict) -> str:
+    block = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).replace("-->", "--\\u003e")
+    return f"<!-- adf-desktop:ticket {block} -->"
+
+
 def _strip_block(text: str) -> str:
     lines = (text or "").rstrip().split("\n")
     if lines and _BLOCK.match(lines[-1].strip()):
@@ -314,7 +330,10 @@ def detail(base: str, token: str, pid: str, iid: int) -> dict:
     labels, status, _r, state, acts = _view(issue)
     anomaly = state == "closed" and status is not None and status not in _FINAL
     assignees = issue.get("assignees") or []
+    kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::") and x[len("adf-type::"):] in TYPES]
     return {"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status, "labels": labels,
+            "type": kinds[0] if len(kinds) == 1 else "", "editable": _editable(status, state),
+            "block_missing": _block_of(issue.get("description") or "") is None,
             "description": _strip_block(issue.get("description") or ""), "web_url": issue.get("web_url", ""),
             "state": state, "assignee": _person_obj(assignees[0]) if assignees else None,
             "author": _person(issue.get("author")), "updated_at": issue.get("updated_at", ""),
@@ -468,6 +487,63 @@ def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at:
         if err:
             return {"ok": True, "note_error": err}
     return {"ok": True}
+
+
+# ── 編輯單的內容（設計 13.17）──────────────────────────
+
+TITLE_MAX = 255
+DESC_MAX = 50000
+EDIT_STATUSES = ("new", "need-info")
+EDIT_STATE_MSG = "只有待確認、退回補充的單可以編輯內容，已重新載入"
+
+
+def _editable(status: str | None, state: str) -> bool:
+    return state != "closed" and status in EDIT_STATUSES
+
+
+def edit(base: str, token: str, pid: str, iid: int, title: str, kind: str, description: str,
+         seen_updated_at: str, app_version: str) -> dict:
+    """改標題、類型、說明（確認前）。結構區塊沿用說明最後一行的那個，只改 type；讀不到時依標籤重建。
+    類型是互斥群組：同一次更新加上新值、移除其他 adf-type 值。"""
+    title = (title or "").strip() if isinstance(title, str) else ""
+    if not title:
+        raise gitlab.GitLabError("invalid", "請填寫標題")
+    if len(title) > TITLE_MAX:
+        raise gitlab.GitLabError("invalid", f"標題不可超過 {TITLE_MAX} 個字")
+    if kind not in TYPES:
+        raise gitlab.GitLabError("invalid", "請選擇類型")
+    if not isinstance(description, str) or len(description) > DESC_MAX:
+        raise gitlab.GitLabError("invalid", f"說明不可超過 {DESC_MAX} 個字")
+    issue = _issue(base, token, pid, iid)
+    if (issue.get("updated_at") or "") != (seen_updated_at or ""):
+        raise gitlab.GitLabError("conflict", CONFLICT_MSG)
+    labels, status, _reason, state, _acts = _view(issue)
+    if not _editable(status, state):
+        raise gitlab.GitLabError("invalid_action", EDIT_STATE_MSG)
+    old_desc = issue.get("description") or ""
+    meta = _block_of(old_desc)
+    rebuilt = meta is None
+    if rebuilt:  # 有人在 GitLab 網頁改壞或刪掉結構區塊：依標籤重建
+        froms = [x[len("adf-from::"):] for x in labels if x.startswith("adf-from::")]
+        meta = {"format": 1, "from": froms[0] if len(froms) == 1 and froms[0] in FROM_ROLES else "other", "app": app_version}
+    meta = {**meta, "type": kind}
+    text = description.replace("\r\n", "\n").replace("\r", "\n").strip()
+    new_desc = "\n\n".join([x for x in (text, _block_line(meta)) if x])
+    put: dict = {}
+    if title != (issue.get("title") or ""):
+        put["title"] = title
+    if new_desc != old_desc:
+        put["description"] = new_desc
+    old_types = [x for x in labels if x.startswith("adf-type::") and x != f"adf-type::{kind}"]
+    if old_types or f"adf-type::{kind}" not in labels:
+        if any(r["result"] == "forbidden" for r in ensure_labels(base, token, pid, [f"adf-type::{kind}"])):
+            raise gitlab.GitLabError("labels", LABEL_MSG)
+        put["add_labels"] = f"adf-type::{kind}"
+        if old_types:
+            put["remove_labels"] = ",".join(old_types)
+    if put:
+        gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
+    return {"ok": True, "changed": bool(put), "rebuilt": rebuilt and "description" in put}
 
 
 def members(base: str, token: str, pid: str, query: str) -> list[dict]:
