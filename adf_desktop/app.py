@@ -766,6 +766,18 @@ class Api:
             return self._ticket_bad("議題編號不正確")
         return self._ticket_item(path, lambda b, t, p: tickets.detail(b, t, p, iid))
 
+    def ticket_chat_context(self, path: str, iid: int) -> dict:
+        """在對話中討論（設計 13.15）：重新讀取單的內容，組成帶進對話的資料區塊；只接受本機專案（不接受 gitlab:<id>）。"""
+        if not isinstance(path, str) or path.startswith("gitlab:"):
+            return {"error": "這個專案不在 App 的專案清單，無法在對話中討論", "kind": "not_local"}
+        iid = self._ticket_iid(iid)
+        if iid is None:
+            return self._ticket_bad("議題編號不正確")
+        def run(base, token, pid):
+            d = tickets.detail(base, token, pid, iid)
+            return {"ok": True, "iid": d.get("iid"), "title": d.get("title", ""), "text": tickets.chat_block(d, pid)}
+        return self._ticket_item(path, run)
+
     def ticket_act(self, path: str, iid: int, action: str, seen_updated_at: str, comment: str = "",
                    assignee_id=None, to_status=None) -> dict:
         n = self._ticket_iid(iid)

@@ -451,6 +451,17 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             " notes: document.querySelectorAll('#tkdNotes .tk-note-i').length,"
             " links: [...document.querySelectorAll('#tkdBody a')].map(a => a.textContent + (a.classList.contains('blocked') ? '(blocked)' : '') + (a.hasAttribute('href') ? '(href)' : '')).join(' | '),"
             " open_button: !document.getElementById('tkdOpen').hidden, status: document.querySelector('#tkdMeta .tk-st').textContent})"))
+        # ── 在對話中討論（設計 13.15）：帶入、提示、輸入框；按「不要帶入」取消，不實際送出 ──
+        js("document.getElementById('input').value = ''; document.getElementById('tkdChat').click()")
+        r["chat_ready"] = _wait(w, "!document.getElementById('tkDetailDlg').open && !!chatOf(current).ticket", 20)
+        r["chat_checks"] = json.loads(js(
+            "JSON.stringify((()=>{const t=chatOf(current).ticket||{text:''}; return {iid: t.iid,"
+            " block: t.text.includes('<adf-desktop-ticket project='), ends: (t.text.match(/<\\/adf-desktop-ticket>/g)||[]).length,"
+            " notice: [...document.querySelectorAll('.chat.on .notice')].some(n => n.textContent.includes('議題單 #13')),"
+            " input: document.getElementById('input').value}})())"))
+        js("[...document.querySelectorAll('.chat.on .notice button.link')].filter(b => b.textContent === '不要帶入').pop().click();"
+           " document.getElementById('input').value = ''")
+        r["chat_cancelled"] = js("chatOf(current).ticket === null")
         js("document.getElementById('tkdClose').click()")
         # ── 詳細視窗的處理按鈕（steps.ticket_actions）──
         if actions is not None:
@@ -502,6 +513,8 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and r["submitted"] and r["form_closed"] and r["total_after"] == 14 and r["new_column_after"] == 3
             and r["detail_open"] and d["xss"] and d["imgs"] == 0 and d["scripts"] == 0 and d["body_literal"] and d["note_literal"]
             and d["title_literal"] and d["bold_in_title"] == 0 and d["notes"] == 1 and d["open_button"]
+            and r["chat_ready"] and r["chat_checks"]["iid"] == 13 and r["chat_checks"]["block"] and r["chat_checks"]["ends"] == 1
+            and r["chat_checks"]["notice"] and r["chat_checks"]["input"] == "請協助我處理議題單 #13：" and r["chat_cancelled"]
             and all(ok(v) for x in r["layout"].values() for v in x.values()))
     except Exception as e:  # noqa: BLE001
         r["error"] = f"{type(e).__name__}: {e}"

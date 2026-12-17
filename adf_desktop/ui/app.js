@@ -361,10 +361,11 @@ function addBot(path, text, noclip) {
   if (noclip) d.classList.add('noclip'); else clipControls(d, path);
   chatOf(path).log.push({who: 'AI', text}); return d;
 }
-function addUser(path, text, bg) {
+function addUser(path, text, bg, tk) {
   chatOf(path).lastUser = text; const d = addEl(path, 'msg user', text);
+  if (tk) { const n = document.createElement('small'); n.className = 'bgnote'; n.textContent = `＋ 議題單 #${tk.iid}`; d.appendChild(n); }
   if (bg) { const n = document.createElement('small'); n.className = 'bgnote'; n.textContent = `＋ 背景：${bg.n} 則釘選補充詞`; d.appendChild(n); }
-  chatOf(path).log.push({who: S.settings.user_name || '我', text: bg ? bg.text + '\n\n' + text : text});
+  chatOf(path).log.push({who: S.settings.user_name || '我', text: [tk?.text, bg?.text, text].filter(Boolean).join('\n\n')});
 }
 function notice(path, text) { addEl(path, 'notice', text); chatOf(path).log.push({who: '系統', text}); }
 
@@ -374,11 +375,14 @@ async function send(text) {
   if (updating[current]) { notice(current, '正在安裝或更新 ADF，完成後才能送出訊息。'); return; }
   const isSkill = /^\/adf-[A-Za-z0-9_-]+(\s|$)/.test(text.trim());
   const bg = isSkill ? null : c.background;  // 呼叫 Skill 時 / 要在最前面，不併入背景補充詞
-  addUser(current, text, bg); c.botMsg = null;
+  const tk = isSkill ? null : c.ticket;      // 議題單內容（設計 13.15）同樣不併入 Skill 訊息
+  addUser(current, text, bg, tk); c.botMsg = null;
   if (isSkill && c.background) notice(current, '釘選的補充詞改在下一則訊息帶入');
+  if (isSkill && c.ticket) notice(current, `議題單 #${c.ticket.iid} 的內容改在下一則訊息帶入`);
   c.busy = true; renderProjects(); setState('thinking');
-  const r = await api().send(current, bg ? bg.text + '\n\n---\n\n' + text : text);
+  const r = await api().send(current, [tk?.text, bg?.text, text].filter(Boolean).join('\n\n---\n\n'));
   if (r.ok && bg) c.background = null;
+  if (r.ok && tk && c.ticket === tk) c.ticket = null;
   if (r.auth) {
     c.busy = false; renderProjects(); setState('idle');
     notice(current, '這則訊息還沒送出：目前選的 AI 尚未登入。登入後可以一鍵重新送出。');
@@ -1942,7 +1946,7 @@ $('btnNew').onclick = async () => {
     if (!ok) return;
     if ($('newBg').checked) bg = backgroundOf(pinned);
   }
-  await api().new_conversation(path); const c = chatOf(path); c.el.innerHTML = ''; c.log = []; c.background = bg;
+  await api().new_conversation(path); const c = chatOf(path); c.el.innerHTML = ''; c.log = []; c.background = bg; c.ticket = null;
   welcome(S.projects.find(x => x.path === path));
   if (bg) backgroundNotice(path, bg);
 };
@@ -2439,7 +2443,7 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   const my = ++TK.dseq; TK.cur = null;
   $('tkdTitle').textContent = `#${iid} 讀取中…`; $('tkdMeta').innerHTML = ''; $('tkdBody').innerHTML = ''; $('tkdNotes').innerHTML = '';
   $('tkdActs').innerHTML = ''; tkdCloseForm(); tkdShowMsg(null);
-  $('tkdOpen').hidden = true; if (!$('tkDetailDlg').open) $('tkDetailDlg').showModal();
+  $('tkdOpen').hidden = true; $('tkdChat').hidden = true; if (!$('tkDetailDlg').open) $('tkDetailDlg').showModal();
   let r; try { r = await api().ticket_detail(path, iid); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
   if (!$('tkDetailDlg').open || path !== TK.dpath || my !== TK.dseq) return;
   const kept = opts ? (opts.keepText || opts.noteText || '') : '';
@@ -2466,6 +2470,9 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   }
   if (!(r.notes || []).length) notes.append(tkEl('p', 'mute', '（沒有留言）'));
   if (r.web_url) { $('tkdOpen').hidden = false; $('tkdOpen').onclick = () => api().open_external(r.web_url); }
+  const remote = path.startsWith('gitlab:');  // 不在 App 專案清單的單：沒有本機專案可以對話（設計 13.15）
+  $('tkdChat').hidden = false; $('tkdChat').disabled = remote;
+  $('tkdChat').title = remote ? '這個專案不在 App 的專案清單，無法在對話中討論' : '把這張單的內容帶進 AI 對話（下一則訊息附上，不會自動送出）';
   tkdActions(r); tkdShowMsg(msg);
   if (opts && opts.noteText !== undefined) tkdOpenForm('comment', null, opts.noteText);
   else if (kept) {  // 衝突／狀態已改後重讀：同一個動作還在就帶回該動作的表單，否則改成留言框或唯讀框
@@ -2476,6 +2483,28 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   }
 }
 $('tkdClose').onclick = () => { if (!TK.sending) $('tkDetailDlg').close(); };
+// 在對話中討論（設計 13.15）：重新讀取 → 關閉視窗 → 切到該專案 → 下一則訊息附上資料區塊；不自動送出
+$('tkdChat').onclick = async () => {
+  const path = TK.dpath, iid = TK.cur?.iid, my = TK.dseq;
+  if (!path || !iid || TK.sending || path.startsWith('gitlab:')) return;
+  $('tkdChat').disabled = true;
+  let r; try { r = await api().ticket_chat_context(path, iid); } catch (e) { r = {error: `讀取失敗：${e}`}; }
+  $('tkdChat').disabled = false;
+  if (!$('tkDetailDlg').open || path !== TK.dpath || my !== TK.dseq) return;
+  if (r.error) { tkdShowMsg({text: '⚠ ' + r.error, bad: true, auth: r.kind === 'unauthorized'}); return; }
+  if (!S.projects.some(p => p.path === path)) { tkdShowMsg({text: '⚠ 這個專案不在 App 的專案清單，無法在對話中討論', bad: true}); return; }
+  $('tkDetailDlg').close();
+  if (current !== path) { await selectProject(path); if (current !== path) return; }
+  const c = chatOf(path); c.ticket = {text: r.text, iid: r.iid, title: r.title};
+  ticketNotice(path, c.ticket);
+  if (!$('input').value.trim()) bringToChat(`請協助我處理議題單 #${r.iid}：`); else $('input').focus();
+};
+function ticketNotice(path, tk) {
+  const n = addEl(path, 'notice', `下一則訊息會附上議題單 #${tk.iid}（${tk.title}）的內容。`);
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'link'; b.textContent = '不要帶入';
+  b.onclick = () => { const c = chatOf(path); if (c.ticket === tk) c.ticket = null; n.textContent = `已取消帶入議題單 #${tk.iid}。`; };
+  n.append(' ', b);
+}
 $('tkDetailDlg').addEventListener('cancel', ev => { if (TK.sending) ev.preventDefault(); });
 
 // 詳細視窗的處理按鈕（設計 13.12.3）：動作按鈕、留言框、指派。所有寫入都由按鈕觸發；GitLab 來的文字一律 textContent。
