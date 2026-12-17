@@ -198,22 +198,39 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
 
+    REPORT_FALLBACK_NOTICE = "這個版本的報表只能檢視；更新資料請在對話中呼叫 adf-report，或更新 ADF"
+
+    def _open_target(self, target: str, title: str, external: bool) -> None:
+        """target 是網址、檔案 URI（視窗）或檔案路徑（系統開啟）。"""
+        if external:
+            opener = "open" if sys.platform == "darwin" else ("xdg-open" if sys.platform.startswith("linux") else None)
+            if opener:
+                subprocess.Popen([opener, target])
+            elif target.startswith("http"):
+                import webbrowser
+                webbrowser.open(target)
+            else:
+                os.startfile(target)  # type: ignore[attr-defined]  # Windows
+        else:
+            webview.create_window(title, url=target, width=1280, height=860)
+
     def open_report(self, path: str, external: bool = False) -> dict:
         info = self._project(path)
+        title = f"進度報表－{info['name']}"
+        try:
+            url = proj.open_report_server(info)
+        except Exception as e:  # noqa: BLE001
+            detail = str(e)
+        else:
+            self._open_target(url, title, external)
+            return {"ok": True, "url": url, "live": True}
         out = self._store.dir / "cache" / f"report-{hashlib.sha1(path.encode()).hexdigest()[:12]}.html"
         try:
             proj.export_report(info, out)
         except Exception as e:  # noqa: BLE001
             return {"error": str(e)}
-        if external:
-            opener = "open" if sys.platform == "darwin" else ("xdg-open" if sys.platform.startswith("linux") else None)
-            if opener:
-                subprocess.Popen([opener, str(out)])
-            else:
-                os.startfile(str(out))  # type: ignore[attr-defined]  # Windows
-        else:
-            webview.create_window(f"進度報表－{info['name']}", url=out.as_uri(), width=1280, height=860)
-        return {"ok": True, "file": str(out)}
+        self._open_target(out.as_uri() if not external else str(out), title, external)
+        return {"ok": True, "file": str(out), "live": False, "notice": self.REPORT_FALLBACK_NOTICE, "detail": detail}
 
     def glossary(self, path: str) -> dict:
         return self._gloss(path)

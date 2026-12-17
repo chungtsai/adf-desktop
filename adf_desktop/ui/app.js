@@ -573,9 +573,11 @@ async function toggleNodes(path, m, d, keep) {
   else if (t.shallow) box.insertAdjacentHTML('beforeend', '<p class="mute">淺層 clone：只保留部分歷史，較早完成的節點無法確定時間。</p>');
 }
 async function openReport(external) {
-  notice(current, '正在產生報表網頁（report.mjs --out，離線單檔）…');
+  notice(current, '正在開啟報表（report.mjs open）…');
   const r = await api().open_report(current, external);
-  if (r.error) notice(current, '⚠ 報表產生失敗：' + r.error);
+  if (r.error) return notice(current, '⚠ 報表開啟失敗：' + r.error);
+  if (r.live) notice(current, '已開啟報表。報表中的「更新資料」會在專案的 .adf/reports/snapshots/ 建立快照。');
+  else notice(current, '⚠ ' + (r.notice || '這個版本的報表只能檢視') + (r.detail ? '（' + r.detail + '）' : ''));
 }
 
 // ---------- 待確認 ----------

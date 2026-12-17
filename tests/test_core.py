@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -938,3 +939,107 @@ class ChangesAndGuessTest(unittest.TestCase):
                         os.environ.pop("ADF_DESKTOP_HOME", None)
                     else:
                         os.environ["ADF_DESKTOP_HOME"] = old
+
+
+FAKE_REPORT_MJS = r"""
+import fs from 'fs';
+const m = process.env.FAKE_REPORT_MODE;
+const out = (s) => process.stdout.write(s + '\n');
+if (m === 'url') {
+  out('ADF 進度報表：http://127.0.0.1:51234/?t=abc#m/M1');
+  out('在網頁上按「更新資料」會重新計算並存到 .adf/reports/snapshots/；閒置 30 分鐘後伺服器自動結束。');
+} else if (m === 'reuse') {
+  out('沿用已在執行的報表伺服器。');
+  out('ADF 進度報表：http://127.0.0.1:51234/?t=abc');
+} else if (m === 'fail') {
+  console.error('無法執行：CI 環境不啟動本機伺服器');
+  process.exit(2);
+} else if (m === 'hang') {
+  fs.writeFileSync(process.env.FAKE_REPORT_PID, String(process.pid));
+  setInterval(() => {}, 1000);
+}
+"""
+
+
+class ReportServerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        scripts = root / ".claude/skills/adf-project-install/scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "report.mjs").write_text(FAKE_REPORT_MJS, encoding="utf-8")
+        (root / "modules").mkdir()
+        self.info = {"path": str(root), "name": "p", "state": "installed", "skills_dir": ".claude/skills",
+                     "module_root": "."}
+        self.pidfile = str(root / "pid.txt")
+        patcher = unittest.mock.patch.dict(os.environ, {"FAKE_REPORT_PID": self.pidfile})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def mode(self, m):
+        os.environ["FAKE_REPORT_MODE"] = m
+
+    def test_open_url_parsed(self):
+        self.mode("url")
+        self.assertEqual(proj.open_report_server(self.info), "http://127.0.0.1:51234/?t=abc#m/M1")
+
+    def test_open_reuses_output_url(self):
+        self.mode("reuse")
+        self.assertEqual(proj.open_report_server(self.info), "http://127.0.0.1:51234/?t=abc")
+
+    def test_open_failure_raises(self):
+        self.mode("fail")
+        with self.assertRaises(RuntimeError) as cm:
+            proj.open_report_server(self.info)
+        self.assertIn("無法執行", str(cm.exception))
+
+    @staticmethod
+    def _alive(pid):
+        if os.name == "nt":  # os.kill(pid, 0) 在 Windows 會直接結束行程，改用 tasklist
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+            return str(pid) in out
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def test_open_timeout(self):
+        self.mode("hang")
+        with self.assertRaises(RuntimeError):
+            proj.open_report_server(self.info, timeout=6)
+        self.assertTrue(Path(self.pidfile).exists(), "假的 report.mjs 應已啟動")
+        pid = int(Path(self.pidfile).read_text())
+        for _ in range(30):
+            if not self._alive(pid):
+                break
+            time.sleep(0.2)
+        else:
+            self.fail("逾時後 open 行程沒有被結束")
+
+    def test_api_falls_back_to_offline(self):
+        from adf_desktop.app import Api
+        from adf_desktop.config import Store
+        api = Api(Store())
+        api._project = lambda path: self.info  # type: ignore[method-assign]
+        out = Path(self.tmp.name) / "report.html"
+
+        def fake_export(info, out_file):
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_text("<html></html>", encoding="utf-8")
+            return out_file
+
+        with unittest.mock.patch.object(proj, "open_report_server", side_effect=RuntimeError("無法執行：x")), \
+                unittest.mock.patch.object(proj, "export_report", side_effect=fake_export), \
+                unittest.mock.patch("adf_desktop.app.webview.create_window") as cw:
+            r = api.open_report(self.tmp.name)
+        self.assertIs(r["live"], False)
+        self.assertIn("adf-report", r["notice"])
+        self.assertIn("無法執行", r["detail"])
+        cw.assert_called_once()
+        with unittest.mock.patch.object(proj, "open_report_server", return_value="http://127.0.0.1:1/?t=z"), \
+                unittest.mock.patch("adf_desktop.app.webview.create_window") as cw:
+            r = api.open_report(self.tmp.name)
+        self.assertEqual((r["live"], r["url"]), (True, "http://127.0.0.1:1/?t=z"))
+        self.assertEqual(cw.call_args.kwargs["url"], "http://127.0.0.1:1/?t=z")

@@ -6,8 +6,11 @@ App 不另抄規則，ADF 升版時跟著專案的版本走。
 from __future__ import annotations
 
 import json
+import queue
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from . import gitops
@@ -207,6 +210,59 @@ def export_report(info: dict, out_file: Path) -> Path:
     if p.returncode != 0 or not out_file.exists():
         raise RuntimeError((p.stderr or p.stdout)[-800:] or "匯出報表失敗")
     return out_file
+
+REPORT_URL = re.compile(r"http://127\.0\.0\.1:\d+/\?t=[^\s#]+(?:#\S*)?")
+
+
+def open_report_server(info: dict, timeout: float = 30) -> str:
+    """執行 report.mjs open --no-open --idle 30，回傳報表網址（可在網頁上按「更新資料」）。
+
+    沿用專案已在執行的伺服器或由 report.mjs 另外啟動；App 不結束伺服器（閒置自動結束）。
+    失敗、逾時或沒有網址時 raise RuntimeError，並結束自己啟動的 open 行程。
+    """
+    if info.get("state") != "installed" or not info.get("module_root"):
+        raise RuntimeError("這個專案還沒有安裝 ADF 或找不到 modules/ 目錄")
+    root = str(Path(info["path"]) / info["module_root"])
+    proc = subprocess.Popen(["node", str(_script(info, "report.mjs")), root, "open", "--no-open", "--idle", "30"],
+                            cwd=info["path"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                            **gitops.NO_WINDOW)
+    lines: queue.Queue = queue.Queue()
+
+    def pump() -> None:
+        try:
+            for ln in proc.stdout:  # type: ignore[union-attr]
+                lines.put(ln)
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    seen: list[str] = []
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise RuntimeError(("".join(seen)[-800:].strip() + "\n" if seen else "") + f"{timeout:g} 秒內沒有取得報表網址")
+            try:
+                ln = lines.get(timeout=min(left, 0.5))
+            except queue.Empty:
+                continue
+            if ln is None:  # 輸出結束：行程已結束且沒有網址
+                code = proc.wait()
+                raise RuntimeError("".join(seen)[-800:].strip() or f"report.mjs 結束碼 {code}，沒有取得報表網址")
+            seen.append(ln)
+            m = REPORT_URL.search(ln)
+            if m:
+                return m.group(0)
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
 
 
 _GLOSSARY_JS = r"""
