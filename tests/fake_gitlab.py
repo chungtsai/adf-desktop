@@ -38,6 +38,7 @@ class FakeGitLab:
         self.upload_fail: dict[str, int] = {}  # 檔名 -> 回應的 HTTP 狀態（302 帶 Location）
         self.now = "2026-12-10T00:00:00Z"   # 新建 Issue 的 created_at／updated_at
         self.puts: list[dict] = []          # 收到的 PUT issues/:iid 本文（含 iid）
+        self.todos: list[dict] = []         # GitLab 待辦：{id, iid, action_name, state}（目標是 g/p1 的議題 iid）
         self.note_fail = False              # True 時 POST notes 回 500
         self.note_unauthorized = False      # True 時 POST notes 回 401
         self.members: list[dict] = [        # members/all 的成員
@@ -171,6 +172,8 @@ class FakeGitLab:
                             items = [i for i in items if i["state"] == "closed"]
                         want = [x for x in (q.get("labels") or [""])[0].split(",") if x]
                         items = [i for i in items if all(w in i["labels"] for w in want)]
+                        if (q.get("assignee_id") or [""])[0] == "None":
+                            items = [i for i in items if not i.get("assignees")]
                         ua = (q.get("updated_after") or [""])[0]
                         if ua:
                             items = [i for i in items if i["updated_at"] > ua]
@@ -295,14 +298,29 @@ class FakeGitLab:
                 if u.path == "/api/v4/personal_access_tokens/self":
                     return self._send(200, {"name": "ADF Desktop", "scopes": fake.scopes,
                                             "expires_at": fake.expires_at, "active": True})
-                if u.path == "/api/v4/issues":  # 全站、指派給目前 token 使用者（wang.xm）的議題；project_id 預設 1（g/p1）
-                    if (q.get("scope") or [""])[0] != "assigned_to_me":
+                if u.path == "/api/v4/todos":  # 目前使用者的 GitLab 待辦（只支援 type=Issue、state）
+                    st = (q.get("state") or ["pending"])[0]
+                    out = []
+                    for t in fake.todos:
+                        issue = next((i for i in fake.issues if i["iid"] == t["iid"]), None)
+                        if issue is None or (st != "all" and t.get("state", "pending") != st):
+                            continue
+                        pid = issue.get("project_id", 1)
+                        out.append({"id": t["id"], "action_name": t["action_name"], "target_type": "Issue", "state": t.get("state", "pending"),
+                                    "project": {"id": pid, "path_with_namespace": f"g/p{pid}"},
+                                    "target": {**issue, "project_id": pid, "references": {"full": f"g/p{pid}#{issue['iid']}"}}})
+                    return self._paged(out, q)
+                if u.path == "/api/v4/issues":  # 全站、指派給目前 token 使用者（wang.xm）或由他建立的議題；project_id 預設 1（g/p1）
+                    scope = (q.get("scope") or [""])[0]
+                    if scope not in ("assigned_to_me", "created_by_me"):
                         return self._send(200, [])
                     want = [x for x in (q.get("labels") or [""])[0].split(",") if x]
                     st = (q.get("state") or ["all"])[0]
                     out = []
                     for i in fake.issues:
-                        if not any(a.get("username") == "wang.xm" for a in i.get("assignees") or []):
+                        if scope == "assigned_to_me" and not any(a.get("username") == "wang.xm" for a in i.get("assignees") or []):
+                            continue
+                        if scope == "created_by_me" and (i.get("author") or {}).get("username") != "wang.xm":
                             continue
                         if st in ("opened", "closed") and i["state"] != st:
                             continue

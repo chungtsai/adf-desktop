@@ -522,9 +522,16 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .todo.stale .todo-n { background:#999; }
 .todo-list { max-height:60vh; overflow-y:auto; display:flex; flex-direction:column; gap:4px; margin:8px 0; }
 .todo-row { display:block; width:100%; text-align:left; }
-.todo-row .t2 { font-weight:600; }
+#todoNote { white-space:pre-line; }
+.todo-g h4 { margin:8px 0 4px; font-size:13px; }
+.todo-empty { margin:0 0 4px; font-size:12px; }
+.todo-row.unread .t2 { font-weight:700; }
+.todo-dot { color:#d9534f; }
+.todo-row.unconfirmed { opacity:.6; }
+.todo-row .tag { margin-left:6px; }
 .push-follow { margin-top:10px; border-top:1px solid var(--line, #ddd); padding-top:8px; }
 .push-follow .pf-item { margin:6px 0; }
 .push-follow .pf-item .btnrow { margin-top:4px; }
 #tkdForm label:has(#tkdEditKind), #tkdForm label:has(#tkdEditTitle), #tkdForm label:has(#tkdEditDesc) { display:flex; flex-direction:column; gap:2px; }
 #tkdEditTitle { width:100%; box-sizing:border-box; }
+.todo-n[hidden] { display:none; }

@@ -333,6 +333,7 @@ def detail(base: str, token: str, pid: str, iid: int) -> dict:
     kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::") and x[len("adf-type::"):] in TYPES]
     return {"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status, "labels": labels,
             "type": kinds[0] if len(kinds) == 1 else "", "editable": _editable(status, state),
+            "project_path": _project_path_of(issue),
             "block_missing": _block_of(issue.get("description") or "") is None,
             "description": _strip_block(issue.get("description") or ""), "web_url": issue.get("web_url", ""),
             "state": state, "assignee": _person_obj(assignees[0]) if assignees else None,

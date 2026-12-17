@@ -2133,7 +2133,7 @@ $('glTest').onclick = async () => {
     d.textContent = `${s.ok ? '✓' : '✗'} ${s.step}${s.detail ? '：' + s.detail : ''}`; out.appendChild(d);
   }
 };
-$('glDisconnect').onclick = async () => { TODO.gen++; TODO.again = false; await api().gitlab_disconnect(); TODO.configured = false; TODO.count = 0; TODO.items = []; todoPaint(); await glStatus(); glErr(''); glShow(true); };
+$('glDisconnect').onclick = async () => { TODO.gen++; TODO.again = false; await api().gitlab_disconnect(); TODO.configured = false; TODO.count = 0; TODO.unread = 0; TODO.groups = []; TODO.errors = []; todoPaint(); await glStatus(); glErr(''); glShow(true); };
 
 let pushPath = null;
 async function openPush(path) {
@@ -2193,39 +2193,72 @@ async function pushFollow(path, x) {
     d.append(row); box.append(d);
   }
 }
-// ---------- 我的待辦（設計 13.14.4）----------
-const TODO = {count: 0, items: [], stale: false, last: 0, loading: false, configured: false, gen: 0, again: false};
+// ---------- 收件匣（設計 13.7.3、13.18；原「我的待辦」）----------
+// 依角色分組；未讀 = 單的 updated_at 比上次看過時新（後端 inbox.json）。點一列開詳細視窗（後端同時記為已讀）。
+const TODO = {groups: [], unread: 0, count: 0, errors: [], stale: false, last: 0, loading: false, configured: false, gen: 0, again: false};
+const TODO_FOCUS_MS = 3 * 60 * 1000, TODO_BLUR_MS = 10 * 60 * 1000;
 async function todoLoad(force) {
   if (TODO.loading) { if (force) TODO.again = true; return; } if (!force && Date.now() - TODO.last < 60000) return;
   TODO.loading = true; const gen = TODO.gen;
-  let r; try { r = await api().my_todos(); } catch (e) { r = {error: String(e)}; } finally { TODO.loading = false; }
+  let r; try { r = await api().inbox(); } catch (e) { r = {error: String(e)}; } finally { TODO.loading = false; }
   if (TODO.again) { TODO.again = false; setTimeout(() => todoLoad(true), 0); }
   if (gen !== TODO.gen) return;  // 中斷連線後才回來的舊結果不採用
   TODO.last = Date.now();
-  if (r.error) { TODO.stale = true; if (r.unauthorized) glStatus(); }  // 失敗：保留上次的數字，改灰色，不跳視窗；token 失效時更新側邊的「重新設定」提示
-  else { TODO.configured = !!r.configured; TODO.items = r.items || []; TODO.count = r.count || 0; TODO.stale = false; }
+  if (r.error) { TODO.stale = true; if (r.unauthorized) glStatus(); }  // 失敗：保留上次的結果，改灰色，不跳視窗；token 失效時更新側邊的「重新設定」提示
+  else { TODO.configured = !!r.configured; TODO.groups = r.groups || []; TODO.unread = r.unread || 0; TODO.count = r.count || 0; TODO.errors = r.errors || []; TODO.stale = false; }
   todoPaint();
 }
+function todoRecount() {  // 本機標為已讀後重算（同一張單可能出現在多個分組）
+  const keys = new Set();
+  for (const g of TODO.groups) { g.unread = g.items.filter(x => x.unread).length; g.items.forEach(x => { if (x.unread) keys.add(x.key); }); }
+  TODO.unread = keys.size;
+}
 function todoPaint() {
-  const b = $('btnTodo'); b.hidden = !TODO.configured || TODO.count <= 0;
-  $('todoN').textContent = String(TODO.count); b.classList.toggle('stale', TODO.stale);
-  b.title = TODO.stale ? '上次查詢失敗，顯示的是先前的數字' : '指派給我、還沒關閉的議題單';
+  const b = $('btnTodo'); b.hidden = !TODO.configured;
+  $('todoN').textContent = String(TODO.unread); $('todoN').hidden = TODO.unread <= 0; b.classList.toggle('stale', TODO.stale);
+  b.title = TODO.stale ? '上次查詢失敗，顯示的是先前的結果' : `議題單收件匣：${TODO.count} 張，未讀 ${TODO.unread} 張`;
   if ($('todoDlg').open) todoList();
 }
 function todoList() {
-  const box = $('todoList'); box.innerHTML = ''; $('todoNote').hidden = !TODO.stale;
-  $('todoNote').textContent = '上次查詢失敗，顯示的是先前的結果。';
-  if (!TODO.items.length) box.append(tkEl('p', 'mute', '目前沒有指派給你的議題單'));
-  for (const it of TODO.items) {
-    const b = tkEl('button', 'todo-row'); b.type = 'button'; b.dataset.iid = it.iid; b.dataset.pid = it.project_id;
-    b.append(tkEl('div', 't1 mute', `${it.project_path || '專案 ' + it.project_id} #${it.iid}・${it.status_text}・${fmtTime(it.updated_at)}`), tkEl('div', 't2', it.title));
-    b.onclick = () => { $('todoDlg').close(); tkOpenAt(`gitlab:${it.project_id}`, it.iid, null); };
-    box.append(b);
+  const box = $('todoList'); box.innerHTML = '';
+  const notes = [...(TODO.stale ? ['上次查詢失敗，顯示的是先前的結果。'] : []), ...TODO.errors.map(e => '⚠ ' + e)];
+  $('todoNote').hidden = !notes.length; $('todoNote').textContent = notes.join('\n');
+  $('todoAllRead').disabled = !TODO.unread;
+  for (const g of TODO.groups) {
+    const sec = tkEl('section', 'todo-g'); sec.dataset.group = g.key;
+    sec.append(tkEl('h4', '', `${g.name}（${g.items.length}${g.unread ? `，未讀 ${g.unread}` : ''}）`));
+    if (!g.items.length) sec.append(tkEl('p', 'mute todo-empty', '沒有'));
+    for (const it of g.items) {
+      const b = tkEl('button', 'todo-row' + (it.unread ? ' unread' : '') + (it.unconfirmed ? ' unconfirmed' : '')); b.type = 'button';
+      b.dataset.iid = it.iid; b.dataset.pid = it.project_id; b.dataset.key = it.key;
+      const t1 = tkEl('div', 't1 mute', `${it.project_path || '專案 ' + it.project_id} #${it.iid}・${it.status_text}${it.state === 'closed' ? '（已關閉）' : ''}・${fmtTime(it.updated_at)}`);
+      if (it.unread) t1.prepend(tkEl('span', 'todo-dot', '● 新 '));
+      const t2 = tkEl('div', 't2', it.title);
+      if (it.unconfirmed) t2.append(tkEl('span', 'tag gray', '尚未確認'));
+      b.append(t1, t2);
+      if (it.unconfirmed) b.title = '這張單還沒確認，確認後才能開始處理';
+      b.onclick = () => {
+        for (const x of TODO.groups.flatMap(gg => gg.items)) if (x.key === it.key) x.unread = false;
+        todoRecount(); todoPaint();
+        $('todoDlg').close(); tkOpenAt(`gitlab:${it.project_id}`, it.iid, null);
+      };
+      sec.append(b);
+    }
+    box.append(sec);
   }
 }
-$('btnTodo').onclick = () => { todoList(); $('todoDlg').showModal(); };
+$('btnTodo').onclick = () => { todoList(); $('todoDlg').showModal(); todoLoad(false); };
 $('todoClose').onclick = () => $('todoDlg').close();
-setInterval(() => todoLoad(true), 5 * 60 * 1000);
+$('todoAllRead').onclick = async () => {
+  const items = TODO.groups.flatMap(g => g.items).filter(x => x.unread).map(x => ({key: x.key, updated_at: x.updated_at}));
+  if (!items.length) return;
+  let r; try { r = await api().inbox_seen(items); } catch (e) { r = {ok: false}; }
+  if (!r.ok) return;
+  for (const x of TODO.groups.flatMap(g => g.items)) x.unread = false;
+  todoRecount(); todoPaint();
+};
+// 視窗有焦點時每 3 分鐘、沒有焦點時每 10 分鐘查一次；切回 App 時（距上次超過 1 分鐘）立即查
+setInterval(() => { if (Date.now() - TODO.last >= (document.hasFocus() ? TODO_FOCUS_MS : TODO_BLUR_MS)) todoLoad(true); }, 30 * 1000);
 window.addEventListener('focus', () => todoLoad(false));
 
 // ---------- 議題單（設計 13.11.2–13.11.3）----------
@@ -2510,8 +2543,8 @@ function tkMarkdown(el, text, web) {  // 先跳脫（md 內部）再轉 markdown
 }
 TK.dseq = 0; TK.cur = null; TK.dpath = null; TK.dctx = null;
 const TK_STATUSES = [['new', '待確認'], ['need-info', '退回補充'], ['confirmed', '已確認'], ['in-progress', '處理中'], ['waiting', '等待'], ['done', '待驗收'], ['closed', '已結案'], ['rejected', '不處理']].map(([key, name]) => ({key, name}));
-const TK_TYPES = {feature: '需求', bug: '問題', other: '其他'};  // 從「我的待辦」開啟時沒有專案的 ticket_context
-// target 可以是本機專案路徑，或「gitlab:<專案編號>」（我的待辦裡不在專案清單的單）；ctx 沒有時用目前角色與固定的狀態名稱
+const TK_TYPES = {feature: '需求', bug: '問題', other: '其他'};  // 從收件匣開啟時沒有專案的 ticket_context
+// target 可以是本機專案路徑，或「gitlab:<專案編號>」（收件匣裡不在專案清單的單）；ctx 沒有時用目前角色與固定的狀態名稱
 function tkOpenAt(target, iid, ctx, msg, opts) {
   TK.dpath = target; TK.dctx = ctx || {role: S.settings.role, statuses: TK_STATUSES, web_url: ''};
   return openTicket(iid, msg, opts);

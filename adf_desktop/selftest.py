@@ -315,24 +315,39 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
 
 
 def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
-    """我的待辦：建一張單指派給目前的使用者（wang.xm，成員編號 1）→ 數字與清單 → 點一列開詳細視窗；
+    """收件匣（設計 13.18）：先查一次建立未讀基準 → 建一張單指派給目前的使用者（wang.xm，成員編號 1）→ 未讀數、
+    「指派給我」分組與「尚未確認」→ 點一列開詳細視窗、變成已讀（重查後仍是已讀）；
     推送後：以合成的推送結果呼叫 pushFollow（假 GitLab 不收 git push），檢查議題單與建議按鈕、預設留言。"""
     js = w.evaluate_js
     t.pop("skipped", None)
     f.pop("skipped", None)
+    loaded = "(()=>{const n=TODO.last; return () => TODO.last > n && !TODO.loading})()"
+    js(f"window.__todoDone = {loaded}; todoLoad(true)")
+    _wait(w, "window.__todoDone()", 30)
+    t["unread_before"] = js("TODO.unread")
     made = api.ticket_create(path, "feature", "自測待辦", "", [])
     iid = made["iid"]
+    row = f"document.querySelector('#todoList section[data-group=assigned] .todo-row[data-iid=\"{iid}\"]')"
     try:
         api.ticket_assign(path, iid, 1)
-        js("todoLoad(true)")
-        t["count"] = _wait(w, "(()=>{const b=document.getElementById('btnTodo'); return !b.hidden && b.querySelector('#todoN').textContent})()", 30)
+        js(f"window.__todoDone = {loaded}; todoLoad(true)")
+        _wait(w, "window.__todoDone()", 30)
+        t["count"] = js("(()=>{const b=document.getElementById('btnTodo'); return !b.hidden && !document.getElementById('todoN').hidden && document.getElementById('todoN').textContent})()")
+        t["button_text"] = js("document.getElementById('btnTodo').textContent")
         js("document.getElementById('btnTodo').click()")
         t["list_open"] = _wait(w, "document.getElementById('todoDlg').open && document.querySelectorAll('#todoList .todo-row').length", 10)
-        t["row_text"] = js(f"(document.querySelector('#todoList .todo-row[data-iid=\"{iid}\"]')||{{}}).innerText")
-        js(f"document.querySelector('#todoList .todo-row[data-iid=\"{iid}\"]').click()")
+        t["groups"] = js("[...document.querySelectorAll('#todoList section')].map(x => x.dataset.group).join(',')")
+        t["row_text"] = js(f"({row}||{{}}).innerText")
+        t["row_class"] = js(f"({row}||{{}}).className")
+        js(f"{row}.click()")
         t["detail"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.getElementById('tkdTitle').textContent.includes('自測待辦') && document.getElementById('tkdTitle').textContent", 20)
         t["detail_acts"] = js("[...document.querySelectorAll('#tkdActs button')].map(b => b.textContent).join('｜')")
+        t["read_local"] = js(f"!TODO.groups.flatMap(g => g.items).some(x => x.iid === {iid} && x.unread)")
         js("document.getElementById('tkdClose').click()")
+        js(f"window.__todoDone = {loaded}; todoLoad(true)")
+        _wait(w, "window.__todoDone()", 30)
+        t["read_after_reload"] = js(f"TODO.groups.flatMap(g => g.items).filter(x => x.iid === {iid}).length > 0"
+                                    f" && !TODO.groups.flatMap(g => g.items).some(x => x.iid === {iid} && x.unread)")
         # 推送後
         js("document.getElementById('pushDlg').showModal()")
         js(f"pushFollow({json.dumps(path)}, {{count: 2, branch: 'main', pushed: [{{short: 'abc1234'}}, {{short: 'def5678'}}], refs: [{iid}]}})")
@@ -344,8 +359,12 @@ def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
         js("['tkDetailDlg', 'pushDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
     finally:
         api.ticket_assign(path, iid, None)
-    t["pass"] = bool(t["count"] == "1" and t["list_open"] and f"#{iid}" in (t["row_text"] or "") and "自測待辦" in (t["row_text"] or "")
-                     and "待確認" in (t["row_text"] or "") and t["detail"] and "確認" in t["detail_acts"])
+    t["pass"] = bool(t["count"] and int(t["count"]) == t["unread_before"] + 1 and t["button_text"].startswith("收件匣")
+                     and t["list_open"] and t["groups"] == "assigned,mentioned,created"
+                     and f"#{iid}" in (t["row_text"] or "") and "自測待辦" in (t["row_text"] or "") and "待確認" in (t["row_text"] or "")
+                     and "尚未確認" in (t["row_text"] or "") and "● 新" in (t["row_text"] or "")
+                     and "unread" in (t["row_class"] or "") and "unconfirmed" in (t["row_class"] or "")
+                     and t["detail"] and "確認" in t["detail_acts"] and t["read_local"] and t["read_after_reload"])
     f["pass"] = bool("待確認" in (f["item"] or "") and "確認" in f["buttons"] and "完成，請驗收" not in f["buttons"]
                      and f["form_text"] == "已推送 main 的 2 個提交：abc1234、def5678" and f["no_write"])
 

@@ -22,7 +22,7 @@ from pathlib import Path
 
 import webview
 
-from . import auth, clips, files, gitlab, gitops, project as proj, prompts, responses, tickets, tools, updater, versions
+from . import auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, tickets, tools, updater, versions
 from .agents import AgentRunner, make_agent
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from . import config
@@ -783,7 +783,11 @@ class Api:
         iid = self._ticket_iid(iid)
         if iid is None:
             return self._ticket_bad("議題編號不正確")
-        return self._ticket_item(path, lambda b, t, p: tickets.detail(b, t, p, iid))
+        def run(base, token, pid):
+            d = tickets.detail(base, token, pid, iid)
+            self._inbox_seen(base, inbox._key(d.get("project_path") or "", pid, d.get("iid")), d.get("updated_at") or "")
+            return d
+        return self._ticket_item(path, run)
 
     def ticket_chat_context(self, path: str, iid: int) -> dict:
         """在對話中討論（設計 13.15）：重新讀取單的內容，組成帶進對話的資料區塊；只接受本機專案（不接受 gitlab:<id>）。"""
@@ -843,6 +847,76 @@ class Api:
         if not isinstance(body, str):
             return self._ticket_bad("留言內容不正確")
         return self._ticket_item(path, lambda b, t, p: tickets.comment(b, t, p, n, body))
+
+    # ---- 收件匣（設計 13.18）----
+    def _inbox_load(self) -> dict:
+        d = config.load_json(self._store.dir / "inbox.json", {})
+        return d if isinstance(d, dict) else {}
+
+    def _inbox_save(self, d: dict) -> None:
+        try:
+            config.save_json(self._store.dir / "inbox.json", d)
+        except OSError:  # 已讀位置寫不進去不影響畫面
+            pass
+
+    def _inbox_seen(self, base: str, key: str, updated_at: str) -> None:
+        d = self._inbox_load()
+        cur = d.get(base) if isinstance(d.get(base), dict) else None
+        if cur is None:  # 這台 GitLab 還沒查過收件匣：第一次查時會建立基準
+            return
+        d[base] = inbox.mark_seen(cur, key, updated_at)
+        self._inbox_save(d)
+
+    def inbox(self) -> dict:
+        """收件匣：依角色的分組與未讀數；沒有 GitLab 設定時 configured=False。"""
+        try:
+            base, token = gitlab.connected(self._store.settings)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                return {"error": gitlab.INVALID_MSG, "unauthorized": True}
+            return {"configured": False, "groups": [], "unread": 0, "count": 0}
+        except Exception as e:  # noqa: BLE001
+            return {"error": self._redact_obj(str(e)) or type(e).__name__}
+        role = self._store.settings.get("role") or ""
+        pids: list[str] = []
+        if set(inbox.groups_for(role)) - set(inbox.BASE_GROUPS):
+            for p in self._store.projects:
+                try:
+                    pid = gitlab.project_path(base, gitops.remote_url(p["path"]))
+                except Exception:  # noqa: BLE001  單一專案讀不到 origin 就略過
+                    pid = None
+                if pid:
+                    pids.append(pid)
+        try:
+            res = inbox.collect(base, token, role, pids)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                gitlab.mark_invalid(base)
+                return {"error": gitlab.INVALID_MSG, "unauthorized": True}
+            return {"error": self._redact_obj(e.message)}
+        except Exception as e:  # noqa: BLE001  pywebview 不該收到例外
+            return {"error": self._redact_obj(str(e)) or type(e).__name__}
+        d = self._inbox_load()
+        res, d[base] = inbox.mark_unread(res, d.get(base) if isinstance(d.get(base), dict) else None)
+        self._inbox_save(d)
+        return self._redact_obj({"configured": True, **res})
+
+    def inbox_seen(self, items: list) -> dict:
+        """標為已讀：items = [{key, updated_at}]（「全部標為已讀」或點開一列）。"""
+        if not isinstance(items, list) or len(items) > inbox.SEEN_MAX:
+            return self._ticket_bad("參數不正確")
+        try:
+            base, _token = gitlab.connected(self._store.settings)
+        except Exception:  # noqa: BLE001
+            return {"ok": False}
+        d = self._inbox_load()
+        cur = d.get(base) if isinstance(d.get(base), dict) else {}
+        for x in items:
+            if isinstance(x, dict):
+                cur = inbox.mark_seen(cur, x.get("key"), x.get("updated_at"))
+        d[base] = cur
+        self._inbox_save(d)
+        return {"ok": True}
 
     def my_todos(self) -> dict:
         """指派給我的未關閉議題單（全站）；沒有 GitLab 設定時 configured=False。"""

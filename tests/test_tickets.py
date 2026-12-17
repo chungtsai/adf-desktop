@@ -1469,3 +1469,118 @@ class ApiEditTest(_ApiMixin, TicketsBase):
             with self.subTest(args=args):
                 self.assertEqual(self.api.ticket_edit(self.proj, *args)["kind"], "invalid")
         self.assertIn("找不到這張議題單", self.api.ticket_edit(self.proj, 99, "t", "bug", "d", "")["error"])
+
+
+class InboxTest(_ApiMixin, TicketsBase):
+    """收件匣的分組、未讀與已讀（設計 13.18）。"""
+
+    def setUp(self):
+        super().setUp()
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from adf_desktop import inbox
+        self.inbox = inbox
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.proj = str(Path(td.name) / "repo")
+        subprocess.run(["git", "init", "-q", self.proj], check=True)
+        subprocess.run(["git", "-C", self.proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        self.api = self.make_api()
+        self.api._store.add_project(self.proj)
+        self.addCleanup(self.api._store.remove_project, self.proj)
+        me = {"username": "wang.xm", "name": "王小明"}
+        other = {"username": "lee.dh", "name": "李大華"}
+        mk = self.make_issue
+        mk(1, ["adf::ticket", "adf-status::in-progress"], assignees=[WANG], author=other, updated="2026-12-05T00:00:00Z")
+        mk(2, ["adf::ticket", "adf-status::new"], assignees=[WANG], author=other, updated="2026-12-06T00:00:00Z")   # 尚未確認
+        mk(3, ["adf::ticket", "adf-status::need-info"], author=me, updated="2026-12-04T00:00:00Z")                  # 我提出的、待確認
+        mk(4, ["adf::ticket", "adf-status::confirmed"], author=other, updated="2026-12-03T00:00:00Z")               # 待分派
+        mk(5, ["adf::ticket", "adf-status::confirmed"], assignees=[LEE], author=other)                             # 已指派：不是待分派
+        mk(6, ["adf::ticket", "adf-status::in-progress"], "closed", author=other, updated=self.recent())           # 異常關閉
+        mk(7, ["adf::ticket", "adf-status::closed"], "closed", author=other, updated=self.recent())                # 正常結案
+        mk(8, ["adf::ticket", "adf-status::waiting"], author=other, updated="2026-12-02T00:00:00Z")                # 提到我
+        mk(9, ["bug"], author=me)                                                                                   # 不是議題單
+        mk(10, ["adf::ticket", "adf-status::new"], "closed", author=other)                                         # 提到我但已關閉
+        self.fake.todos = [{"id": 1, "iid": 8, "action_name": "mentioned"}, {"id": 2, "iid": 2, "action_name": "directly_addressed"},
+                           {"id": 3, "iid": 10, "action_name": "mentioned"}, {"id": 4, "iid": 9, "action_name": "mentioned"},
+                           {"id": 5, "iid": 1, "action_name": "assigned"}, {"id": 6, "iid": 3, "action_name": "mentioned", "state": "done"}]
+
+    @staticmethod
+    def recent():
+        from datetime import timedelta
+        return (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def groups(self, r):
+        return {g["key"]: [x["iid"] for x in g["items"]] for g in r["groups"]}
+
+    def test_groups_by_role(self):
+        self.api._store.update_settings({"role": "pm"})
+        r = self.api.inbox()
+        self.assertTrue(r["configured"])
+        self.assertEqual(self.groups(r), {"assigned": [1, 2], "mentioned": [2, 8], "created": [3], "pending": [2, 3],
+                                          "unassigned": [4], "anomaly": [6, 10]})  # #10：已關閉但仍是待確認
+        assigned = r["groups"][0]["items"]
+        self.assertEqual([x["unconfirmed"] for x in assigned], [False, True])  # 尚未確認排最後
+        self.assertEqual(assigned[0]["key"], "g/p1#1")
+        self.assertEqual(r["errors"], [])
+        self.api._store.update_settings({"role": "sa"})
+        self.assertEqual(list(self.groups(self.api.inbox())), ["assigned", "mentioned", "created", "pending"])
+        self.api._store.update_settings({"role": "dev"})
+        n = len(self.fake.requests)
+        self.assertEqual(list(self.groups(self.api.inbox())), ["assigned", "mentioned", "created"])
+        self.assertFalse([x for x in self.fake.requests[n:] if x.path.startswith("/api/v4/projects/")])  # 工程師不逐專案查
+        self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))
+
+    def test_unread_baseline_and_seen(self):
+        self.api._store.update_settings({"role": "dev"})
+        r = self.api.inbox()
+        self.assertEqual((r["unread"], r["count"]), (0, 4))  # 第一次查：全部當已讀作為基準
+        self.fake.issues[0]["updated_at"] = "2026-12-20T00:00:00Z"  # #1 有新消息
+        self.make_issue(11, ["adf::ticket", "adf-status::new"], author={"username": "wang.xm", "name": "王小明"},
+                        updated="2026-12-01T00:00:00Z")  # 新出現的單
+        r = self.api.inbox()
+        unread = {x["iid"] for g in r["groups"] for x in g["items"] if x["unread"]}
+        self.assertEqual((r["unread"], unread), (2, {1, 11}))
+        self.assertEqual({g["key"]: g["unread"] for g in r["groups"]}, {"assigned": 1, "mentioned": 0, "created": 1})
+        self.api.ticket_detail(self.proj, 1)  # 開詳細視窗就算看過
+        self.assertTrue(self.api.inbox_seen([{"key": "g/p1#11", "updated_at": "2026-12-01T00:00:00Z"},
+                                             {"key": 5, "updated_at": "x"}, "bad"])["ok"])
+        self.assertEqual(self.api.inbox()["unread"], 0)
+        self.assertEqual(self.api.inbox_seen("x")["kind"], "invalid")
+
+    def test_project_error_isolated_and_unauthorized(self):
+        self.api._store.update_settings({"role": "pm"})
+        other = self.make_api_repo(f"{self.fake.url}/g/missing.git")
+        self.api._store.add_project(other)
+        self.addCleanup(self.api._store.remove_project, other)
+        r = self.api.inbox()
+        self.assertTrue(r["configured"])
+        self.assertTrue(any(e.startswith("g/missing：") for e in r["errors"]), r["errors"])
+        self.assertEqual(self.groups(r)["unassigned"], [4])
+        self.fake.token = "glpat-other"
+        r = self.api.inbox()
+        self.assertTrue(r["unauthorized"])
+
+    def make_api_repo(self, url):
+        import subprocess
+        d = self.proj + "-2"
+        subprocess.run(["git", "init", "-q", d], check=True)
+        subprocess.run(["git", "-C", d, "remote", "add", "origin", url], check=True)
+        return d
+
+    def test_not_configured(self):
+        gitlab.disconnect(self.api._store.settings)
+        self.assertEqual(self.api.inbox(), {"configured": False, "groups": [], "unread": 0, "count": 0})
+
+    def test_mark_unread_and_trim(self):
+        res = {"groups": [{"key": "assigned", "items": [{"key": "a#1", "updated_at": "2"}]},
+                          {"key": "created", "items": [{"key": "a#1", "updated_at": "2"}, {"key": "a#2", "updated_at": "1"}]}]}
+        out, seen = self.inbox.mark_unread(json.loads(json.dumps(res)), {"a#1": "1"})
+        self.assertEqual((out["unread"], out["count"]), (2, 2))  # 同一張單出現在兩組只算一次
+        self.assertEqual(seen, {"a#1": "1"})
+        self.assertEqual(self.inbox.mark_seen({"a#1": "3"}, "a#1", "2"), {"a#1": "3"})  # 不倒退
+        big = {f"k{i}": f"{i:05d}" for i in range(self.inbox.SEEN_MAX + 5)}
+        t = self.inbox.trim(big)
+        self.assertEqual(len(t), self.inbox.SEEN_MAX)
+        self.assertNotIn("k0", t)

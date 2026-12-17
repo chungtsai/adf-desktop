@@ -1815,3 +1815,36 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **已實作**：`tickets.edit`、`_block_of`、`_block_line`；`detail` 加 `type`、`editable`、`block_missing`；`Api.ticket_edit`；詳細視窗「編輯內容…」與表單、衝突時帶回輸入內容。
 - **測試**：`tests.test_tickets` 111 項通過（新增 `EditTest` 10、`ApiEditTest` 1）；畫面自測 `steps.tickets` 的 `edit_*` 與其他步驟全部通過，`console_errors`、`dialogs` 為空。
 - **沒有驗證**：內網 GitLab 實機；Reporter 修改別人建立的 Issue 標題、說明、標籤的權限（13.9 實作前驗證第 3 項）。
+
+### 13.18 收件匣：分組、未讀與自動更新（2026-12-17，DRAFT）
+
+**目的**：13.7.3 收件匣的其他分組與未讀。13.14.4 的「我的待辦」改名為「收件匣」並擴充，不另開入口。
+
+**做法**：
+
+- 左側「收件匣 n」：GitLab 已連線就顯示，n 為**未讀張數**（同一張單出現在多個分組只算一次；0 不顯示數字）。
+- 分組（`inbox.collect`，依角色）：
+
+  | 分組 | 查詢 | 角色 |
+  |---|---|---|
+  | 指派給我 | 全站 `GET /issues?scope=assigned_to_me&state=opened&labels=adf::ticket`；待確認、退回補充的單標「尚未確認」並排在最後 | 所有人 |
+  | 提到我 | `GET /todos?type=Issue&state=pending`，取 `action_name` 為 `mentioned` 或 `directly_addressed`（留言開頭就 @ 人時 GitLab 記為後者）、目標帶 `adf::ticket` 且未關閉的單 | 所有人 |
+  | 我提出的 | 全站 `GET /issues?scope=created_by_me&state=opened&labels=adf::ticket` | 所有人 |
+  | 待確認 | 每個加入 App 的專案：`adf-status::new`、`need-info` 各查一次（`labels` 是 AND） | PM、SA |
+  | 待分派 | 每個專案：`adf-status::confirmed` 且 `assignee_id=None` | PM |
+  | 異常關閉 | 每個專案：`state=closed`、最近 90 天更新，狀態不是 `done`／`closed`／`rejected`（狀態不明的不算） | PM |
+
+  每個查詢最多 5 頁（每頁 100）；逐專案的查詢每輪最多 30 個專案。單一分組或專案查詢失敗（權限、找不到）列在清單上方，不影響其他分組；401 停止並標記 token 失效。工程師、QA、其他角色不逐專案查詢。
+- 未讀（`~/.adf-desktop/inbox.json`，`{GitLab 位址: {"<專案路徑>#<iid>": 看過時的 updated_at}}`）：單的 `updated_at` 比記錄新就是未讀。**這台 GitLab 第一次查時，現有的單全部記為已讀作為基準**（避免第一次就滿是未讀）。開啟詳細視窗（任何入口）就記為看過；在 App 中處理後重讀詳細內容也會記下新的 `updated_at`，所以自己的動作不會變成未讀。「全部標為已讀」記下清單上所有單。每台 GitLab 最多記 3,000 張（超過時留最近更新的）。
+- 自動更新：視窗有焦點時每 3 分鐘、沒有焦點時每 10 分鐘；切回 App（距上次超過 1 分鐘）、連線後、處理議題單後立即查。
+- 「提到我」的項目是 GitLab 的待辦，App 不代為標成完成（不寫 GitLab）；在 GitLab 標為完成或單關閉後就不再出現。
+
+**本段不做**：本機快取與 `updated_after` 增量查詢（13.7.3 的 `gitlab-cache/`）——目前每輪完整查詢，PM 加入很多專案時請求數 ≈ 3 ＋ 4 × 專案數；先觀察內網的負擔再決定。
+
+**測試**：`tests.test_tickets` 的 `InboxTest`（各角色的分組與內容、尚未確認排最後、`directly_addressed`、已關閉與已完成的待辦不列、非議題單不列、異常關閉含「已關閉但仍是待確認」、工程師不逐專案查詢、第一次查的基準、更新後與新出現的單為未讀、開詳細視窗與 `inbox_seen` 後已讀、單一專案錯誤不影響其他、401、未設定、未讀只算一次、已讀位置不倒退、上限裁剪）；畫面自測 `steps.my_todos` 改為收件匣流程（未讀數、分組、「● 新」「尚未確認」、開啟後已讀且重查後仍已讀）。
+
+#### 13.18.1 實作狀態（2026-12-17）
+
+- **已實作**：`adf_desktop/inbox.py`（分組查詢、未讀標記、已讀位置）；`Api.inbox`、`Api.inbox_seen`；`ticket_detail` 記錄看過（`detail` 加 `project_path`）；左側「收件匣」、分組清單、「全部標為已讀」、依焦點的更新頻率；假 GitLab 支援 `/todos`、`scope=created_by_me`、`assignee_id=None`。`Api.my_todos` 保留（測試與相容）。
+- **測試**：`tests.test_tickets` 116 項通過（新增 `InboxTest` 5 項）；畫面自測 `steps.my_todos` 與其他步驟全部通過，`console_errors`、`dialogs` 為空，1360／1040 寬沒有橫向捲動。
+- **沒有驗證**：內網 GitLab 實機（`/todos` 回應格式、`directly_addressed`、`assignee_id=None`）；PM 加入多個專案時的查詢負擔。
