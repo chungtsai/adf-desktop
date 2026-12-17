@@ -235,22 +235,34 @@ def open_report_server(info: dict, timeout: float = 30) -> str:
                 lines.put(ln)
         finally:
             lines.put(None)
+            try:
+                proc.stdout.close()  # type: ignore[union-attr]
+                proc.wait()  # 只在 open 自己結束後回收；在背景執行緒，不擋呼叫端
+            except Exception:  # noqa: BLE001
+                pass
 
     threading.Thread(target=pump, daemon=True).start()
     seen: list[str] = []
+
+    def redact(text: str) -> str:
+        return re.sub(r"([?&]t=)[^\s#&]+", r"\1***", text)
+
     deadline = time.monotonic() + timeout
     try:
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
-                raise RuntimeError(("".join(seen)[-800:].strip() + "\n" if seen else "") + f"{timeout:g} 秒內沒有取得報表網址")
+                raise RuntimeError((redact("".join(seen)[-800:].strip()) + "\n" if seen else "") + f"{timeout:g} 秒內沒有取得報表網址")
             try:
                 ln = lines.get(timeout=min(left, 0.5))
             except queue.Empty:
                 continue
             if ln is None:  # 輸出結束：行程已結束且沒有網址
-                code = proc.wait()
-                raise RuntimeError("".join(seen)[-800:].strip() or f"report.mjs 結束碼 {code}，沒有取得報表網址")
+                try:
+                    code = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    code = None  # 輸出已關閉但行程還在：由外層 kill
+                raise RuntimeError(redact("".join(seen)[-800:].strip()) or f"report.mjs 結束碼 {code}，沒有取得報表網址")
             seen.append(ln)
             m = REPORT_URL.search(ln)
             if m:

@@ -954,6 +954,8 @@ if (m === 'url') {
 } else if (m === 'fail') {
   console.error('無法執行：CI 環境不啟動本機伺服器');
   process.exit(2);
+} else if (m === 'leak') {
+  out('ADF 進度報表：http://localhost:51234/?t=secret123#m/M1');
 } else if (m === 'hang') {
   fs.writeFileSync(process.env.FAKE_REPORT_PID, String(process.pid));
   setInterval(() => {}, 1000);
@@ -987,6 +989,13 @@ class ReportServerTest(unittest.TestCase):
     def test_open_reuses_output_url(self):
         self.mode("reuse")
         self.assertEqual(proj.open_report_server(self.info), "http://127.0.0.1:51234/?t=abc")
+
+    def test_open_error_redacts_token(self):
+        self.mode("leak")
+        with self.assertRaises(RuntimeError) as cm:
+            proj.open_report_server(self.info)
+        self.assertNotIn("secret123", str(cm.exception))
+        self.assertIn("t=***", str(cm.exception))
 
     def test_open_failure_raises(self):
         self.mode("fail")
