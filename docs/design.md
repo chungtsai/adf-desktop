@@ -1704,7 +1704,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 
 - **已實作**：五項全部完成（`c2ab467`／`41a6908` 報表、`94428b0`／`581cfac` Skill、`3682c45`／`be3c6a5` 面板與帶入對話、`14b8c2b`／`10315fe` 我的待辦與推送建議）。
 - **與上文不同或補充的決定**：
-  - **報表（13.14.1）**：`project.open_report_server` 把 stdout／stderr 合併逐行讀，找到網址即回傳，不等 `open` 結束；失敗、逾時或沒有網址時結束自己啟動的行程並退回離線檔，提示文字照 13.14.1。App 從不結束報表伺服器（也沒有另外每 10 分鐘請求 `/api/info`）。錯誤訊息中 `t=` 後的 token 一律遮蔽。
+  - **報表（13.14.1）**：`project.open_report_server` 把 stdout／stderr 合併逐行讀，找到網址即回傳，不等 `open` 結束；失敗、逾時或沒有網址時結束自己啟動的行程並退回離線檔，提示文字照 13.14.1。App 從不結束報表伺服器，也不另外每 10 分鐘請求 `/api/info`：ADF v5.11.0 的報表網頁（`viewer.html`）以 serve 模式開啟時每 60 秒 `POST /api/ping`，伺服器就不會因閒置結束。錯誤訊息中 `t=` 後的 token 一律遮蔽。
   - **Skill（13.14.5）**：實測結論是 Claude 代理維持原樣送 `/<name> <說明>`；ACP 代理由 `prompts.skill_for_acp` 轉成「請使用 ADF Skill `<name>`：<說明>」。以 Skill 開頭的訊息不併入釘選的補充詞（否則 `/` 不在最前面），補充詞留到下一則訊息，並提示「釘選的補充詞改在下一則訊息帶入」。清單沒有依 `roles.json` 篩選（全部列出），最多顯示 12 項；專案沒有 Skill 時按鈕停用。
   - **面板與帶入對話（13.14.2、13.14.3）**：偏好寬度只在拖曳放開時儲存，視窗縮小時只暫時縮小顯示，不覆蓋偏好；`panel_width` 預設 390、設定值夾在 320～2000。預覽中選取的文字在檔案中出現不只一次（或找不到）時不給行號，只引用。
   - **我的待辦與推送（13.14.4）**：`gitlab:<數字>` 形式的路徑只有議題單詳細／處理／指派／留言／成員與 `push_followups` 接受，用來開不在 App 清單中的 GitLab 專案的單；建立、情境、看板、設定等一律拒絕。推送建議排除所有會關閉議題的動作（`accept`、`close_anomaly`、`reject`、`close_open`，即 `state_event=close` 或 `to=closed`），不只是 `done`。預設留言預先填入、可修改，只在按鈕按下時送出。連線成功後立即更新數字，斷線時隱藏，token 失效時顯示「重新設定」提示。
@@ -1718,4 +1718,4 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
   - `/adf-report` 的實際呼叫（有副作用，未測）；ACP 代理（Codex 等）收到「請使用 ADF Skill」文字後的實際表現；`roles.json` 依角色篩選。
   - 對真正的 GitLab 的「我的待辦」與推送建議（依 13.14.7 只用假 GitLab）；全站 `assigned_to_me` 查詢超過 100 筆時的分頁。
   - 面板拖曳、展開與帶入對話在真實滑鼠與非 1344px 螢幕上的操作，只由畫面自測驗證。
-  - 整組 `tests.test_gitlab` 與 `tests.test_core` 全部重跑；`tests.test_core` 在這台 Windows 上另有與本次無關的失敗（symlink 權限 WinError 1314、clone 本機路徑被網址檢查擋下、AcpAgent、ChangesAndGuess）。
+  - 整組 `tests.test_gitlab` 沒有重跑（約 40 分鐘）。`tests.test_core` 在 581cfac（面板與帶入對話之前）與 3682c45（之後）各跑一次，都是同樣 6 項既有 ERROR（`AcpAgentTest`、`ChangesAndGuessTest`、`ChatStyleTest` 的 ACP 項、`LinksAndFilesTest` 3 項，後者是 Windows 建立符號連結需要權限），與本次無關。
