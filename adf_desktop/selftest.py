@@ -881,6 +881,7 @@ def _panel_flow(api, w) -> dict:
     r: dict = {}
     try:
         w.resize(1360, 860)
+        _wait(w, "innerWidth >= 1300", 15)
         time.sleep(0.8)
         pw = "document.getElementById('panel').offsetWidth"
         drag = ("(x => { const h = document.getElementById('panelResize'); const o = {pointerId: 1, button: 0, bubbles: true};"
@@ -965,6 +966,7 @@ def _bring_flow(api, w) -> dict:
         msgs = js("document.querySelectorAll('.chat.on .msg').length")
         js("document.querySelector('[data-tab=git]').click(); loadGit()")
         r["rows"] = _wait(w, "document.querySelectorAll('#tab-git .chg .pick').length", 20)
+        _wait(w, "document.getElementById('gBring')", 20)
         r["button_all"] = js("document.getElementById('gBring').textContent")
         js("document.getElementById('gBring').click()")
         v = js("document.getElementById('input').value")

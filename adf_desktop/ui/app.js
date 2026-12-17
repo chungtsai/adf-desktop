@@ -1569,18 +1569,18 @@ const PANEL_MIN = 320, PANEL_SIDE = 240, PANEL_CHAT_MIN = 360;
 const panelMax = () => Math.max(PANEL_MIN, innerWidth - PANEL_SIDE - PANEL_CHAT_MIN);
 const clampPanel = w => Math.max(PANEL_MIN, Math.min(panelMax(), Math.round(Number.isFinite(Number(w)) && w !== null && w !== '' ? Number(w) : 390)));
 let panelW = 390;  // 想要的寬度（視窗太小時只是暫時縮小顯示，不改掉偏好）
-function applyPanelWidth(w, remember = true) { if (remember) panelW = clampPanel(w); document.documentElement.style.setProperty('--panel-w', clampPanel(panelW) + 'px'); }
+function applyPanelWidth(w, remember = true) { if (remember) { const n = Number(w); panelW = Number.isFinite(n) && w !== null && w !== '' ? Math.max(PANEL_MIN, Math.min(2000, Math.round(n))) : 390; } document.documentElement.style.setProperty('--panel-w', clampPanel(panelW) + 'px'); }
 addEventListener('resize', () => applyPanelWidth(panelW, false));
 (() => {
   const h = $('panelResize');
   h.onpointerdown = ev => {
     if (ev.button !== 0) return;
     ev.preventDefault(); try { h.setPointerCapture(ev.pointerId); } catch (_) { /* 沒有真實指標（自動測試） */ } h.classList.add('drag');
-    h.onpointermove = e => applyPanelWidth(innerWidth - e.clientX);
+    h.onpointermove = e => applyPanelWidth(clampPanel(innerWidth - e.clientX));
     const end = async e => {
       h.onpointermove = h.onpointerup = h.onpointercancel = null; h.classList.remove('drag');
       try { h.releasePointerCapture(e.pointerId); } catch (_) { /* 已釋放 */ }
-      await saveSettings({panel_width: panelW});
+      await saveSettings({panel_width: clampPanel(panelW)});
     };
     h.onpointerup = end; h.onpointercancel = end;
   };
@@ -1616,7 +1616,7 @@ function docSelectionRange(t) {  // → {text, from, to}（行號 1 起算；算
   const full = String(t.draft ?? t.data.text ?? '').replace(/\r\n?/g, '\n');
   const ta = $('docBody').querySelector('textarea.doc-edit');
   const lineAt = pos => full.slice(0, pos).split('\n').length;
-  if (ta && ta.selectionStart !== ta.selectionEnd) {
+  if (ta && document.activeElement === ta && ta.selectionStart !== ta.selectionEnd) {
     const text = ta.value.slice(ta.selectionStart, ta.selectionEnd).replace(/\r\n?/g, '\n');
     return {text, from: lineAt(ta.selectionStart), to: lineAt(ta.selectionEnd - (text.endsWith('\n') ? 1 : 0))};
   }
@@ -1626,13 +1626,15 @@ function docSelectionRange(t) {  // → {text, from, to}（行號 1 起算；算
   const rowOf = n => { const e = n.nodeType === 1 ? n : n.parentElement; return e && e.closest('.ln'); };
   const a = rowOf(sel.anchorNode), b = rowOf(sel.focusNode);
   if (a && b) {  // 原始內容檢視：每行一列，直接用列的行號；跨多行時引用整行
-    const x = Math.min(+a.dataset.n, +b.dataset.n), y = Math.max(+a.dataset.n, +b.dataset.n);
+    let x = +a.dataset.n, y = +b.dataset.n, yOff = sel.focusOffset;  // 三擊整行：焦點落在下一列開頭，不算那一列
+    if (x > y) { [x, y] = [y, x]; yOff = sel.anchorOffset; }
+    if (x !== y && yOff === 0) y -= 1;
     if (x !== y || !text.trim()) text = full.split('\n').slice(x - 1, y).join('\n');
     return text.trim() ? {text, from: x, to: y} : null;
   }
   if (!text.trim()) return null;
   const idx = full.indexOf(text);
-  if (idx < 0) return {text, from: null, to: null};
+  if (idx < 0 || idx !== full.lastIndexOf(text)) return {text, from: null, to: null};  // 找不到或重複出現：不給行號
   return {text, from: lineAt(idx), to: lineAt(idx + text.length)};
 }
 function docBringText(t) {
