@@ -292,6 +292,7 @@ function refreshSkillBtn() {
   const none = !(skillsOf[current] || []).length;
   $('skillBtn').disabled = none; $('skillBtn').title = none ? '這個專案沒有 ADF Skill' : '選擇這個專案的 ADF Skill';
 }
+let skillBlurTimer = null;
 function skillMenuClose() { $('skillMenu').hidden = true; skillShown = []; }
 function skillMenuOpen(q) {
   const m = $('skillMenu'); const all = skillsOf[current] || [];
@@ -308,10 +309,11 @@ function skillMenuOpen(q) {
     d.onmousedown = ev => { ev.preventDefault(); skillPick(s.name); };
     m.appendChild(d);
   });
-  m.hidden = false;
+  clearTimeout(skillBlurTimer); m.hidden = false;
+  const on = m.querySelector('.sk.on'); if (on) on.scrollIntoView({block: 'nearest'});
 }
 function skillPick(name) {
-  const i = $('input'); i.value = '/' + name + ' '; skillMenuClose(); i.focus();
+  const i = $('input'); const draft = i.value; i.value = '/' + name + ' ' + (!draft.trim() || draft.startsWith('/') ? '' : draft); skillMenuClose(); i.focus();
   i.setSelectionRange(i.value.length, i.value.length);
 }
 function skillInputChanged() {
@@ -319,7 +321,7 @@ function skillInputChanged() {
   if (/^\/[^\s]*$/.test(v)) { skillSel = 0; skillMenuOpen(v.slice(1)); } else skillMenuClose();
 }
 function skillKey(ev) {  // 清單開啟時才攔截按鍵；關閉時不影響 Enter 送出
-  if ($('skillMenu').hidden || !skillShown.length || ev.isComposing) return false;
+  if ($('skillMenu').hidden || !skillShown.length || ev.isComposing || ev.keyCode === 229) return false;
   if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
     ev.preventDefault(); skillSel = (skillSel + (ev.key === 'ArrowDown' ? 1 : -1) + skillShown.length) % skillShown.length;
     skillMenuOpen($('input').value.slice(1).trim() && /^\/[^\s]*$/.test($('input').value) ? $('input').value.slice(1) : ''); return true;
@@ -333,7 +335,9 @@ $('skillBtn').onclick = () => {
   skillSel = 0; skillMenuOpen(''); $('input').focus();
 };
 $('input').addEventListener('input', skillInputChanged);
-$('input').addEventListener('blur', () => setTimeout(skillMenuClose, 150));
+$('input').addEventListener('blur', () => { clearTimeout(skillBlurTimer); skillBlurTimer = setTimeout(skillMenuClose, 150); });
+$('skillBtn').onmousedown = ev => ev.preventDefault();  // 不讓輸入框失焦
+$('skillMenu').onmousedown = ev => ev.preventDefault();  // 拖曳捲軸也不失焦
 
 // ---------- 對話 ----------
 function setState(s) {
@@ -362,8 +366,10 @@ async function send(text) {
   if (!current || !text.trim()) return;
   const c = chatOf(current); if (c.busy) return;
   if (updating[current]) { notice(current, '正在安裝或更新 ADF，完成後才能送出訊息。'); return; }
-  const bg = /^\/adf-/.test(text.trim()) ? null : c.background;  // 呼叫 Skill 時 / 要在最前面，不併入背景補充詞
+  const isSkill = /^\/adf-[A-Za-z0-9_-]+(\s|$)/.test(text.trim());
+  const bg = isSkill ? null : c.background;  // 呼叫 Skill 時 / 要在最前面，不併入背景補充詞
   addUser(current, text, bg); c.botMsg = null;
+  if (isSkill && c.background) notice(current, '釘選的補充詞改在下一則訊息帶入');
   c.busy = true; renderProjects(); setState('thinking');
   const r = await api().send(current, bg ? bg.text + '\n\n---\n\n' + text : text);
   if (r.ok && bg) c.background = null;
@@ -858,7 +864,7 @@ function onJob(e) {
   if (e.phase !== 'end') return;
   const path = e.project; delete updating[path];
   if (e.info) { const i = S.projects.findIndex(x => x.path === path); if (i >= 0) S.projects[i] = e.info; }
-  delete versionCache[path]; delete glossaries[path];
+  delete versionCache[path]; delete glossaries[path]; loadSkills(path);
   if (e.kind === 'adf_install') return installEnd(e, mine);
   if (e.ok) {
     updateDone[path] = {tag: e.tag, msg: e.commit_message};
