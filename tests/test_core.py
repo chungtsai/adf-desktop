@@ -204,6 +204,29 @@ class ChatStyleTest(unittest.TestCase):
         self.assertTrue(prompts_sent[2].endswith("三"))
 
 
+class PanelWidthSettingTest(unittest.TestCase):
+    """右側面板寬度（設計 13.14.2）：存入時限制在 320～2000，非數字忽略。"""
+
+    def test_panel_width_clamped(self):
+        from adf_desktop.config import Store
+        with tempfile.TemporaryDirectory() as home:
+            old = os.environ.get("ADF_DESKTOP_HOME")
+            os.environ["ADF_DESKTOP_HOME"] = home
+            try:
+                store = Store()
+                self.assertEqual(store.settings["panel_width"], 390)
+                self.assertEqual(store.update_settings({"panel_width": 500})["panel_width"], 500)
+                self.assertEqual(store.update_settings({"panel_width": 10})["panel_width"], 320)
+                self.assertEqual(store.update_settings({"panel_width": 99999})["panel_width"], 2000)
+                self.assertEqual(store.update_settings({"panel_width": "abc"})["panel_width"], 2000, "非數字不改")
+                self.assertEqual(Store().settings["panel_width"], 2000, "存到設定檔")
+            finally:
+                if old is None:
+                    os.environ.pop("ADF_DESKTOP_HOME", None)
+                else:
+                    os.environ["ADF_DESKTOP_HOME"] = old
+
+
 class ReviewFixesTest(unittest.TestCase):
     """程式碼檢查與驗收發現的問題（設定同時寫入、Module 根目錄、白話下一步、git 邊界情況）。"""
 

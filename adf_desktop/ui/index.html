@@ -64,6 +64,7 @@
 </main>
 
 <section id="panel">
+  <div id="panelResize" title="拖曳調整寬度" role="separator" aria-orientation="vertical"></div>
   <nav class="tabs">
     <button data-tab="status" class="on">進度</button>
     <button data-tab="issues">待確認 <span id="issueCount" class="count"></span></button>
@@ -72,6 +73,7 @@
     <button data-tab="clips">補充詞 <span id="clipCount" class="count soft"></span></button>
     <button data-tab="glossary">詞彙</button>
     <button type="button" id="docTabBtn" hidden title="回到開著的文件">文件 <span id="docCount" class="count doc"></span></button>
+    <button type="button" id="panelExpand" title="展開右側面板，佔滿對話區（Esc 還原）">⤢ 展開</button>
   </nav>
   <div class="tab on" id="tab-status"><p class="mute">選擇專案後顯示。進度、待確認、Git、詞彙都不經 AI、不耗額度。</p></div>
   <div class="tab" id="tab-issues"></div>
@@ -102,6 +104,7 @@
     <button type="button" id="docUndo" title="復原成上一次儲存前的內容" hidden>復原上一版</button>
     <button type="button" id="docReview" title="把這次修改的差異帶進對話，請 AI 檢查" hidden>請 AI 檢查這次修改</button>
     <button type="button" id="docAsk">問 AI 這份文件</button>
+    <button type="button" id="docBring" title="把這個檔案（有選取文字時含行號與內容）帶入對話輸入框，不會自動送出">帶入對話</button>
     <button type="button" id="docSys">用預設程式開啟</button>
     <button type="button" id="docReveal" title="在 Finder／檔案總管中顯示（只顯示位置）">在資料夾中顯示</button>
   </div>

@@ -161,7 +161,9 @@ DEFAULT_SETTINGS = {
     "workspace": str(Path.home() / "ADF-projects"),
     "show_prerelease": False,  # ADF 版本檢查是否列入測試版（-beta／-rc）
     "gitlab_url": "",  # GitLab 位址（環境變數 ADF_DESKTOP_GITLAB_URL 優先），見 gitlab.py
+    "panel_width": 390,  # 右側面板寬度（像素），存入時限制在 PANEL_W_MIN～PANEL_W_MAX
 }
+PANEL_W_MIN, PANEL_W_MAX = 320, 2000
 
 
 class Store:
@@ -188,6 +190,11 @@ class Store:
     def update_settings(self, changes: dict) -> dict:
         with self._lock:
             for k, v in changes.items():
+                if k == "panel_width":
+                    try:
+                        v = max(PANEL_W_MIN, min(PANEL_W_MAX, int(v)))
+                    except (TypeError, ValueError):
+                        continue
                 if k in DEFAULT_SETTINGS:
                     self.settings[k] = v
             save_json(self.dir / "settings.json", self.settings)

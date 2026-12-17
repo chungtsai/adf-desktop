@@ -12,7 +12,7 @@ async function init() {
   S = await api().init_state();
   showEnv();
   for (const [k, v] of Object.entries(S.roles)) $('role').add(new Option(v, k));
-  fillApproval();
+  fillApproval(); applyPanelWidth(S.settings.panel_width);
   $('role').value = S.settings.role; $('userName').value = S.settings.user_name || '';
   markNeedName();
   fillAgents();
@@ -998,7 +998,7 @@ async function loadGit() {
     <div class="btnrow"><button id="gFetch">檢查遠端更新</button><button id="gPull" class="${g.behind ? 'primary' : ''}">拉取最新內容</button></div>
     <p class="mute">「拉取」只做安全的快轉更新；本機有衝突時會停下來，請工程師協助。提交與推送請 AI 協助，每次都會先問你。</p>
     <div id="gNagBox"></div>
-    ${g.change_count ? `<h4 style="margin:12px 0 4px">本次異動（尚未提交 ${g.change_count} 個檔案）</h4><div class="chg-acts"><button type="button" id="gAskAll">請 AI 說明這些變更</button></div><div class="chg-list"></div>` : ''}
+    ${g.change_count ? `<h4 style="margin:12px 0 4px">本次異動（尚未提交 ${g.change_count} 個檔案）</h4><div class="chg-acts"><button type="button" id="gAskAll">請 AI 說明這些變更</button><button type="button" id="gBring" title="把檔案清單放進對話輸入框，不會自動送出">全部帶入</button></div><div class="chg-list"></div>` : ''}
     <div id="gUpd"></div>
     <h4 style="margin:12px 0 4px">最近的提交（誰改了什麼）</h4><div id="commits"></div>`;
   const ud = updateDone[path];
@@ -1033,7 +1033,9 @@ function renderChanges(path, g, list) {
   list.innerHTML = '';
   for (const c of g.files) {
     const row = document.createElement('div'); row.className = 'chg';
-    row.innerHTML = '<span class="tag"></span><span class="nm"></span><button type="button" class="link df">差異</button>';
+    row.innerHTML = '<input type="checkbox" class="pick"><span class="tag"></span><span class="nm"></span><button type="button" class="link df">差異</button>';
+    row.querySelector('.pick').title = '勾選後按「帶入對話」'; row.querySelector('.pick').onchange = () => refreshBringBtn(list);
+    row.querySelector('.pick').dataset.rel = c.rel; row.querySelector('.pick').dataset.code = c.code;
     row.querySelector('.tag').textContent = c.label; row.querySelector('.tag').classList.add(CHG_CLASS[c.code] || 'mod');
     const nm = row.querySelector('.nm'); nm.textContent = c.rel + (c.orig ? `（原：${c.orig}）` : ''); nm.title = c.rel;
     if (c.code === 'D') nm.classList.add('gone');
@@ -1042,6 +1044,10 @@ function renderChanges(path, g, list) {
     list.appendChild(row);
   }
   if (g.change_count > g.files.length) list.insertAdjacentHTML('beforeend', `<p class="mute">只列出前 ${g.files.length} 個。</p>`);
+  $('gBring').onclick = () => {
+    const picked = [...list.querySelectorAll('.pick:checked')], all = [...list.querySelectorAll('.pick')];
+    bringToChat(bringFilesText((picked.length ? picked : all).map(x => ({rel: x.dataset.rel, code: x.dataset.code}))));
+  };
   $('gAskAll').onclick = async () => {
     const b = $('gAskAll'); b.disabled = true; b.textContent = '讀取差異中…';
     const diffs = [];
@@ -1049,6 +1055,11 @@ function renderChanges(path, g, list) {
     b.disabled = false; b.textContent = '請 AI 說明這些變更';
     if (diffs.length) askDiff(diffs); else alert('沒有可以說明的文字差異');
   };
+}
+
+function refreshBringBtn(list) {
+  const n = list.querySelectorAll('.pick:checked').length;
+  $('gBring').textContent = n ? `帶入對話（${n}）` : '全部帶入';
 }
 
 const COMMIT_PROMPT = '請協助我提交目前的變更：\n1. 用 git status 與 git diff 說明每個檔案改了什麼（白話），標出可能不該提交的檔案（暫存檔、個人設定、帳號密碼、大型產出物）。\n' +
@@ -1552,6 +1563,89 @@ $('docReveal').onclick = () => { const t = activeTab(); if (t) api().reveal_in_f
 $('docSave').onclick = () => saveDoc(false);
 $('docUndo').onclick = undoDoc;
 $('docReview').onclick = reviewDoc;
+
+// ---------- 右側面板：寬度、展開（設計 13.14.2） ----------
+const PANEL_MIN = 320, PANEL_SIDE = 240, PANEL_CHAT_MIN = 360;
+const panelMax = () => Math.max(PANEL_MIN, innerWidth - PANEL_SIDE - PANEL_CHAT_MIN);
+const clampPanel = w => Math.max(PANEL_MIN, Math.min(panelMax(), Math.round(Number.isFinite(Number(w)) && w !== null && w !== '' ? Number(w) : 390)));
+let panelW = 390;  // 想要的寬度（視窗太小時只是暫時縮小顯示，不改掉偏好）
+function applyPanelWidth(w, remember = true) { if (remember) panelW = clampPanel(w); document.documentElement.style.setProperty('--panel-w', clampPanel(panelW) + 'px'); }
+addEventListener('resize', () => applyPanelWidth(panelW, false));
+(() => {
+  const h = $('panelResize');
+  h.onpointerdown = ev => {
+    if (ev.button !== 0) return;
+    ev.preventDefault(); try { h.setPointerCapture(ev.pointerId); } catch (_) { /* 沒有真實指標（自動測試） */ } h.classList.add('drag');
+    h.onpointermove = e => applyPanelWidth(innerWidth - e.clientX);
+    const end = async e => {
+      h.onpointermove = h.onpointerup = h.onpointercancel = null; h.classList.remove('drag');
+      try { h.releasePointerCapture(e.pointerId); } catch (_) { /* 已釋放 */ }
+      await saveSettings({panel_width: panelW});
+    };
+    h.onpointerup = end; h.onpointercancel = end;
+  };
+})();
+function setPanelWide(on) {
+  document.body.classList.toggle('panel-wide', on);
+  $('panelExpand').textContent = on ? '⤡ 還原' : '⤢ 展開';
+  $('panelExpand').title = on ? '還原右側面板寬度（Esc）' : '展開右側面板，佔滿對話區（Esc 還原）';
+}
+$('panelExpand').onclick = () => setPanelWide(!document.body.classList.contains('panel-wide'));
+document.addEventListener('keydown', ev => {
+  // 不搶其他 Esc：對話框開著、Skill 選單（輸入框已處理並 preventDefault）時不動作
+  if (ev.key !== 'Escape' || ev.defaultPrevented || !document.body.classList.contains('panel-wide')) return;
+  if (document.querySelector('dialog[open]') || !$('skillMenu').hidden) return;
+  setPanelWide(false);
+});
+
+// ---------- 帶入對話（只改輸入框，不送出；設計 13.14.3） ----------
+const BRING_LABEL = {'?': '新增', A: '新增', C: '新增', D: '刪除'};
+function bringFilesText(files) {
+  return '請協助處理下列檔案（目前的修改見 git diff）：\n' + files.map(f => `- @${f.rel}（${BRING_LABEL[f.code] || '修改'}）`).join('\n');
+}
+function bringToChat(text) {
+  if (!current) return;
+  if (document.body.classList.contains('panel-wide')) setPanelWide(false);
+  if ($('doc').classList.contains('wide')) $('docWide').click();
+  const i = $('input'), old = i.value.replace(/\s+$/, '');
+  i.value = old ? old + '\n\n' + text : text;
+  skillMenuClose(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); i.scrollTop = i.scrollHeight;
+}
+const BRING_QUOTE_MAX = 4000;
+function docSelectionRange(t) {  // → {text, from, to}（行號 1 起算；算不出來時 from 為 null）；沒有選取回 null
+  const full = String(t.draft ?? t.data.text ?? '').replace(/\r\n?/g, '\n');
+  const ta = $('docBody').querySelector('textarea.doc-edit');
+  const lineAt = pos => full.slice(0, pos).split('\n').length;
+  if (ta && ta.selectionStart !== ta.selectionEnd) {
+    const text = ta.value.slice(ta.selectionStart, ta.selectionEnd).replace(/\r\n?/g, '\n');
+    return {text, from: lineAt(ta.selectionStart), to: lineAt(ta.selectionEnd - (text.endsWith('\n') ? 1 : 0))};
+  }
+  const sel = getSelection();
+  if (!sel || sel.isCollapsed || !$('docBody').contains(sel.anchorNode) || !$('docBody').contains(sel.focusNode)) return null;
+  let text = (sel.toString() || (sel.rangeCount ? sel.getRangeAt(0).toString() : '')).replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  const rowOf = n => { const e = n.nodeType === 1 ? n : n.parentElement; return e && e.closest('.ln'); };
+  const a = rowOf(sel.anchorNode), b = rowOf(sel.focusNode);
+  if (a && b) {  // 原始內容檢視：每行一列，直接用列的行號；跨多行時引用整行
+    const x = Math.min(+a.dataset.n, +b.dataset.n), y = Math.max(+a.dataset.n, +b.dataset.n);
+    if (x !== y || !text.trim()) text = full.split('\n').slice(x - 1, y).join('\n');
+    return text.trim() ? {text, from: x, to: y} : null;
+  }
+  if (!text.trim()) return null;
+  const idx = full.indexOf(text);
+  if (idx < 0) return {text, from: null, to: null};
+  return {text, from: lineAt(idx), to: lineAt(idx + text.length)};
+}
+function docBringText(t) {
+  const mark = t.data.deleted ? '（已刪除）' : '';
+  const r = docSelectionRange(t);
+  if (!r) return `@${t.rel}${mark}`;
+  const lines = r.from == null ? '' : (r.from === r.to ? ` 第 ${r.from} 行` : ` 第 ${r.from}～${r.to} 行`);
+  if (r.text.length > BRING_QUOTE_MAX) return `@${t.rel}${mark}${lines}`;
+  return `@${t.rel}${mark}${lines}：\n${quoteOf(r.text)}`;
+}
+$('docBring').onmousedown = ev => ev.preventDefault();  // 按鈕不要清掉文字選取
+$('docBring').onclick = () => { const t = activeTab(); if (t) bringToChat(docBringText(t)); };
+
 $('docAsk').onclick = () => {
   const t = activeTab(); if (!t) return;
   send(`請用白話說明 \`${t.rel}\` 這份文件：它是什麼、重點內容，以及和目前進度的關係。`);

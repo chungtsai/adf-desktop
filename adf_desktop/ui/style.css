@@ -1,7 +1,7 @@
-:root { --bg:#f6f7f9; --panel:#fff; --line:#e3e6eb; --ink:#1d2430; --mute:#6b7380; --accent:#2f6fed; --ok:#1f9d55; --warn:#d97706; --bad:#d64545; }
+:root { --panel-w:390px; --bg:#f6f7f9; --panel:#fff; --line:#e3e6eb; --ink:#1d2430; --mute:#6b7380; --accent:#2f6fed; --ok:#1f9d55; --warn:#d97706; --bad:#d64545; }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
-body { margin:0; font:14px/1.6 -apple-system,"PingFang TC","Microsoft JhengHei UI","Segoe UI",sans-serif; color:var(--ink); background:var(--bg); display:grid; grid-template-columns:240px minmax(0,1fr) 390px; overflow:hidden; }
+body { margin:0; font:14px/1.6 -apple-system,"PingFang TC","Microsoft JhengHei UI","Segoe UI",sans-serif; color:var(--ink); background:var(--bg); display:grid; grid-template-columns:240px minmax(0,1fr) var(--panel-w); overflow:hidden; }
 aside, main, section { min-height:0; height:100vh; }
 button { font:inherit; border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:8px; padding:5px 11px; cursor:pointer; }
 button:hover:not(:disabled) { border-color:var(--accent); }
@@ -217,7 +217,7 @@ code.lnk { text-decoration:none; border-bottom:1px dotted var(--accent); }
 .lnk.ext::after { content:"↗"; font-size:.8em; margin-left:1px; }
 .msg.user .lnk { color:#fff; }
 .dead { border-bottom:1px dotted var(--mute); }
-#doc { position:fixed; top:0; right:0; width:390px; height:100vh; background:var(--panel); border-left:1px solid var(--line); box-shadow:-6px 0 24px rgba(20,26,36,.12); display:flex; flex-direction:column; z-index:5; }
+#doc { position:fixed; top:0; right:0; width:var(--panel-w); height:100vh; background:var(--panel); border-left:1px solid var(--line); box-shadow:-6px 0 24px rgba(20,26,36,.12); display:flex; flex-direction:column; z-index:5; }
 #doc[hidden] { display:none; }
 #doc.wide { width:calc(100vw - 240px); }
 .doc-head { display:flex; gap:6px; align-items:center; padding:6px 8px; border-bottom:1px solid var(--line); background:#fbfcfd; }
@@ -497,3 +497,16 @@ blockquote p { margin:.2em 0; }
 #skillMenu .sk b { font-weight:600; }
 #skillMenu .sk span { display:block; font-size:12px; color:var(--mute); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #skillMenu .sk-empty { padding:6px 9px; color:var(--mute); font-size:12px; }
+
+/* 右側面板：拖曳寬度、展開（設計 13.14.2） */
+section#panel { position:relative; }
+#panelResize { position:absolute; left:-3px; top:0; bottom:0; width:7px; cursor:col-resize; z-index:7; }
+#panelResize:hover, #panelResize.drag { background:rgba(47,111,237,.25); }
+@media (max-width:1099px) { #panelResize { display:none; } }
+.tabs #panelExpand { flex:none; padding:10px 8px; font-size:12px; }
+body.panel-wide { grid-template-columns:240px 0 minmax(0,1fr); }
+body.panel-wide main { visibility:hidden; overflow:hidden; }
+body.panel-wide #panelResize { display:none; }
+body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
+.chg .pick { flex:none; margin:0; }
+.chg-acts { display:flex; gap:6px; flex-wrap:wrap; }

@@ -651,8 +651,10 @@ def run(api, out: str) -> None:
         w.evaluate_js("window.__confirm = true; document.getElementById('docClose').click(); window.__confirm = false")
         w.evaluate_js("document.querySelector('[data-tab=git]').click()")
         result["steps"]["git_commits"] = _wait(w, "document.querySelectorAll('.commit').length", 30)
+        result["steps"]["panel"] = _panel_flow(api, w)
         if os.environ.get("ADF_DESKTOP_SELFTEST_CHANGES") == "1":  # 會改動專案檔案再還原：只對暫存 clone 使用
             result["steps"]["changes"] = _changes_flow(api, w)
+            result["steps"]["bring_to_chat"] = _bring_flow(api, w)
         w.evaluate_js("document.querySelector('[data-tab=glossary]').click()")
         result["steps"]["glossary_terms"] = _wait(w, "document.querySelectorAll('.gterm').length", 30)
         # 補充詞（最後會開新對話，所以放在對話相關檢查之後）。回應事項需要名字（沒有名字時 respond() 會跳出 alert 卡住自測）
@@ -836,6 +838,7 @@ def _changes_flow(api, w) -> dict:
         new.write_text("# 自測新增的檔案\n", "utf-8")
         js("refreshGitNag(current)")
         r["nag"] = _wait(w, "!document.getElementById('gitNag').hidden && document.getElementById('gitNag').innerText", 20)
+        _wait(w, "[...document.querySelectorAll('#gitNag button')].some(b => b.textContent === '查看變更')", 20)
         js("[...document.querySelectorAll('#gitNag button')].find(b => b.textContent === '查看變更').click()")
         r["rows"] = _wait(w, "document.querySelectorAll('#tab-git .chg').length", 20)
         r["labels"] = js("[...document.querySelectorAll('#tab-git .chg .tag')].map(x => x.textContent).sort().join('、')")
@@ -847,6 +850,7 @@ def _changes_flow(api, w) -> dict:
         js("[...document.querySelectorAll('#docBody .diff-bar button')].find(b => b.textContent.includes('AI')).click()")
         sent = _wait(w, "window.__sent", 10) or ""
         r["ask_has_diff"] = "自測新增的一行" in sent and "只說明，不要修改檔案" in sent
+        _wait(w, "[...document.querySelectorAll('#gitNag button, #gNagBox button')].some(b => b.textContent === '請 AI 協助提交')", 20)
         js("[...document.querySelectorAll('#gitNag button, #gNagBox button')].find(b => b.textContent === '請 AI 協助提交').click()")
         r["commit_prompt"] = (js("window.__sent") or "")[:20]
         js("send = window.__send")
@@ -867,6 +871,146 @@ def _changes_flow(api, w) -> dict:
         js("refreshGitNag(current)")
     r["restored"] = subprocess.run(["git", "status", "--porcelain"], cwd=proj, capture_output=True, text=True).stdout.strip() == ""
     r["nag_after"] = _wait(w, "document.getElementById('gitNag').hidden", 10)
+    return r
+
+
+def _panel_flow(api, w) -> dict:
+    """右側面板：拖曳調整寬度（範圍內、存入設定、重新讀取設定後套用）、展開（≥ 視窗寬 − 250）、Esc 還原（對話框開著時不動）。"""
+    js = w.evaluate_js
+    before = api._store.settings.get("panel_width")
+    r: dict = {}
+    try:
+        w.resize(1360, 860)
+        time.sleep(0.8)
+        pw = "document.getElementById('panel').offsetWidth"
+        drag = ("(x => { const h = document.getElementById('panelResize'); const o = {pointerId: 1, button: 0, bubbles: true};"
+                "h.dispatchEvent(new PointerEvent('pointerdown', {...o, clientX: innerWidth - 390}));"
+                "h.dispatchEvent(new PointerEvent('pointermove', {...o, clientX: x}));"
+                "h.dispatchEvent(new PointerEvent('pointerup', {...o, clientX: x})); })(%s)")
+        r["width_before"] = js(pw)
+        js(drag % "innerWidth - 500")
+        time.sleep(0.8)
+        r["width_dragged"] = js(pw)
+        r["saved"] = api._store.settings.get("panel_width")
+        js(drag % "0")  # 拖到最左：不得超過上限
+        time.sleep(0.8)
+        r["width_max"] = js(pw)
+        r["max_allowed"] = js("innerWidth - 240 - 360")
+        js(drag % "innerWidth")  # 拖到最右：不得小於下限
+        time.sleep(0.8)
+        r["width_min"] = js(pw)
+        js(drag % "innerWidth - 520")
+        time.sleep(0.8)
+        # 「重新整理」：還原成預設寬度，重新讀取設定後套用
+        js("document.documentElement.style.setProperty('--panel-w', '390px'); window.__pw = null;"
+           "api().save_settings({panel_width: 520}).then(x => { S.settings = x; applyPanelWidth(S.settings.panel_width); window.__pw = document.getElementById('panel').offsetWidth; })")
+        r["width_after_reload"] = _wait(w, "window.__pw", 20)
+        r["handle_hidden_at_1040"] = None
+        w.resize(1040, 800)
+        time.sleep(0.8)
+        r["handle_hidden_at_1040"] = js("getComputedStyle(document.getElementById('panelResize')).display === 'none'")
+        r["width_at_1040"] = js(pw)
+        r["max_at_1040"] = js("innerWidth - 240 - 360")
+        w.resize(1360, 860)
+        time.sleep(0.8)
+        # 展開與還原
+        js("document.getElementById('panelExpand').click()")
+        time.sleep(0.5)
+        r["expanded"] = js("document.body.classList.contains('panel-wide')")
+        r["width_expanded"] = js(pw)
+        r["window_width"] = js("innerWidth")
+        r["expand_label"] = js("document.getElementById('panelExpand').textContent")
+        js("document.getElementById('styleDlg').showModal()")
+        js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+        r["esc_ignored_with_dialog"] = js("document.body.classList.contains('panel-wide')")
+        js("document.getElementById('styleDlg').close()")
+        js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+        time.sleep(0.5)
+        r["esc_restored"] = not js("document.body.classList.contains('panel-wide')")
+        r["width_restored"] = js(pw)
+        js("document.getElementById('panelExpand').click()")
+        js("document.getElementById('panelExpand').click()")
+        r["button_restores"] = not js("document.body.classList.contains('panel-wide')")
+        mx, w0 = r["max_allowed"], r["width_before"]
+        r["pass"] = bool(
+            r["width_dragged"] == 500 and r["saved"] == 500 and r["width_max"] == mx and r["width_min"] == 320
+            and r["width_after_reload"] == 520 and r["handle_hidden_at_1040"] and r["width_at_1040"] <= r["max_at_1040"]
+            and r["expanded"] and r["width_expanded"] >= r["window_width"] - 240 - 10 and r["expand_label"] == "⤡ 還原"
+            and r["esc_ignored_with_dialog"] and r["esc_restored"] and r["width_restored"] == 520 and r["button_restores"])
+    finally:
+        js("document.body.classList.remove('panel-wide')")
+        api._store.update_settings({"panel_width": before if isinstance(before, int) else 390})
+        js("applyPanelWidth(S.settings.panel_width = %d)" % (before if isinstance(before, int) else 390))
+        w.resize(1360, 860)
+    return r
+
+
+def _bring_flow(api, w) -> dict:
+    """帶入對話：Git 變更清單（含空白與中文檔名）與檔案檢視的選取文字；輸入框內容符合格式，沒有送出。只對暫存 clone 使用。"""
+    js = w.evaluate_js
+    proj = Path(js("current"))
+    tracked = subprocess.run(["git", "ls-files", "*.md"], cwd=proj, capture_output=True, text=True).stdout.split()
+    if not tracked:
+        return {"skip": "專案中沒有已提交的 md 檔"}
+    mod = proj / tracked[0]
+    new = proj / "自測 帶入 檔案.md"
+    orig = mod.read_bytes()
+    r: dict = {}
+    head = "請協助處理下列檔案（目前的修改見 git diff）：\n"
+    try:
+        mod.write_bytes(orig + "\n自測新增的一行\n".encode())
+        new.write_text("# 標題\n第二行\n第三行\n" + "字" * 4100 + "\n", "utf-8")
+        js("window.__sent = null; window.__send = send; send = t => { window.__sent = t; }")
+        js("document.getElementById('input').value = ''")
+        msgs = js("document.querySelectorAll('.chat.on .msg').length")
+        js("document.querySelector('[data-tab=git]').click(); loadGit()")
+        r["rows"] = _wait(w, "document.querySelectorAll('#tab-git .chg .pick').length", 20)
+        r["button_all"] = js("document.getElementById('gBring').textContent")
+        js("document.getElementById('gBring').click()")
+        v = js("document.getElementById('input').value")
+        lines = v.split("\n")
+        r["all_text"] = v
+        r["all_ok"] = (v.startswith(head) and len(lines) == 1 + r["rows"]
+                       and "- @自測 帶入 檔案.md（新增）" in lines and f"- @{tracked[0]}（修改）" in lines)
+        # 勾選一個：接在原有文字後（空一行）
+        js("document.getElementById('input').value = '你好'")
+        js("(() => { const p = [...document.querySelectorAll('#tab-git .chg .pick')].find(x => x.dataset.rel === '自測 帶入 檔案.md'); p.checked = true; p.dispatchEvent(new Event('change')); })()")
+        r["button_picked"] = js("document.getElementById('gBring').textContent")
+        js("document.getElementById('gBring').click()")
+        v = js("document.getElementById('input').value")
+        r["picked_ok"] = v == "你好\n\n" + head + "- @自測 帶入 檔案.md（新增）"
+        r["focused"] = js("document.activeElement && document.activeElement.id") == "input"
+        # 檔案檢視：無選取、選取幾行、選取超過 4,000 字
+        js("document.getElementById('input').value = ''")
+        js("openDoc(current, '自測 帶入 檔案.md')")
+        _wait(w, "document.querySelector('#docMode [data-mode=source]') && !document.getElementById('doc').hidden && document.getElementById('docPath').textContent.includes('檔案.md')", 20)
+        js("document.querySelector('#docMode [data-mode=source]').click()")
+        r["doc_rows"] = _wait(w, "document.querySelectorAll('#docBody .ln').length >= 4", 20)
+        if not r["doc_rows"]:
+            r["doc_dbg"] = js("JSON.stringify({hidden: document.getElementById('doc').hidden, path: document.getElementById('docPath').textContent, body: document.getElementById('docBody').innerText.slice(0, 200), dlg: window.__dialogs})")
+        js("getSelection().removeAllRanges(); document.getElementById('docBring').click()")
+        r["doc_plain"] = js("document.getElementById('input').value")
+        sel = ("(a, b) => { const rows = document.querySelectorAll('#docBody .ln'), g = document.createRange();"
+               "document.activeElement.blur(); g.setStart(rows[a].firstChild, 0); g.setEnd(rows[b].firstChild, rows[b].firstChild.length);"
+               "const s = getSelection(); s.removeAllRanges(); s.addRange(g); document.getElementById('input').value = '';"
+               "document.getElementById('docBring').click(); return document.getElementById('input').value; }")
+        r["doc_lines"] = js(f"({sel})(1, 2)")
+        r["doc_long"] = js(f"({sel})(3, 3)")
+        js("getSelection().removeAllRanges()")
+        js("document.getElementById('input').value = ''")
+        r["sent"] = js("window.__sent")
+        r["messages_unchanged"] = js("document.querySelectorAll('.chat.on .msg').length") == msgs
+        r["pass"] = bool(
+            r["all_ok"] and r["picked_ok"] and r["focused"] and r["button_all"] == "全部帶入" and r["button_picked"] == "帶入對話（1）"
+            and r["doc_plain"] == "@自測 帶入 檔案.md" and r["doc_lines"] == "@自測 帶入 檔案.md 第 2～3 行：\n> 第二行\n> 第三行"
+            and r["doc_long"] == "@自測 帶入 檔案.md 第 4 行" and r["sent"] is None and r["messages_unchanged"])
+    finally:
+        mod.write_bytes(orig)
+        new.unlink(missing_ok=True)
+        js("send = window.__send; document.getElementById('input').value = ''")
+        js("window.__confirm = true; document.getElementById('docClose').click(); window.__confirm = false")
+        js("refreshGitNag(current)")
+    r["restored"] = subprocess.run(["git", "status", "--porcelain"], cwd=proj, capture_output=True, text=True).stdout.strip() == ""
     return r
 
 
