@@ -1928,3 +1928,178 @@ class ApiStartTest(_ApiMixin, TicketsBase):
                 self.assertEqual(self.api.ticket_start(self.proj, *args)["kind"], "invalid")
         self.assertFalse(self.fake.puts)
         self.assertEqual(self.api.ticket_detail("gitlab:1", 4)["adf_ready"], False)
+
+
+def _ev(eid, name, action="add", at="2026-12-01T00:00:00Z"):
+    return {"id": eid, "action": action, "created_at": at, "label": {"id": eid, "name": name}}
+
+
+class ExclusiveResolveTest(unittest.TestCase):
+    """互斥標籤的多個值：以目前還掛著、最後一次加上的值為準（設計 13.22）。"""
+    S = "adf-status::"
+
+    def test_single_values_untouched(self):
+        labels = ["adf::ticket", "adf-status::new", "adf-type::bug", "adf-module:a", "adf-module:b"]
+        r = tickets.resolve(labels, None)
+        self.assertEqual(r, {"labels": labels, "extra": [], "multi": []})
+        self.assertFalse(tickets.needs_events(labels))
+
+    def test_latest_add_wins(self):
+        labels = ["adf::ticket", "adf-status::new", "adf-status::waiting"]
+        self.assertTrue(tickets.needs_events(labels))
+        ev = [_ev(1, "adf-status::waiting", at="2026-12-01T00:00:00Z"), _ev(2, "adf-status::new", at="2026-12-02T00:00:00Z"),
+              _ev(3, "adf-status::done", at="2026-12-03T00:00:00Z"), _ev(4, "adf-status::done", "remove", "2026-12-04T00:00:00Z")]
+        r = tickets.resolve(labels, ev)  # done 加上後又移除：不在掛著的值裡，不算
+        self.assertEqual((r["labels"], r["extra"]), (["adf::ticket", "adf-status::new"], ["adf-status::waiting"]))
+        self.assertEqual(tickets.label_note(r), ["有多個狀態標籤，以最近加上的「待確認」為準"])
+        # 同一個值加上、移除、又加上：看最後一次加上
+        ev.append(_ev(5, "adf-status::waiting", at="2026-12-05T00:00:00Z"))
+        self.assertEqual(tickets.resolve(labels, ev)["extra"], ["adf-status::new"])
+
+    def test_same_time_uses_event_id(self):
+        labels = ["adf-status::new", "adf-status::done"]
+        ev = [_ev(9, "adf-status::new"), _ev(3, "adf-status::done")]
+        self.assertEqual(tickets.resolve(labels, ev)["extra"], ["adf-status::done"])
+
+    def test_value_without_record_is_oldest(self):
+        r = tickets.resolve(["adf-status::new", "adf-status::done"], [_ev(1, "adf-status::new")])
+        self.assertEqual(r["extra"], ["adf-status::done"])
+
+    def test_undecidable(self):
+        labels = ["adf-status::new", "adf-status::done"]
+        for ev in (None, [], [_ev(1, "adf-status::waiting")]):  # 讀不到、沒有紀錄、紀錄裡都沒有掛著的值
+            with self.subTest(ev=ev):
+                r = tickets.resolve(labels, ev)
+                self.assertEqual((r["labels"], r["extra"]), (labels, []))
+                self.assertEqual(r["multi"], [{"group": "adf-status::", "chosen": None, "values": labels}])
+                self.assertEqual(tickets.label_note(r), [])
+                self.assertEqual(tickets._status_of(r["labels"]), (None, "有多個 adf-status 狀態標籤"))
+
+    def test_unknown_values(self):
+        # 一個認得的值加不認得的值：不必讀 event，不認得的值清掉
+        labels = ["adf-status::foo", "adf-status::new", "adf-type::bug", "adf-type::epic"]
+        self.assertFalse(tickets.needs_events(labels))
+        r = tickets.resolve(labels, [])
+        self.assertEqual(r["extra"], ["adf-status::foo", "adf-type::epic"])
+        self.assertEqual(tickets.label_note(r), ["有多個狀態標籤，以最近加上的「待確認」為準", "有多個類型標籤，以最近加上的「問題」為準"])
+        # 只有不認得的值：決定不了，不清理；不認得的值不會被選上
+        r = tickets.resolve(["adf-status::foo", "adf-status::bar"], [_ev(1, "adf-status::foo")])
+        self.assertEqual(r["extra"], [])
+        self.assertEqual(tickets.resolve(["adf-from::pm", "adf-from::x"], [])["extra"], ["adf-from::x"])
+
+    def test_columns_place_by_resolved(self):
+        it = {"iid": 1, "title": "t", "labels": ["adf::ticket", "adf-status::new", "adf-status::waiting"], "state": "opened",
+              "updated_at": "u", "author": {}, "assignees": [], "web_url": ""}
+        cols = {c["key"]: c["cards"] for c in tickets.columns([it], {1: [_ev(1, "adf-status::waiting")]})}
+        self.assertEqual(cols["waiting"][0]["label_note"], ["有多個狀態標籤，以最近加上的「等待」為準"])
+        self.assertIsNone(cols["waiting"][0]["reason"])
+        cols = {c["key"]: c["cards"] for c in tickets.columns([it], {}, [1])}
+        self.assertEqual(cols["unknown"][0]["reason"], tickets.MULTI_SKIPPED_MSG)
+
+
+class ExclusiveGitLabTest(_ApiMixin, TicketsBase):
+    """讀取時決定、寫入時順便清理、「現在清理」（設計 13.22）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def dup(self, iid, first, second, extra=(), **kw):
+        """先加 first 再加 second 的單（有 label event）。"""
+        it = self.make_issue(iid, ["adf::ticket", first, second, *extra], **kw)
+        self.fake.label_event(iid, first, "add")
+        self.fake.label_event(iid, second, "add")
+        return it
+
+    def event_gets(self):
+        return [r for r in self.fake.requests if r.method == "GET" and r.path.endswith("/resource_label_events")]
+
+    def test_board_reads_events_only_for_duplicates(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        self.dup(2, "adf-status::in-progress", "adf-status::waiting")
+        self.make_issue(3, ["adf::ticket", "adf-status::foo", "adf-status::done"])
+        r = tickets.board(self.base, self.tok, self.pid)
+        by = {c["key"]: [k["iid"] for k in c["cards"]] for c in r["columns"]}
+        self.assertEqual((by["new"], by["waiting"], by["done"], by["unknown"]), ([1], [2], [3], []))
+        self.assertEqual([x.path.split("/")[-2] for x in self.event_gets()], ["2"])
+        self.assertFalse(self.fake.puts)  # 讀取不寫回
+
+    def test_board_limit(self):
+        for i in range(1, tickets.RESOLVE_MAX + 3):
+            self.dup(i, "adf-status::new", "adf-status::confirmed", updated=f"2026-12-01T00:00:{i:02d}Z")
+        r = tickets.board(self.base, self.tok, self.pid)
+        by = {c["key"]: c["cards"] for c in r["columns"]}
+        self.assertEqual(len(by["confirmed"]), tickets.RESOLVE_MAX)
+        self.assertEqual([k["reason"] for k in by["unknown"]], [tickets.MULTI_SKIPPED_MSG] * 2)
+        self.assertEqual(len(self.event_gets()), tickets.RESOLVE_MAX)
+
+    def test_events_forbidden_stays_unknown(self):
+        self.dup(1, "adf-status::new", "adf-status::done")
+        self.fake.events_forbidden = True
+        by = {c["key"]: c["cards"] for c in tickets.board(self.base, self.tok, self.pid)["columns"]}
+        self.assertEqual(by["unknown"][0]["reason"], "有多個 adf-status 狀態標籤")
+        d = tickets.detail(self.base, self.tok, self.pid, 1)
+        self.assertEqual(([a["id"] for a in d["actions"]], d["label_extra"]), (["fix_status"], []))
+
+    def test_detail_resolved(self):
+        self.dup(1, "adf-status::waiting", "adf-status::in-progress", ["adf-type::bug", "adf-type::epic"])
+        d = tickets.detail(self.base, self.tok, self.pid, 1)
+        self.assertEqual((d["status"], d["type"]), ("in-progress", "bug"))
+        self.assertEqual([a["id"] for a in d["actions"]], ["wait", "finish"])
+        self.assertEqual(d["label_extra"], ["adf-status::waiting", "adf-type::epic"])
+        self.assertIn("adf-status::waiting", d["raw_labels"])
+        self.assertNotIn("adf-status::waiting", d["labels"])
+        self.assertEqual(len(d["label_note"]), 2)
+
+    def test_act_removes_extras_in_same_put(self):
+        it = self.dup(1, "adf-status::in-progress", "adf-status::waiting", ["adf-from::pm", "adf-from::zz"])
+        r = tickets.act(self.base, self.tok, self.pid, 1, "resume", it["updated_at"])  # 決定是 waiting → 繼續處理
+        self.assertEqual(r, {"ok": True})
+        put = self.fake.puts[0]
+        self.assertEqual(put["add_labels"], "adf-status::in-progress")  # 要加上的值不會同時被移除
+        self.assertEqual(sorted(put["remove_labels"].split(",")), ["adf-from::zz", "adf-status::waiting"])
+        self.assertEqual(sorted(x for x in it["labels"] if x.startswith(("adf-status::", "adf-from::"))),
+                         ["adf-from::pm", "adf-status::in-progress"])
+        self.assertEqual(len(self.fake.puts), 1)
+
+    def test_edit_and_modules_remove_extras(self):
+        it = self.dup(1, "adf-status::confirmed", "adf-status::new", ["adf-type::feature"],
+                      description='x\n\n<!-- adf-desktop:ticket {"format":1,"type":"feature","from":"pm","app":"1"} -->')
+        tickets.edit(self.base, self.tok, self.pid, 1, it["title"], "feature", "x", it["updated_at"], "1")
+        self.assertEqual(self.fake.puts[-1], {"iid": 1, "remove_labels": "adf-status::confirmed"})
+        it2 = self.dup(2, "adf-status::new", "adf-status::confirmed")
+        r = tickets.set_modules(self.base, self.tok, self.pid, 2, [], it2["updated_at"])  # Module 沒變也順便清理
+        self.assertEqual(r, {"ok": True, "changed": True})
+        self.assertEqual(self.fake.puts[-1], {"iid": 2, "remove_labels": "adf-status::new"})
+        it2["labels"].append("adf-status::rejected")  # 再加一個（沒有 event 紀錄，視為最早）
+        tickets.set_modules(self.base, self.tok, self.pid, 2, ["m1"], it2["updated_at"])
+        self.assertEqual(self.fake.puts[-1]["remove_labels"], "adf-status::rejected")
+        self.assertEqual(self.fake.puts[-1]["add_labels"], "adf-module:m1")
+
+    def test_clean_labels(self):
+        it = self.dup(1, "adf-status::new", "adf-status::waiting")
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.clean_labels(self.base, self.tok, self.pid, 1, "old")
+        self.assertEqual(c.exception.kind, "conflict")
+        self.assertFalse(self.fake.puts)
+        r = tickets.clean_labels(self.base, self.tok, self.pid, 1, it["updated_at"])
+        self.assertEqual(r, {"ok": True, "changed": True, "removed": ["adf-status::new"]})
+        self.assertEqual(self.fake.puts, [{"iid": 1, "remove_labels": "adf-status::new"}])
+        self.assertEqual(self.fake.notes.get(1), None)  # 不留言
+        r = tickets.clean_labels(self.base, self.tok, self.pid, 1, it["updated_at"])
+        self.assertEqual((r["changed"], len(self.fake.puts)), (False, 1))
+
+    def test_assign_does_not_clean(self):
+        self.dup(1, "adf-status::new", "adf-status::waiting")
+        tickets.assign(self.base, self.tok, self.pid, 1, 7)
+        self.assertEqual(self.fake.puts, [{"iid": 1, "assignee_ids": [7]}])
+
+    def test_api_clean_labels(self):
+        api = self.make_api()
+        it = self.dup(1, "adf-status::new", "adf-status::waiting")
+        self.assertEqual(api.ticket_clean_labels("gitlab:1", 1, "old")["kind"], "conflict")
+        for args in [("x", ""), (1, None)]:
+            with self.subTest(args=args):
+                self.assertEqual(api.ticket_clean_labels("gitlab:1", *args)["kind"], "invalid")
+        self.assertEqual(api.ticket_clean_labels("gitlab:1", 1, it["updated_at"])["removed"], ["adf-status::new"])
+        self.assertEqual(api.ticket_clean_labels("gitlab:1", 9, "")["kind"], "not_found")

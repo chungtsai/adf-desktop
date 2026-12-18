@@ -466,6 +466,7 @@ blockquote p { margin:.2em 0; }
 .tk-fl.work { color:#1e3a8a; background:#eff6ff; }
 .tk-fl.queue { color:#57534e; background:#f5f5f4; }
 .tk-fl.miss { color:#9a3412; background:#fff7ed; }
+.tag.tk-extra { text-decoration:line-through; opacity:.7; }
 .tk-flow { display:flex; flex-direction:column; gap:2px; }
 .tk-flow .tk-fl { font-size:12px; }
 .tk-modlist { display:flex; flex-direction:column; gap:4px; max-height:200px; overflow-y:auto; }

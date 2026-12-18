@@ -198,6 +198,98 @@ def _status_of(labels: list[str]) -> tuple[str | None, str | None]:
     return vals[0], None
 
 
+# ── 互斥標籤（設計 13.7.2、13.22）─────────────────────
+# GitLab 免費版的 :: 標籤不互斥：同一群組有多個值時，以「目前還掛著的值中最後一次加上的」為準，
+# 並在 App 下次寫入這張單（有 updated_at 衝突檢查的動作）時移除其他值。
+
+EXCLUSIVE = ("adf-status::", "adf-type::", "adf-from::")
+_GROUP_NAMES = {"adf-status::": "狀態", "adf-type::": "類型", "adf-from::": "來源"}
+RESOLVE_MAX = 20  # 看板一次讀取最多替幾張有重複值的單讀 label event
+MULTI_SKIPPED_MSG = "有多個狀態標籤，請開啟這張單查看"
+CLEAN_NONE_MSG = "這張單沒有需要清理的標籤"
+
+
+def _known(prefix: str) -> set[str]:
+    return {"adf-status::": set(_STATUS_NAMES), "adf-type::": set(TYPES), "adf-from::": set(FROM_ROLES)}[prefix]
+
+
+def _value_name(prefix: str, value: str) -> str:
+    if prefix == "adf-status::":
+        return _STATUS_NAMES.get(value, value)
+    if prefix == "adf-type::":
+        return TYPES.get(value, value)
+    return value
+
+
+def needs_events(labels: list[str]) -> bool:
+    """有群組同時掛著兩個以上認得的值，要讀 label event 才能決定用哪個。"""
+    for g in EXCLUSIVE:
+        known = _known(g)
+        if sum(1 for x in labels if x.startswith(g) and x[len(g):] in known) > 1:
+            return True
+    return False
+
+
+def resolve(labels: list[str], events: list | None = None) -> dict:
+    """互斥群組的多個值 → 用哪個（純函式）。events 是 resource_label_events；None 表示沒有讀（或讀不到）。
+    回 {labels: 以決定的值為準的標籤, extra: 下次寫入時要移除的標籤, multi: [{group, chosen, values}]}；
+    決定不了的群組（只有不認得的值、需要 event 卻沒有、掛著的值都找不到加上紀錄）全部保留、不清理。"""
+    labels = [x for x in labels if isinstance(x, str)]
+    last: dict[str, tuple] = {}
+    for e in events or []:
+        lab = e.get("label") if isinstance(e, dict) else None
+        name = lab.get("name") if isinstance(lab, dict) else None
+        if e.get("action") != "add" or not isinstance(name, str):
+            continue
+        key = (str(e.get("created_at") or ""), e.get("id") if isinstance(e.get("id"), int) else -1)
+        if name not in last or key > last[name]:
+            last[name] = key
+    extra: list[str] = []
+    multi: list[dict] = []
+    for g in EXCLUSIVE:
+        present = list(dict.fromkeys(x for x in labels if x.startswith(g)))
+        if len(present) < 2:
+            continue
+        known = [x for x in present if x[len(g):] in _known(g)]
+        chosen = None
+        if len(known) == 1:
+            chosen = known[0]
+        elif known and events is not None:
+            dated = [x for x in known if x in last]
+            if dated:
+                chosen = max(dated, key=lambda x: last[x])
+        multi.append({"group": g, "chosen": chosen, "values": present})
+        if chosen:
+            extra += [x for x in present if x != chosen]
+    return {"labels": [x for x in labels if x not in extra], "extra": extra, "multi": multi}
+
+
+def label_note(res: dict) -> list[str]:
+    """給人看的說明：「有多個狀態標籤，以最近加上的「處理中」為準」。"""
+    out = []
+    for m in res.get("multi") or []:
+        if m["chosen"]:
+            g = m["group"]
+            out.append(f"有多個{_GROUP_NAMES[g]}標籤，以最近加上的「{_value_name(g, m['chosen'][len(g):])}」為準")
+    return out
+
+
+def label_events(base: str, token: str, pid: str, iid: int) -> list | None:
+    """這張單的 label event；讀不到（403、網路錯誤等）回 None，401 往上拋。"""
+    try:
+        return _paged(base, token, f"/projects/{_pid(pid)}/issues/{int(iid)}/resource_label_events", {"per_page": 100})
+    except gitlab.GitLabError as e:
+        if e.kind == "unauthorized":
+            raise
+        return None
+
+
+def _resolved(base: str, token: str, pid: str, issue: dict) -> dict:
+    labels = [x for x in (issue.get("labels") or []) if isinstance(x, str)]
+    events = label_events(base, token, pid, issue.get("iid")) if needs_events(labels) else []
+    return resolve(labels, events)
+
+
 def _person(p) -> str:
     return (p.get("name") or p.get("username") or "") if isinstance(p, dict) else ""
 
@@ -211,13 +303,17 @@ def actions_for(status: str | None, state: str, reason: str | None) -> list[str]
     return list(_OPEN_ACTIONS[status])
 
 
-def columns(issues: list[dict]) -> list[dict]:
+def columns(issues: list[dict], events: dict | None = None, skipped=()) -> list[dict]:
+    """events：{iid: label event 或 None}，只有有重複值的單；skipped：超過讀取上限、沒有讀 event 的 iid。"""
     cols = [{"key": "unknown", "name": UNKNOWN_NAME, "cards": []}]
     cols += [{"key": k, "name": n, "cards": []} for k, n in STATUSES]
     by = {c["key"]: c for c in cols}
     for it in issues:
-        labels = [x for x in (it.get("labels") or []) if isinstance(x, str)]
+        res = resolve([x for x in (it.get("labels") or []) if isinstance(x, str)], (events or {}).get(it.get("iid"), []))
+        labels = res["labels"]
         status, reason = _status_of(labels)
+        if status is None and it.get("iid") in skipped:
+            reason = MULTI_SKIPPED_MSG
         anomaly = False
         open_closed = it.get("state") != "closed" and status in ("closed", "rejected")
         if status is None:
@@ -237,7 +333,8 @@ def columns(issues: list[dict]) -> list[dict]:
             "type_name": TYPES.get(kind, "未標示"), "author": _person(it.get("author")),
             "assignee": _person(assignees[0]) if assignees else "未指派",
             "updated_at": it.get("updated_at", ""), "created_at": it.get("created_at", ""),
-            "web_url": it.get("web_url", ""), "anomaly": anomaly, "open_closed": open_closed, "reason": reason if (anomaly or key == "unknown") else None})
+            "web_url": it.get("web_url", ""), "anomaly": anomaly, "open_closed": open_closed, "reason": reason if (anomaly or key == "unknown") else None,
+            "label_note": label_note(res)})
     for c in cols:
         c["cards"].sort(key=lambda x: x["updated_at"], reverse=True)
     return cols
@@ -275,7 +372,15 @@ def board(base: str, token: str, pid: str, now: datetime | None = None) -> dict:
                                      MAX_CARDS - len(items))
         items += closed
         more = more or more_closed
-    return {"columns": columns(items), "truncated": more, "fetched_at": now.isoformat(timespec="seconds")}
+    events: dict = {}
+    skipped = []
+    for it in items:  # 只有同一群組掛著多個認得的值的單才讀 label event，最多 RESOLVE_MAX 張
+        if needs_events([x for x in (it.get("labels") or []) if isinstance(x, str)]):
+            if len(events) < RESOLVE_MAX:
+                events[it.get("iid")] = label_events(base, token, pid, it.get("iid"))
+            else:
+                skipped.append(it.get("iid"))
+    return {"columns": columns(items, events, skipped), "truncated": more, "fetched_at": now.isoformat(timespec="seconds")}
 
 
 # ── 詳細 ──────────────────────────────────────────────
@@ -319,8 +424,9 @@ def _issue(base: str, token: str, pid: str, iid: int) -> dict:
     return issue
 
 
-def _view(issue: dict) -> tuple[list[str], str | None, str | None, str, list[str]]:
-    labels = [x for x in (issue.get("labels") or []) if isinstance(x, str)]
+def _view(issue: dict, res: dict | None = None) -> tuple[list[str], str | None, str | None, str, list[str]]:
+    """(以互斥群組決定的值為準的標籤, 狀態, 原因, 開關, 可用動作)；res 是 resolve() 的結果，沒有時用原本的標籤。"""
+    labels = res["labels"] if res else [x for x in (issue.get("labels") or []) if isinstance(x, str)]
     status, reason = _status_of(labels)
     state = "closed" if issue.get("state") == "closed" else "opened"
     return labels, status, reason, state, actions_for(status, state, reason)
@@ -330,12 +436,15 @@ def detail(base: str, token: str, pid: str, iid: int) -> dict:
     p = _pid(pid)
     issue = _issue(base, token, pid, iid)
     notes = _paged(base, token, f"/projects/{p}/issues/{int(iid)}/notes", {"sort": "asc", "per_page": 100})
-    labels, status, _r, state, acts = _view(issue)
+    res = _resolved(base, token, pid, issue)
+    labels, status, _r, state, acts = _view(issue, res)
     anomaly = state == "closed" and status is not None and status not in _FINAL
     assignees = issue.get("assignees") or []
     kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::") and x[len("adf-type::"):] in TYPES]
     return {"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status, "labels": labels,
             "type": kinds[0] if len(kinds) == 1 else "", "editable": _editable(status, state),
+            "raw_labels": [x for x in (issue.get("labels") or []) if isinstance(x, str)],
+            "label_note": label_note(res), "label_extra": res["extra"],
             "modules": modules_of(labels), "module_editable": module_editable(status, state),
             "project_path": _project_path_of(issue),
             "block_missing": _block_of(issue.get("description") or "") is None,
@@ -440,6 +549,27 @@ def _post_note(base: str, token: str, pid: str, iid: int, text: str) -> str | No
     return None
 
 
+def _add_extra(put: dict, res: dict) -> None:
+    """同一次 PUT 順便移除互斥群組多餘的值（設計 13.22）；不移除這次要加上的標籤。"""
+    adding = set((put.get("add_labels") or "").split(","))
+    have = [x for x in (put.get("remove_labels") or "").split(",") if x]
+    more = [x for x in res.get("extra") or [] if x not in adding and x not in have]
+    if more:
+        put["remove_labels"] = ",".join(have + more)
+
+
+def clean_labels(base: str, token: str, pid: str, iid: int, seen_updated_at: str) -> dict:
+    """「現在清理」：只移除互斥群組多餘的值；先比對 updated_at，不留言（設計 13.22）。"""
+    issue = _issue(base, token, pid, iid)
+    if (issue.get("updated_at") or "") != (seen_updated_at or ""):
+        raise gitlab.GitLabError("conflict", CONFLICT_MSG)
+    res = _resolved(base, token, pid, issue)
+    if not res["extra"]:
+        return {"ok": True, "changed": False, "message": CLEAN_NONE_MSG}
+    gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body={"remove_labels": ",".join(res["extra"])})
+    return {"ok": True, "changed": True, "removed": res["extra"]}
+
+
 def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at: str, comment: str = "",
         assignee_id: int | None = None, to_status: str | None = None, *, module: str | None = None,
         start_note: str | None = None) -> dict:
@@ -457,7 +587,8 @@ def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at:
     issue = _issue(base, token, pid, iid)
     if (issue.get("updated_at") or "") != (seen_updated_at or ""):
         raise gitlab.GitLabError("conflict", CONFLICT_MSG)
-    labels, _status, _reason, state, allowed = _view(issue)
+    multi = _resolved(base, token, pid, issue)
+    labels, _status, _reason, state, allowed = _view(issue, multi)
     if action not in allowed:
         raise gitlab.GitLabError("invalid_action", INVALID_ACTION_MSG)
     target, event = spec["to"], spec["state_event"]
@@ -475,6 +606,7 @@ def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at:
         put["add_labels"] = f"adf-status::{target}"
         if old:
             put["remove_labels"] = ",".join(old)
+    _add_extra(put, multi)
     if module is not None and MODULE_LABEL + module not in labels:
         name = MODULE_LABEL + module
         if any(r["result"] == "forbidden" for r in ensure_labels(base, token, pid, [name])):
@@ -534,7 +666,8 @@ def edit(base: str, token: str, pid: str, iid: int, title: str, kind: str, descr
     issue = _issue(base, token, pid, iid)
     if (issue.get("updated_at") or "") != (seen_updated_at or ""):
         raise gitlab.GitLabError("conflict", CONFLICT_MSG)
-    labels, status, _reason, state, _acts = _view(issue)
+    res = _resolved(base, token, pid, issue)
+    labels, status, _reason, state, _acts = _view(issue, res)
     if not _editable(status, state):
         raise gitlab.GitLabError("invalid_action", EDIT_STATE_MSG)
     old_desc = issue.get("description") or ""
@@ -558,6 +691,7 @@ def edit(base: str, token: str, pid: str, iid: int, title: str, kind: str, descr
         put["add_labels"] = f"adf-type::{kind}"
         if old_types:
             put["remove_labels"] = ",".join(old_types)
+    _add_extra(put, res)
     if put:
         gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
     return {"ok": True, "changed": bool(put), "rebuilt": rebuilt and "description" in put}
@@ -599,22 +733,24 @@ def set_modules(base: str, token: str, pid: str, iid: int, modules, seen_updated
     issue = _issue(base, token, pid, iid)
     if (issue.get("updated_at") or "") != (seen_updated_at or ""):
         raise gitlab.GitLabError("conflict", CONFLICT_MSG)
-    labels, status, _reason, state, _acts = _view(issue)
+    res = _resolved(base, token, pid, issue)
+    labels, status, _reason, state, _acts = _view(issue, res)
     if not module_editable(status, state):
         raise gitlab.GitLabError("invalid_action", MODULE_STATE_MSG)
     have = modules_of(labels)
     add = [m for m in want if m not in have]
     rem = [m for m in have if m not in want]
-    if not add and not rem:
-        return {"ok": True, "changed": False}
     put: dict = {}
+    _add_extra(put, res)
+    if not add and not rem and not put:
+        return {"ok": True, "changed": False}
     if add:
         names = [MODULE_LABEL + m for m in add]
         if any(r["result"] == "forbidden" for r in ensure_labels(base, token, pid, names)):
             raise gitlab.GitLabError("labels", "沒有權限建立 Module 標籤（" + "、".join(names) + "），請專案的 Maintainer 協助")
         put["add_labels"] = ",".join(names)
     if rem:
-        put["remove_labels"] = ",".join(MODULE_LABEL + m for m in rem)
+        put["remove_labels"] = ",".join(x for x in [put.get("remove_labels"), *(MODULE_LABEL + m for m in rem)] if x)
     gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
     return {"ok": True, "changed": True}
 
@@ -697,7 +833,8 @@ def annotate(cols: list[dict], mmap: dict | None) -> None:
 def ticket_open(base: str, token: str, pid: str, iid: int) -> bool:
     """別張單是否未結案（開啟中且狀態是待確認～等待）；讀不到（刪除、不是議題單、沒有權限）視為否。"""
     try:
-        _labels, status, _r, state, _a = _view(_issue(base, token, pid, iid))
+        issue = _issue(base, token, pid, iid)
+        _labels, status, _r, state, _a = _view(issue, _resolved(base, token, pid, issue))
     except gitlab.GitLabError as e:
         if e.kind == "unauthorized":
             raise
@@ -1026,7 +1163,7 @@ def followups(base: str, token: str, pid: str, iids: list[int]) -> dict:
             if e.kind in ("not_ticket", "not_found"):
                 continue
             raise
-        _labels, status, _r, _state, acts = _view(issue)
+        _labels, status, _r, _state, acts = _view(issue, _resolved(base, token, pid, issue))
         acts = [a for a in acts if ACTIONS[a]["to"] != "closed" and ACTIONS[a]["state_event"] != "close"]
         items.append({"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status,
                       "status_text": _STATUS_NAMES.get(status, UNKNOWN_NAME),

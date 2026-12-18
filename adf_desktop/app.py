@@ -916,6 +916,15 @@ class Api:
             return self._ticket_bad("參數不正確")
         return self._ticket_item(path, lambda b, t, p: tickets.set_modules(b, t, p, n, modules, seen_updated_at))
 
+    def ticket_clean_labels(self, path: str, iid: int, seen_updated_at: str) -> dict:
+        """「現在清理」：移除互斥群組多餘的標籤值（設計 13.22）。"""
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if not isinstance(seen_updated_at, str):
+            return self._ticket_bad("參數不正確")
+        return self._ticket_item(path, lambda b, t, p: tickets.clean_labels(b, t, p, n, seen_updated_at))
+
     def ticket_members(self, path: str, query: str = "") -> dict:
         if not isinstance(query, str):
             return self._ticket_bad("參數不正確")

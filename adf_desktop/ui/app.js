@@ -2367,6 +2367,7 @@ function tkCard(k, key) {
   const late = tkLate(k, key); if (late) top.append(tkEl('span', 'tag tk-late', `逾期 ${late} 天`));
   d.append(top, tkEl('div', 'tk-c2', k.title));
   if (k.reason) d.append(tkEl('div', 'tk-reason', k.reason));
+  for (const t of k.label_note || []) d.append(tkEl('div', 'tk-reason tk-multi', t));  // 互斥標籤有多個值（設計 13.22）
   const mods = k.modules || [];
   if (mods.length) {
     const m = tkEl('div', 'tk-mods');
@@ -2604,8 +2605,14 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   if (r.anomaly) meta.append(tkEl('span', 'tag BLOCKED', '異常關閉'));
   if (r.open_closed) meta.append(tkEl('span', 'tag gray', 'Issue 未關閉'));
   meta.append(tkEl('span', 'tk-who mute', `負責人：${r.assignee ? (r.assignee.name || r.assignee.username) : '未指派'}・提出人：${r.author || '未知'}`));
-  for (const l of r.labels || []) meta.append(tkEl('span', 'tag ' + (l.startsWith('adf-module:') && !l.startsWith('adf-module::') ? 'tk-mod' : 'gray'), l));
+  const extra = r.label_extra || [];
+  for (const l of r.raw_labels || r.labels || []) {
+    const t = tkEl('span', 'tag ' + (l.startsWith('adf-module:') && !l.startsWith('adf-module::') ? 'tk-mod' : 'gray') + (extra.includes(l) ? ' tk-extra' : ''), l);
+    if (extra.includes(l)) t.title = '多餘的值，清理時會移除';
+    meta.append(t);
+  }
   const fl = $('tkdFlow'), lines = tkFlowLines(r.flow, TK.dctx);
+  if ((r.label_note || []).length) lines.push(tkdMultiLine(r));
   if (r.modules_problem) lines.push(tkEl('div', 'tk-fl miss', '⚠ ' + r.modules_problem));
   fl.append(...lines); fl.hidden = !lines.length;
   tkMarkdown($('tkdBody'), r.description, web);
@@ -2636,6 +2643,19 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
     else if (r.state !== 'closed') tkdOpenForm('comment', null, kept);
     else tkdKeepBox(kept, 'Issue 已關閉，你剛才打的留言在下面，可以複製：');
   }
+}
+function tkdMultiLine(r) {  // 互斥標籤有多個值（設計 13.22）：以最近加上的為準，下次在 App 更新時移除其他值，或「現在清理」
+  const box = tkEl('div', 'tk-fl miss tk-multi'); box.id = 'tkdMulti';
+  box.append(document.createTextNode('⚠ ' + r.label_note.join('；') + `。下次在 App 更新這張單時會移除：${(r.label_extra || []).join('、')}`));
+  const err = tkEl('div', 'gl-err'); err.hidden = true;
+  let send = null;
+  send = tkBtn('現在清理', () => {
+    if (send.disabled) return;
+    tkdSubmit((p, i) => api().ticket_clean_labels(p, i, r.updated_at), {err, send, refresh: () => { send.disabled = TK.sending; }, board: true, label: '現在清理',
+      onOk: (x, path) => { if (path === TK.dpath) openTicket(r.iid, {text: x.changed ? `已移除多餘的標籤：${(x.removed || []).join('、')}` : (x.message || '沒有變更')}); }});
+  }, 'link'); send.id = 'tkdClean';
+  box.append(' ', send, err);
+  return box;
 }
 $('tkdClose').onclick = () => { if (!TK.sending) $('tkDetailDlg').close(); };
 // 在對話中討論（設計 13.15）：重新讀取 → 關閉視窗 → 切到該專案 → 下一則訊息附上資料區塊；不自動送出

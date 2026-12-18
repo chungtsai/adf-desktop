@@ -613,6 +613,23 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         r["cfg_conflict"] = _wait(w, "document.getElementById('tkCfgDlg').open && !document.getElementById('tkcWarn').hidden"
                                      " && document.getElementById('tkcWarn').textContent.includes('剛被別人改過') && TKC.cur && TKC.cur.updated_at !== 'stale'", 20)
         js("document.getElementById('tkcCancel').click()")
+        # ── 互斥標籤（設計 13.22）：#12 有 new 與 done 兩個狀態；在 GitLab 上重新加上 done（留下 label event）→ 以 done 為準，「現在清理」移除 new ──
+        gbase, _ = gitlab.base_url(api._store.settings)
+        gitlab.api(gbase, gitlab.get_token(gbase), "PUT", "/projects/g%2Fp1/issues/12",
+                   body={"remove_labels": "adf-status::done", "add_labels": "adf-status::done"})
+        js("tkBoard()")
+        r["exclusive_card"] = _wait(w, "(()=>{const c=document.querySelector('#tkBoard .tk-col[data-key=done] .tk-card[data-iid=\"12\"]');"
+                                       " return c && c.querySelector('.tk-multi') ? c.querySelector('.tk-multi').textContent : ''})()", 30)
+        js("tkOpenAt(TK.path, 12, TK.ctx)")
+        r["exclusive_detail"] = _wait(w, "(()=>{const m=document.getElementById('tkdMulti'); return m && document.querySelector('#tkdMeta .tk-st').textContent === '待驗收'"
+                                         " && document.querySelector('#tkdMeta .tk-extra') ? document.querySelector('#tkdMeta .tk-extra').textContent : ''})()", 20)
+        r["exclusive_actions"] = js("[...document.querySelectorAll('#tkdActs .tk-actb')].map(b => b.dataset.act).join(',')")
+        js("document.getElementById('tkdClean').click()")
+        r["exclusive_cleaned"] = _wait(w, "document.getElementById('tkdMsg').textContent.startsWith('已移除多餘的標籤') && !document.getElementById('tkdMulti')"
+                                          " && document.getElementById('tkdMsg').textContent", 20)
+        issue12, _ = gitlab.api(gbase, gitlab.get_token(gbase), "GET", "/projects/g%2Fp1/issues/12")
+        r["exclusive_gitlab"] = [x for x in issue12.get("labels") or [] if x.startswith("adf-status::")]
+        js("document.getElementById('tkdClose').click()")
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -658,6 +675,9 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and r["cfg_late_before"] >= 1 and r["cfg_open"] == "3" and r["cfg_bad_prefix"] and r["cfg_saved"]
             and r["cfg_prefix_card"] == "REQ-13" and r["cfg_late_after"] == 0 and r["cfg_search"] == 1
             and (r["cfg_detail_title"] or "").startswith("REQ-13 ") and r["cfg_reopen"] == "REQ" and r["cfg_conflict"]
+            and r["exclusive_card"] == "有多個狀態標籤，以最近加上的「待驗收」為準" and r["exclusive_detail"] == "adf-status::new"
+            and r["exclusive_actions"] == "accept,rework" and r["exclusive_cleaned"] == "已移除多餘的標籤：adf-status::new"
+            and r["exclusive_gitlab"] == ["adf-status::done"]
             and all(ok(v) for x in r["layout"].values() for v in x.values()))
     except Exception as e:  # noqa: BLE001
         r["error"] = f"{type(e).__name__}: {e}"

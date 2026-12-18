@@ -31,6 +31,8 @@ class FakeGitLab:
         self.labels: list[dict] = []        # {id, name, color}
         self.issues: list[dict] = []        # iid、title、description、labels(list)、state、author、assignees、web_url、created_at、updated_at
         self.notes: dict[int, list[dict]] = {}  # iid -> [{id, body, system, author, created_at}]
+        self.label_events: dict[int, list[dict]] = {}  # iid -> resource_label_events（建立、PUT 改標籤時記錄）
+        self.events_forbidden = False       # True 時讀 resource_label_events 回 403
         self.uploads: list[dict] = []       # {filename, data, markdown}
         self.boards: list[dict] = []        # {id, name, lists:[{id, label, position}]}
         self.forbid: set[str] = set()       # 其中的動作 POST 時回 403："labels"、"boards"、"lists"、"issues"、"uploads"；"update" 表示 PUT 議題時回 403
@@ -52,6 +54,16 @@ class FakeGitLab:
         self.url = ""
         self.slow_url = ""  # /slow.git：info/refs 延遲 30 秒才回應（stop() 時提前放行）
         self._release = threading.Event()
+
+    def label_event(self, iid: int, name: str, action: str, created_at: str | None = None) -> None:
+        """記一筆 label event（時間預設遞增，晚記的就是晚發生的）。"""
+        n = next(self._ids)
+        lab = next((x for x in self.labels if x["name"] == name), None)
+        self.label_events.setdefault(iid, []).append({
+            "id": n, "action": action, "resource_type": "Issue", "resource_id": 1000 + iid,
+            "created_at": created_at or f"2026-12-12T{n // 3600 % 24:02d}:{n // 60 % 60:02d}:{n % 60:02d}Z",
+            "user": {"username": "wang.xm", "name": "王小明"},
+            "label": {"id": lab["id"] if lab else 0, "name": name}})
 
     def _make_projects(self) -> list[dict]:
         return [{
@@ -131,10 +143,13 @@ class FakeGitLab:
                         fake.puts.append({"iid": issue["iid"], **b})
                         labels = list(issue["labels"])
                         for n in [x for x in (b.get("remove_labels") or "").split(",") if x]:
+                            if n in labels:
+                                fake.label_event(issue["iid"], n, "remove")
                             labels = [x for x in labels if x != n]
                         for n in [x for x in (b.get("add_labels") or "").split(",") if x]:
                             if n not in labels:
                                 labels.append(n)
+                                fake.label_event(issue["iid"], n, "add")
                         issue["labels"] = labels
                         if b.get("state_event") == "close":
                             issue["state"] = "closed"
@@ -192,6 +207,8 @@ class FakeGitLab:
                                  "confidential": bool((body or {}).get("confidential")),
                                  "web_url": f"{fake.url}/{proj['path_with_namespace']}/-/issues/{iid}"}
                         fake.issues.append(issue)
+                        for n in labels:
+                            fake.label_event(iid, n, "add")
                         return self._send(201, issue) or True
                     if len(rest) >= 2 and rest[1].isdigit() and method == "GET":
                         iid = int(rest[1])
@@ -200,6 +217,10 @@ class FakeGitLab:
                             return self._send(404, {"message": "404 Not found"}) or True
                         if len(rest) == 2:
                             return self._send(200, issue) or True
+                        if len(rest) == 3 and rest[2] == "resource_label_events":
+                            if fake.events_forbidden:
+                                return self._send(403, {"message": "403 Forbidden"}) or True
+                            return self._paged(list(fake.label_events.get(iid, [])), q) or True
                         if len(rest) == 3 and rest[2] == "notes":
                             notes = list(fake.notes.get(iid, []))
                             if (q.get("sort") or ["desc"])[0] == "desc":

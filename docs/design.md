@@ -1942,3 +1942,107 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - UI：`adf_ready` 時「開始處理」開新表單（Module 下拉＋「新的 Module…」、工作類型、忙碌／接續／問題單建新 Module 的提示、留言）；成功後切到該專案、輸入框放說明（原本打的字接在後面）、下一則訊息附上議題單；衝突時帶回剛才的選擇。沒有 ADF 或從收件匣開啟且沒有本機專案時沿用只改狀態的表單並說明原因。`send()` 的 Skill 訊息改為 `說明 + 議題單`（`chatJoin`），釘選補充詞仍不併入。收件匣有 `local_path` 時用本機專案開啟。議題單設定的前綴是 ADF ID 開頭時顯示提示，範例改為 `PRJ`。
 - **測試**：`tests.test_tickets` 新增 `StartTest` 10、`ApiStartTest` 3、`InboxTest.test_local_path_for_items`；`tests.test_core` 的 `test_acp_skill_text` 加議題單接在說明後的轉換；畫面自測 `steps.ticket_actions` 的 `ai_*`（預選、忙碌提示、衝突帶回、輸入框說明、資料區塊在說明之後、看板移到處理中、GitLab 上的標籤與留言）與 `steps.my_todos.local_open` 通過，五個步驟全部 pass，`console_errors`、`dialogs` 為空。
 - **沒有驗證**：內網 GitLab 實機；真實 `adf-develop` 收到說明與資料區塊後的行為（是否照 `#n` 開頭命名、glossary 確認流程）。
+
+### 13.21 議題單：自動回填進度（2026-12-18，DRAFT，暫緩：使用者決定先跳過）
+
+**目的**：13.7.4「自動回填」的實作（盤點清單第 3 項）：App 依本機 ADF 報告看到的 Work Item 對應與階段進度，用範本寫回 GitLab（結構區塊、留言、狀態標籤），讓 PM、提出人不必問工程師就知道單走到哪。13.19 只「看出」對應、13.20 只在按「開始處理」時寫一次，這一段補上之後的進度。
+
+**已確認（2026-12-18 使用者回答）**：
+
+1. **觸發時機**：開看板、看板「重新整理」、進度頁產生本機報告後各檢查一次；不背景常駐、沒開 App 畫面就不回填。
+2. **個人設定三選一**：「自動回填」／「每次先給我看」／「關閉」，本版就做「每次先給我看」。
+3. **clone 同步檢查**：`git fetch` 每個專案 5 分鐘內最多一次，之後比對目前分支是否落後上游；fetch 失敗就不回填。
+
+**與 13.7.4 的差異（需確認）**：
+
+1. **個人設定預設「每次先給我看」**（13.7.4 沒寫預設）：內網 GitLab 尚未實機驗證，先讓人看過再寫；確認穩定後再考慮預設改「自動回填」。
+2. **不更新說明中的進度表**：進度只寫在留言（GitLab 會通知訂閱者，也留下時間），說明只改結構區塊的 `work_items`。避免 App 頻繁改說明、和人在網頁上編輯說明互相衝突。
+3. **事件 `id` 含 Module**：`stage:admin-auth:WI-003:design>development`（13.19：Work Item 編號只在 Module 內唯一）。
+4. **「結案」怎麼看出來**：ADF 結案後 manifest 沒有另外的「已結案」欄位，報告只看得出「所有適用 Stage 完成（`current` 為空）且結案預檢 `READY`」。App 以此視為完成，**單改 `adf-status::done`（待驗收）**；預檢是 `HUMAN_REQUIRED` 時視為等待（下表）。完成判斷錯了也只是到「待驗收」，Issue 仍由提出人「確認完成」才關閉。
+5. **已確認（`confirmed`）的單也會被推到處理中**：工程師沒按「開始處理」、直接在 CLI 或 IDE 用 `#128` 開頭建了 Work Item 時，App 偵測到對應就把單改成 `in-progress`（13.7.4「避免工程師只用 CLI 工作時單就停住」）。`new`／`need-info`／`done`／`closed`／`rejected` 的單一律不回填，只照 13.19 顯示。
+
+**做法**（新檔 `adf_desktop/ticket_sync.py`，回填內容的判斷是純函式）：
+
+- **範圍**：只看本機報告中對應到這個 GitLab 專案議題單的 Module（`module_map` 的 `iid`）。沒有對應就不呼叫 GitLab，所以不會因專案大而多查。
+- **前置條件**（任一不符就整批不回填，看板顯示原因，不跳出錯誤）：
+  - 個人設定不是「關閉」；本機專案是 git repo、有 origin 且指向同一個 GitLab 專案；token 有效。
+  - 同步：距離上次 fetch 超過 5 分鐘就 `git fetch`（沿用 `gitops.fetch`，在背景執行緒，不擋看板顯示）；目前分支有上游且不落後（領先可以：本機已完成、還沒推送的進度一樣是往前）。沒有上游、分離 HEAD、fetch 失敗時顯示「本機尚未與 GitLab 同步，暫不回填進度」。
+- **每張對應到的單算出「該寫的事件」**（`ticket_sync.plan(ticket, notes, entries)`，`entries` 是對應到這張單的 Module 目前狀態）：
+
+  | 事件 | 條件 | 寫回 GitLab | 事件 `id` |
+  |---|---|---|---|
+  | 對應 Work Item | 結構區塊 `work_items` 還沒有這組 `{module, id}` | 結構區塊加入這組；留言「對應 Work Item：admin-auth / WI-003（目前：Design）」 | `map:admin-auth:WI-003` |
+  | 階段推進 | 目前階段比這張單上已記錄的最後階段（同 Module、同 WI 的 `map`／`stage` 事件）往後 | 留言「進度：admin-auth / WI-003　Design 已完成 → 開發中」（跨多個階段時列出中間完成的階段） | `stage:admin-auth:WI-003:design>development` |
+  | 等待 Human | 目前階段 `review`（等簽核），或所有階段完成但預檢 `HUMAN_REQUIRED` | `adf-status::waiting`；留言「等待 Human：Design 審查核准」或「等待 Human：結案確認（G-14 …）」 | `wait:admin-auth:WI-003:<階段或 gate>` |
+  | 被阻擋 | 預檢 `BLOCKED` 或 Module 有 Blocker | `adf-status::waiting`；留言「被阻擋：<Gate 名稱或 Blocker 第一行，100 字內>」 | `block:admin-auth:WI-003:<gate 或 blocker>` |
+  | 恢復處理 | 單是 `waiting`，所有對應的 Work Item 都不再等待或阻擋 | `adf-status::in-progress`（不另留言，跟著同時的階段推進留言） | — |
+  | 完成 | 所有適用 Stage 完成且預檢 `READY` | 留言「admin-auth / WI-003 已完成 ADF 結案，請提出人驗收」；**單上 `work_items` 每一組都有完成事件**時才改 `adf-status::done` | `done:admin-auth:WI-003` |
+
+  - **只往前**：階段順序以報告的 Stage 清單為準；本機目前階段比單上記錄的還前面（例如退回重做、用了舊分支）時不寫，也不改狀態。完成事件寫過後同一組不再寫進度。
+  - **狀態只在這些情形改**：`confirmed`→`in-progress`（上面差異 5）、`in-progress`↔`waiting`、→`done`。改狀態走 `tickets.act` 同一套互斥標籤處理與 `updated_at` 衝突檢查；衝突就略過這張，下次觸發再算。
+  - 一張單對應多個 Module 時，任何一組等待或阻擋就是 `waiting`；全部完成才 `done`。
+  - **結構區塊**：重新讀取說明、只改 `work_items`，其他欄位與 Markdown 不動（沿用 13.17 保留結構區塊的寫法）；讀不到結構區塊時依 13.7.2 重建。舊的 `"work_item"` 字串讀到時轉成 `work_items`（Module 取單上唯一的 `adf-module:` 標籤，有多個時捨棄）。
+- **去重**（13.7.4）：留言最後一行是 `<!-- adf-desktop:event {"id":"…","by":"<App 版本>"} -->`。寫之前讀這張單的留言（只讀系統留言以外的、最多 200 則，由新到舊），已有同一 `id` 就不寫；寫完再讀一次，同一 `id` 有多則時保留留言 `id` 最小的，其他若是自己寫的就刪除。標籤、結構區塊的變更也先判斷「是否已是目標值」，所以兩個 App 同時做只會多一次沒有變化的讀取。
+- **範本**：留言文字固定由 App 產生（`ticket_sync.note_text`），只用 Module ID、Work Item ID、階段名稱、Gate ID 與名稱、Blocker 前 100 字；**不經 AI**、不帶對話內容、檔案路徑或程式碼。每則開頭標「〔ADF Desktop 自動回填〕」。
+- **「每次先給我看」**：檢查完有要寫的事件時，看板上方顯示「有 3 項進度可回填 GitLab」與「查看」；展開後逐項列出（單號、事件、將寫的留言與狀態變更），可取消勾選，按「回填」才寫入，按「這次略過」則被略過的事件 `id` 記在本機（`~/.adf-desktop/ticket-sync.json`，依 GitLab 主機與專案），之後不再提示，直到有新的事件。進度頁產生報告後若有要寫的事件，進度頁顯示同一段提示，按下切到議題單看板。
+- **「自動回填」**：直接寫入，完成後看板上方顯示「已回填 3 項進度」（可展開看寫了什麼），失敗的項目列出原因。
+- **最後同步**：詳細視窗顯示最近一則帶事件標記的留言的時間與留言者（「最後同步：12/18 14:05，王小明的 App」）；看板卡片不顯示。
+- **錯誤**：401 照 13.7.2 停止所有 GitLab 動作；403（Reporter 不能改別人的單等）記下並顯示「沒有權限回填 #128」，同一次觸發不再試這張；網路錯誤略過，下次觸發重算。
+- **設定畫面**：個人設定「議題單進度回填」三選一（存在 `settings.json` 的 `ticket_sync`：`preview`（預設）／`auto`／`off`）。
+
+**本段不做**：背景定時檢查；說明中的進度表；`adf-loop::` 與 heartbeat（第 6 項）；提出人的「確認完成」按鈕之外的驗收流程（沿用 13.12）；跨專案（只看本機開啟的專案）；逐筆列出 commit（GitLab 的 `Refs #128` 已處理）。
+
+**測試**：`tests.test_tickets` 加 `SyncPlanTest`（對應、階段推進與跨多階段、只往前、等待／阻擋／恢復、多個 Module 全部完成才 `done`、`new`／`done` 等狀態不回填、`confirmed` 推到處理中、舊 `work_item` 字串轉換、範本不含路徑）、`SyncWriteTest`（已有事件不寫、寫後重複時刪除自己那則、衝突略過、403 略過、結構區塊只改 `work_items`）、`SyncGateTest`（fetch 5 分鐘節流、落後／沒有上游／fetch 失敗不回填、設定關閉不呼叫 GitLab）；畫面自測 `steps.tickets` 加 `sync_*`（預覽列出、取消勾選、回填後 GitLab 上的留言與標籤、略過後不再提示、最後同步）。
+
+### 13.22 議題單：互斥標籤自動清理（2026-12-18，已確認）
+
+**目的**：13.7.2「讀取時發現同一組有多個值，以最近一次 label event 的值為準並在下次更新時清掉其他值」的實作（盤點清單第 17 項）。GitLab 免費版的 `::` 標籤不互斥，有人在網頁上多加一個 `adf-status::waiting`、或兩個 App 同時改狀態時，一張單會同時有兩個狀態。現在這種單一律放在「狀態不明」，只能手動「修正狀態」（13.11.3、13.12.1）；這一段改成自動看出該用哪個值，並在之後的更新中順便清掉。
+
+**現況**：
+- 狀態：App 改狀態時已經會移除其他 `adf-status::` 值（13.12.2）；但讀取時有多個值就是「狀態不明」。
+- 類型：「編輯內容」時會清成一個（13.17）；讀取時有多個值就顯示「未標示」。
+- 來源 `adf-from::`：App 沒有改它的動作；有多個值時結構區塊重建用 `other`。
+- `adf-loop::` 還沒實作（第 6 項），做的時候沿用這一段的規則。
+
+**做法**：
+
+- **互斥群組**：`adf-status::`、`adf-type::`、`adf-from::`（之後的 `adf-loop::` 也加進來），定義在 `tickets.EXCLUSIVE`。`adf-module:`（單冒號）不是互斥群組，不處理。
+- **讀取時決定用哪個值**（`tickets.resolve(labels, events)`，純函式）：
+  - 同一群組只有一個值：照舊，不讀 label event。
+  - 有多個值時讀這張單的 label event（`GET /projects/:id/issues/:iid/resource_label_events`，跟隨分頁），在**目前還掛著的**值之中，取最後一次「加上」（`action: add`）時間最晚的那個；時間相同時取 event `id` 大的。目前掛著但找不到加上紀錄的值（例如事件被刪）視為最早。
+  - 不認得的值（例如 `adf-status::foo`）不會被選為目前的值；群組裡只有不認得的值時照舊是「狀態不明」。
+  - 讀不到 label event（403、網路錯誤）或掛著的值都沒有加上紀錄時：照舊「狀態不明」，可以手動「修正狀態」。
+- **哪裡會讀 label event**（只對有重複值的單，平常不多一次呼叫）：
+  - 看板：一次讀取最多替 20 張有重複值的單讀 label event；超過的照舊放「狀態不明」並註明「有多個狀態標籤，請開啟這張單查看」。
+  - 詳細視窗、`act`／`edit`／`set_modules`／開始處理寫入前的重新讀取：都會讀。
+  - 收件匣、我的待辦（全站查詢，可能跨很多專案）：不讀，照舊顯示「狀態不明」；開啟單時就會看到決定後的狀態。
+- **顯示**：看板卡片放在決定後的欄位，卡片加註「有多個狀態標籤，以最近加上的『處理中』為準」；詳細視窗同樣提示，並列出會被清掉的值。按鈕依決定後的狀態顯示（不再只有「修正狀態」）。類型、來源也一樣（顯示決定後的值，加註）。
+- **何時清掉其他值**（13.7.2 的「下次更新時」）：
+  - App 寫入這張單、而且本來就會做 `updated_at` 衝突檢查的動作（改狀態與其他狀態動作、編輯內容、Module…、開始處理），在同一次 `PUT` 的 `remove_labels` 加上**所有互斥群組**中沒被選上的值（包括不認得的值）。動作本身會改的群組（例如改狀態）照原本的規則，以新值為準。
+  - 詳細視窗的提示旁加「現在清理」：只送 `remove_labels`，一樣先比對 `updated_at`，衝突就重讀。不另外留言（GitLab 的系統留言會記錄標籤被移除）。
+  - 「指派」「留言」不做清理：這兩個動作刻意不比對 `updated_at`（13.12.1），用舊的讀取結果去刪標籤，可能刪掉別人剛加上的值。
+- **看板、收件匣讀取時不自動寫入**：讀取不改 GitLab，只在使用者按下會寫入的按鈕時才清理（不在背景改別人的單）。
+
+**已確認（2026-12-18 使用者同意以下 4 點）**：
+
+1. 看板每次最多替 20 張單讀 label event，超過的照舊放「狀態不明」。
+2. 收件匣與我的待辦不讀 label event，照舊顯示「狀態不明」。
+3. 清理時連不認得的值（例如 `adf-status::foo`）也一起移除。`::` 前綴屬於 App 的互斥群組，留著只會讓單一直被當成有重複值。
+4. 加上「現在清理」按鈕。13.7.2 原本只說「下次更新時」清掉。
+
+**本段不做**：`adf-loop::` 本身（第 6 項）；收件匣的重複值判斷；讀取時自動寫回。
+
+**測試**：`tests.test_tickets` 加 `ExclusiveTest`：
+- `resolve` 的各種情形：一個值、多個值取最後加上的、加上後又移除的值不算、時間相同比 `id`、不認得的值、沒有加上紀錄、讀不到 event。
+- 看板：有重複值的單放到決定後的欄位；超過 20 張照舊放「狀態不明」；沒有重複值時不呼叫 event API。
+- 寫入：`act`／`edit`／`set_modules` 的 `remove_labels` 包含其他群組的多餘值；「現在清理」只送 `remove_labels`、衝突不寫入；指派不清理。
+
+假 GitLab 補上 `resource_label_events`（新增、改標籤時記錄）。畫面自測 `steps.tickets` 加 `exclusive_*`：卡片加註、詳細視窗的提示與「現在清理」、清理後 GitLab 上只剩一個值。
+
+#### 13.22.1 實作狀態（2026-12-18）
+
+- **已實作**：`tickets.EXCLUSIVE`、`needs_events`、`resolve`（純函式；同一群組只有一個認得的值時不必讀 event，不認得的值直接列為多餘）、`label_note`、`label_events`（讀不到回 `None`，401 往上拋）、`clean_labels`、`_add_extra`；`_view` 改用 `resolve` 的結果；`board` 只替有重複值的單讀 event（上限 `RESOLVE_MAX` 20），卡片加 `label_note`；`detail` 加 `raw_labels`、`label_note`、`label_extra`；`act`、`edit`、`set_modules`（開始處理經由 `act`）在同一次 `PUT` 移除多餘值，`set_modules` 即使 Module 沒變也會清理；`ticket_open`、`followups` 也用決定後的狀態。`Api.ticket_clean_labels(path, iid, seen_updated_at)`。
+- UI：看板卡片顯示「有多個狀態標籤，以最近加上的『…』為準」；詳細視窗的標籤列顯示 GitLab 上的所有標籤，多餘的值加刪除線，提示列附「現在清理」（成功後顯示「已移除多餘的標籤：…」並重讀）。
+- 假 GitLab：建立與 `PUT` 改標籤時記錄 `resource_label_events`，`events_forbidden` 模擬 403。
+- **測試**：`tests.test_tickets` 157 項通過（新增 `ExclusiveResolveTest` 7、`ExclusiveGitLabTest` 9）；畫面自測 `steps.tickets` 的 `exclusive_*`（卡片加註、詳細視窗為「待驗收」且動作為驗收結案／退回處理、刪除線標出 `adf-status::new`、「現在清理」後 GitLab 只剩 `adf-status::done`）與其他四個議題單步驟全部通過，`console_errors`、`dialogs` 為空。
+- **沒有驗證**：內網 GitLab 實機的 `resource_label_events` 回應格式與權限（Reporter 是否可讀）。
