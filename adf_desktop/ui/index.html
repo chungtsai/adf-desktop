@@ -189,7 +189,8 @@
     <p id="tkcInfo" class="mute" style="margin:0"></p>
     <div id="tkcWarn" class="tk-reason" hidden></div>
     <fieldset id="tkcFs" class="tk-fs">
-      <label>單號前綴（選填，英文字母開頭、英文或數字，最多 10 個字）<input id="tkcPrefix" maxlength="10" autocomplete="off" placeholder="例如 REQ，畫面顯示為 REQ-128"></label>
+      <label>單號前綴（選填，英文字母開頭、英文或數字，最多 10 個字）<input id="tkcPrefix" maxlength="10" autocomplete="off" placeholder="例如 PRJ，畫面顯示為 PRJ-128"></label>
+      <div id="tkcPrefixWarn" class="tk-reason" hidden></div>
       <div class="tk-cfg-days">
         <label>問題（bug）處理天數<input id="tkcBug" type="number" min="1" max="365" step="1"></label>
         <label>需求（feature）處理天數<input id="tkcFeature" type="number" min="1" max="365" step="1"></label>

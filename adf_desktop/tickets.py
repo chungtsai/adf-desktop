@@ -441,11 +441,18 @@ def _post_note(base: str, token: str, pid: str, iid: int, text: str) -> str | No
 
 
 def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at: str, comment: str = "",
-        assignee_id: int | None = None, to_status: str | None = None) -> dict:
+        assignee_id: int | None = None, to_status: str | None = None, *, module: str | None = None,
+        start_note: str | None = None) -> dict:
+    """module／start_note 只給「開始處理 → 交給 adf-develop」（設計 13.20）：同一次 PUT 加上 Module 標籤，
+    留言開頭改用 start_note（例如「開始處理，Module：admin-auth（CHANGE／BUGFIX）」）。"""
     _check_assignee(assignee_id)
     spec = ACTIONS.get(action)
     if spec is None or (assignee_id is not None and action != "confirm"):  # 只有「確認」可同時指派
         raise gitlab.GitLabError("invalid_action", INVALID_ACTION_MSG)
+    if (module is not None or start_note is not None) and action != "start":
+        raise gitlab.GitLabError("invalid_action", INVALID_ACTION_MSG)
+    if module is not None and (not isinstance(module, str) or not _MODULE_ID.fullmatch(module)):
+        raise gitlab.GitLabError("invalid", MODULE_ID_MSG)
     text = _check_comment(comment, spec["comment"] == "required")
     issue = _issue(base, token, pid, iid)
     if (issue.get("updated_at") or "") != (seen_updated_at or ""):
@@ -468,6 +475,11 @@ def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at:
         put["add_labels"] = f"adf-status::{target}"
         if old:
             put["remove_labels"] = ",".join(old)
+    if module is not None and MODULE_LABEL + module not in labels:
+        name = MODULE_LABEL + module
+        if any(r["result"] == "forbidden" for r in ensure_labels(base, token, pid, [name])):
+            raise gitlab.GitLabError("labels", f"沒有權限建立 Module 標籤（{name}），請專案的 Maintainer 協助")
+        put["add_labels"] = ",".join(x for x in (put.get("add_labels"), name) if x)
     if (event == "close" and state != "closed") or (event == "reopen" and state == "closed"):
         put["state_event"] = event
     has_assignee = bool(issue.get("assignees"))
@@ -478,7 +490,7 @@ def act(base: str, token: str, pid: str, iid: int, action: str, seen_updated_at:
         if isinstance(me, dict) and me.get("id") is not None:
             put["assignee_ids"] = [int(me["id"])]
     if action == "start":
-        text = "開始處理" + ("\n" + text if text.strip() else "")
+        text = (start_note or "開始處理") + ("\n" + text if text.strip() else "")
     if put:
         gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
     if text.strip():
@@ -693,6 +705,76 @@ def ticket_open(base: str, token: str, pid: str, iid: int) -> bool:
     return state != "closed" and status in _OPEN_STATUSES
 
 
+# ── 開始處理 → 交給 adf-develop（設計 13.20）──────────────
+
+WORK_KINDS = ("CHANGE", "NEW")
+INTENTS = ("FEATURE", "BUGFIX")
+ADF_ID_PREFIXES = ("REQ", "BR", "FS", "TC", "AC", "DEC", "WI")
+START_KIND_MSG = "工作類型不正確"
+BUG_NEW_HINT = "問題單通常是修改既有 Module"
+
+
+def start_plan(ticket_type: str, module_exists: bool) -> dict:
+    """工作類型的預選（設計 13.20 表格）：{kind, intent, hint}；kind 為 None 表示不建立 Work Item。"""
+    if ticket_type == "other" or ticket_type not in TYPES:
+        return {"kind": None, "intent": None, "hint": None}
+    if not module_exists:
+        return {"kind": "NEW", "intent": "FEATURE", "hint": BUG_NEW_HINT if ticket_type == "bug" else None}
+    return {"kind": "CHANGE", "intent": "BUGFIX" if ticket_type == "bug" else "FEATURE", "hint": None}
+
+
+def check_start(module, kind, intent) -> None:
+    """開始處理的參數：建立 Work Item 時要有 Module；不建立時 intent 也要是 None。不合法 → kind=invalid。"""
+    if module is not None and (not isinstance(module, str) or not _MODULE_ID.fullmatch(module)):
+        raise gitlab.GitLabError("invalid", MODULE_ID_MSG)
+    if kind is None:
+        if intent is not None:
+            raise gitlab.GitLabError("invalid", START_KIND_MSG)
+        return
+    if kind not in WORK_KINDS or intent not in INTENTS:
+        raise gitlab.GitLabError("invalid", START_KIND_MSG)
+    if module is None:
+        raise gitlab.GitLabError("invalid", "請選擇 Module")
+
+
+def start_note(module: str | None, kind: str | None, intent: str | None, work_item: str = "") -> str:
+    """寫到 GitLab 的留言開頭。"""
+    if work_item:
+        return f"開始處理，Module：{module}（接續 {work_item}）"
+    if kind is None:
+        return f"開始處理，Module：{module}（不建立 Work Item）" if module else "開始處理（不建立 Work Item）"
+    return f"開始處理，Module：{module}（{kind}／{intent}）"
+
+
+def start_prompt(iid: int, module: str | None, kind: str | None, intent: str | None, work_item: str = "") -> str:
+    """填進輸入框給 adf-develop 的說明（不自動送出）。Work Item 的 title 一律以 #<iid> 開頭（不用單號前綴）。"""
+    n = int(iid)
+    if work_item:
+        return f"/adf-develop 繼續處理議題單 #{n}（Module {module} 的 {work_item}）。"
+    if kind is None:
+        return f"請協助我處理議題單 #{n}："
+    what = (f"建立新的 Module {module}（NEW Work Item，Intent：{intent}）" if kind == "NEW"
+            else f"Module {module}，建立 CHANGE Work Item（Intent：{intent}）")
+    return (f"/adf-develop 依議題單 #{n} 處理：{what}。Work Item 的 title 請以「#{n} 」開頭，後面用 ADF 標準術語寫標題並先跟我確認；"
+            f"提交訊息關聯這張單時寫 Refs #{n}，不要寫 Closes 或 Fixes。")
+
+
+def continuing(mmap: dict | None, module: str | None, iid: int) -> str:
+    """這個 Module 目前（尚未完成）的 Work Item 已對應這張單時回它的編號，表示接續處理；否則空字串。"""
+    mm = (mmap or {}).get(module) if module else None
+    if mm and mm["iid"] == iid and not mm["finished"] and mm["work_item"]:
+        return mm["work_item"]
+    return ""
+
+
+def prefix_clash(prefix: str) -> str | None:
+    """單號前綴與 ADF 自己的 ID 開頭相同時的提示（Work Item 對應可能誤判）。"""
+    p = (prefix or "").upper()
+    if p in ADF_ID_PREFIXES:
+        return f"單號前綴「{prefix}」與 ADF 的 ID 開頭（{p}-）相同，Work Item 對應可能誤判；建議改用其他前綴"
+    return None
+
+
 def members(base: str, token: str, pid: str, query: str) -> list[dict]:
     data, _h = gitlab.api(base, token, "GET", f"/projects/{_pid(pid)}/members/all",
                           {"query": (query or "").strip(), "per_page": 100})
@@ -807,12 +889,12 @@ def read_config(base: str, token: str, pid: str) -> dict:
     items = [x for x in (items if isinstance(items, list) else []) if isinstance(x, dict) and x.get("iid") is not None]
     if not items:
         return {"config": default_config(), "iid": None, "updated_at": "", "web_url": "", "count": 0,
-                "problem": None, "notice": CONFIG_NONE_MSG}
+                "problem": None, "notice": CONFIG_NONE_MSG, "prefix_warning": None}
     it = items[0]
     cfg, problem = parse_config(it.get("description") or "")
     notice = f"有 {len(items)} 張設定單，使用最早建立的 #{it['iid']}" if len(items) > 1 else None
     return {"config": cfg, "iid": it["iid"], "updated_at": it.get("updated_at", ""), "web_url": it.get("web_url", ""),
-            "count": len(items), "problem": problem, "notice": notice}
+            "count": len(items), "problem": problem, "notice": notice, "prefix_warning": prefix_clash(cfg.get("ticket_prefix") or "")}
 
 
 def save_config(base: str, token: str, pid: str, values: dict, seen_iid: int | None, seen_updated_at: str) -> dict:

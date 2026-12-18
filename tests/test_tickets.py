@@ -1739,6 +1739,17 @@ class InboxTest(_ApiMixin, TicketsBase):
         gitlab.disconnect(self.api._store.settings)
         self.assertEqual(self.api.inbox(), {"configured": False, "groups": [], "unread": 0, "count": 0})
 
+    def test_local_path_for_items(self):
+        """收件匣的單若專案清單有同一個 GitLab 專案的本機專案，帶上 local_path（設計 13.20）；工程師也要對應。"""
+        self.api._store.update_settings({"role": "dev"})
+        r = self.api.inbox()
+        items = [x for g in r["groups"] for x in g["items"]]
+        self.assertTrue(items)
+        self.assertTrue(all(x["local_path"] == self.proj for x in items if x["project_path"].lower() == "g/p1"), items)
+        self.api._store.remove_project(self.proj)
+        r = self.api.inbox()
+        self.assertTrue(all(x["local_path"] is None for g in r["groups"] for x in g["items"]))
+
     def test_mark_unread_and_trim(self):
         res = {"groups": [{"key": "assigned", "items": [{"key": "a#1", "updated_at": "2"}]},
                           {"key": "created", "items": [{"key": "a#1", "updated_at": "2"}, {"key": "a#2", "updated_at": "1"}]}]}
@@ -1750,3 +1761,170 @@ class InboxTest(_ApiMixin, TicketsBase):
         t = self.inbox.trim(big)
         self.assertEqual(len(t), self.inbox.SEEN_MAX)
         self.assertNotIn("k0", t)
+
+
+class StartTest(TicketsBase):
+    """開始處理 → 交給 adf-develop（設計 13.20）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.add_labels([x["name"] for x in tickets.all_labels()] + ["adf-module:admin-auth"])
+
+    def mk(self, labels, iid=1, **kw):
+        return self.make_issue(iid, ["adf::ticket", *labels], **kw)
+
+    def start(self, it, module="admin-auth", kind="CHANGE", intent="BUGFIX", comment="", seen=None, wi=""):
+        tickets.check_start(module, kind, intent)
+        return tickets.act(self.base, self.tok, self.pid, it["iid"], "start", it["updated_at"] if seen is None else seen, comment,
+                           module=module, start_note=tickets.start_note(module, kind, intent, wi))
+
+    def err(self, *a, **kw):
+        with self.assertRaises(gitlab.GitLabError) as c:
+            self.start(*a, **kw)
+        return c.exception
+
+    def test_plan_table(self):
+        P = tickets.start_plan
+        self.assertEqual(P("bug", True), {"kind": "CHANGE", "intent": "BUGFIX", "hint": None})
+        self.assertEqual(P("bug", False), {"kind": "NEW", "intent": "FEATURE", "hint": tickets.BUG_NEW_HINT})
+        self.assertEqual(P("feature", True), {"kind": "CHANGE", "intent": "FEATURE", "hint": None})
+        self.assertEqual(P("feature", False), {"kind": "NEW", "intent": "FEATURE", "hint": None})
+        for t in ("other", "", "x"):
+            self.assertEqual(P(t, True)["kind"], None)
+
+    def test_prompt_texts(self):
+        p = tickets.start_prompt(128, "admin-auth", "CHANGE", "BUGFIX")
+        self.assertEqual(p, "/adf-develop 依議題單 #128 處理：Module admin-auth，建立 CHANGE Work Item（Intent：BUGFIX）。"
+                            "Work Item 的 title 請以「#128 」開頭，後面用 ADF 標準術語寫標題並先跟我確認；"
+                            "提交訊息關聯這張單時寫 Refs #128，不要寫 Closes 或 Fixes。")
+        p = tickets.start_prompt(7, "new-one", "NEW", "FEATURE")
+        self.assertIn("建立新的 Module new-one（NEW Work Item，Intent：FEATURE）", p)
+        self.assertIn("「#7 」開頭", p)
+        self.assertNotIn("Closes #", p.replace("不要寫 Closes 或 Fixes", ""))
+        self.assertEqual(tickets.start_prompt(3, "admin-auth", "CHANGE", "FEATURE", "WI-003"),
+                         "/adf-develop 繼續處理議題單 #3（Module admin-auth 的 WI-003）。")
+        self.assertEqual(tickets.start_prompt(3, None, None, None), "請協助我處理議題單 #3：")
+        self.assertEqual(tickets.start_note("m", "CHANGE", "BUGFIX"), "開始處理，Module：m（CHANGE／BUGFIX）")
+        self.assertEqual(tickets.start_note("m", None, None, "WI-2"), "開始處理，Module：m（接續 WI-2）")
+        self.assertEqual(tickets.start_note(None, None, None), "開始處理（不建立 Work Item）")
+
+    def test_one_put_with_status_module_assignee(self):
+        it = self.mk(["adf-status::confirmed"])
+        self.assertEqual(self.start(it, module="brand-new", kind="NEW", intent="FEATURE", comment="先看日誌"), {"ok": True})
+        self.assertEqual(len(self.fake.puts), 1)
+        put = self.fake.puts[0]
+        self.assertEqual(put["add_labels"], "adf-status::in-progress,adf-module:brand-new")
+        self.assertEqual(put["remove_labels"], "adf-status::confirmed")
+        self.assertEqual(put["assignee_ids"], [1])
+        made = next(x for x in self.fake.labels if x["name"] == "adf-module:brand-new")  # 缺少的標籤補建
+        self.assertEqual(made["color"], tickets.MODULE_COLOR)
+        self.assertEqual(self.fake.notes[1][-1]["body"], "開始處理，Module：brand-new（NEW／FEATURE）\n先看日誌")
+
+    def test_existing_module_label_not_added_again(self):
+        it = self.mk(["adf-status::confirmed", "adf-module:admin-auth"], assignees=[LEE])
+        self.start(it)
+        self.assertEqual(self.fake.puts[0]["add_labels"], "adf-status::in-progress")
+        self.assertNotIn("assignee_ids", self.fake.puts[0])
+        self.assertFalse(self.posts("/labels"))
+
+    def test_no_work_item_without_module(self):
+        it = self.mk(["adf-status::confirmed", "adf-type::other"])
+        self.start(it, module=None, kind=None, intent=None)
+        self.assertEqual(self.fake.notes[1][-1]["body"], "開始處理（不建立 Work Item）")
+
+    def test_conflict_and_wrong_state_no_write(self):
+        it = self.mk(["adf-status::confirmed"])
+        self.assertEqual(self.err(it, seen="2020-01-01T00:00:00Z").kind, "conflict")
+        j = self.mk(["adf-status::new"], iid=2)
+        self.assertEqual(self.err(j).kind, "invalid_action")
+        self.assertFalse(self.fake.puts)
+        self.assertFalse(self.posts("/labels"))
+
+    def test_invalid_params_no_request(self):
+        it = self.mk(["adf-status::confirmed"])
+        n = len(self.fake.requests)
+        for module, kind, intent in [("bad id", "CHANGE", "BUGFIX"), ("有中文", None, None), ("x" * 65, "NEW", "FEATURE"),
+                                     ("m", "REFACTOR", "BUGFIX"), ("m", "CHANGE", "SECURITY_FIX"), ("m", None, "BUGFIX"),
+                                     (None, "CHANGE", "BUGFIX"), (5, None, None)]:
+            with self.subTest(module=module, kind=kind, intent=intent):
+                self.assertEqual(self.err(it, module=module, kind=kind, intent=intent).kind, "invalid")
+        with self.assertRaises(gitlab.GitLabError) as c:  # module 只給「開始處理」
+            tickets.act(self.base, self.tok, self.pid, 1, "finish", it["updated_at"], module="m")
+        self.assertEqual(c.exception.kind, "invalid_action")
+        with self.assertRaises(gitlab.GitLabError) as c:
+            tickets.act(self.base, self.tok, self.pid, 1, "start", it["updated_at"], module="a b")
+        self.assertEqual(c.exception.kind, "invalid")
+        self.assertEqual(len(self.fake.requests), n)
+
+    def test_label_forbidden(self):
+        self.fake.forbid.add("labels")
+        it = self.mk(["adf-status::confirmed"])
+        self.assertEqual(self.err(it, module="brand-new").kind, "labels")
+        self.assertFalse(self.fake.puts)
+
+    def test_continuing_and_busy(self):
+        mmap = tickets.module_map([_mod("admin-auth", "WI-003", "#5 匯入"), _mod("done-one", "WI-1", "#5 x", done=5, total=5),
+                                   _mod("other", "WI-2", "#9 y")])
+        self.assertEqual(tickets.continuing(mmap, "admin-auth", 5), "WI-003")
+        self.assertEqual(tickets.continuing(mmap, "done-one", 5), "")   # 已完成：不接續
+        self.assertEqual(tickets.continuing(mmap, "other", 5), "")
+        self.assertEqual(tickets.continuing(None, "admin-auth", 5), "")
+        self.assertEqual(tickets.module_busy(mmap, "other", 5), {"module": "other", "work_item": "WI-2", "iid": 9})
+
+    def test_prefix_clash(self):
+        for p in ("REQ", "req", "WI", "Dec"):
+            self.assertIn("與 ADF 的 ID 開頭", tickets.prefix_clash(p))
+        for p in ("", "PRJ", "REQX"):
+            self.assertIsNone(tickets.prefix_clash(p))
+        self.assertIsNone(tickets.read_config(self.base, self.tok, self.pid)["prefix_warning"])
+        tickets.save_config(self.base, self.tok, self.pid, {"ticket_prefix": "REQ", "due_days": {}}, None, "")
+        self.assertIn("REQ-", tickets.read_config(self.base, self.tok, self.pid)["prefix_warning"])
+
+
+class ApiStartTest(_ApiMixin, TicketsBase):
+    def setUp(self):
+        super().setUp()
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.proj = str(Path(td.name) / "repo")
+        subprocess.run(["git", "init", "-q", self.proj], check=True)
+        subprocess.run(["git", "-C", self.proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        self.api = self.make_api()
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def test_start_returns_prompt_and_block(self):
+        it = self.make_issue(4, ["adf::ticket", "adf-status::confirmed", "adf-type::bug"], description="匯出錯誤")
+        d = self.api.ticket_detail(self.proj, 4)
+        self.assertEqual((d["adf_ready"], d["module_map"]), (False, None))  # 不是 ADF 專案：沿用只改狀態的表單
+        self.api._reports[self.proj] = {"modules": [_mod("admin-auth", "WI-003", "#5 匯入")]}
+        d = self.api.ticket_detail(self.proj, 4)
+        self.assertTrue(d["adf_ready"])
+        self.assertEqual(d["module_map"]["admin-auth"]["iid"], 5)
+        r = self.api.ticket_start(self.proj, 4, it["updated_at"], "admin-auth", "CHANGE", "BUGFIX", "")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["prompt"].startswith("/adf-develop 依議題單 #4 處理：Module admin-auth，建立 CHANGE"))
+        self.assertIn('<adf-desktop-ticket project="g/p1" iid="4">', r["text"])
+        self.assertIn("狀態：處理中", r["text"])  # 寫回後重新讀取
+        self.assertEqual(r["continue"], "")
+        self.assertNotIn("glpat-good", json.dumps(r, ensure_ascii=False))
+
+    def test_continue_current_work_item(self):
+        it = self.make_issue(5, ["adf::ticket", "adf-status::confirmed", "adf-type::feature"])
+        self.api._reports[self.proj] = {"modules": [_mod("admin-auth", "WI-003", "#5 匯入")]}
+        r = self.api.ticket_start(self.proj, 5, it["updated_at"], "admin-auth", "NEW", "FEATURE", "")
+        self.assertEqual((r["continue"], r["prompt"]), ("WI-003", "/adf-develop 繼續處理議題單 #5（Module admin-auth 的 WI-003）。"))
+        self.assertEqual(self.fake.notes[5][-1]["body"], "開始處理，Module：admin-auth（接續 WI-003）")
+
+    def test_errors(self):
+        it = self.make_issue(4, ["adf::ticket", "adf-status::confirmed"])
+        self.assertEqual(self.api.ticket_start("gitlab:1", 4, it["updated_at"], "m", "CHANGE", "BUGFIX")["kind"], "not_local")
+        self.assertEqual(self.api.ticket_start(self.proj, 4, "old", "m", "CHANGE", "BUGFIX")["kind"], "conflict")
+        for args in [("x", it["updated_at"], "m", "CHANGE", "BUGFIX"), (4, None, "m", "CHANGE", "BUGFIX"),
+                     (4, it["updated_at"], 3, "CHANGE", "BUGFIX"), (4, it["updated_at"], "m", "BAD", "BUGFIX")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.api.ticket_start(self.proj, *args)["kind"], "invalid")
+        self.assertFalse(self.fake.puts)
+        self.assertEqual(self.api.ticket_detail("gitlab:1", 4)["adf_ready"], False)

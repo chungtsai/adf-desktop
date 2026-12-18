@@ -287,8 +287,39 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
     send()
     a["fix_done"] = done("待確認")
     a["fix_col"] = _wait(w, f"{col(11)} === 'new' && 'new'", 30)
+    # 開始處理 → 交給 adf-develop（設計 13.20）：第 4 張（已確認、需求），以假的本機報告（admin-auth 正在處理 #5）
+    api._reports[path] = {"modules": [{"id": "admin-auth", "work_item_id": "WI-003", "title": "#5 批次匯入", "done": 1, "total": 5, "current": "Design"},
+                                      {"id": "survey", "work_item_id": "CHANGE_ME", "title": "CHANGE_ME", "done": 0, "total": 5, "current": ""}]}
+    try:
+        val = lambda i: f"document.getElementById('{i}').value"  # noqa: E731
+        hint = "(()=>{const h=document.getElementById('tkdStartHint'); return h.hidden ? '' : h.textContent})()"
+        a["ai_open"] = open_detail(4, "start")
+        js("document.querySelector('#tkdActs [data-act=start]').click()")
+        a["ai_form"] = _wait(w, "!!document.getElementById('tkdStartMod') && 'ok'", 10)
+        a["ai_default"] = js(f"[{val('tkdStartMod')}, {val('tkdStartKind')}, document.getElementById('tkdSend').disabled].join()")
+        js("const m=document.getElementById('tkdStartMod'); m.value='admin-auth'; m.onchange()")
+        a["ai_busy"] = js(f"{val('tkdStartKind')} + '｜' + {hint}")
+        js("const m=document.getElementById('tkdStartMod'); m.value='survey'; m.onchange()")
+        a["ai_free"] = js(f"{val('tkdStartKind')} + '｜' + {hint}")
+        js("document.getElementById('tkdText').value='自測開始處理'; TK.cur.r.updated_at='stale'; document.getElementById('tkdSend').click()")
+        a["ai_conflict"] = _wait(w, f"document.getElementById('tkdMsg').textContent.includes('剛被別人改過') && !!document.getElementById('tkdStartMod')"
+                                    f" && {val('tkdStartMod')} === 'survey' && {val('tkdText')} === '自測開始處理' && 'ok'", 20)
+        js("document.getElementById('input').value=''; const b=document.getElementById('tkdSend'); b.click(); b.click()")
+        a["ai_chat"] = _wait(w, "!document.getElementById('tkDetailDlg').open && (chatOf(current).ticket||{}).iid === 4 && document.getElementById('input').value", 30)
+        a["ai_notice"] = js("[...document.querySelectorAll('.chat.on .notice')].some(n => n.textContent.includes('已開始處理議題單 #4'))"
+                            " && [...document.querySelectorAll('.chat.on .notice')].some(n => n.textContent.includes('下一則訊息會附上議題單 #4'))")
+        a["ai_order"] = js("(()=>{const t=chatJoin(document.getElementById('input').value, {text: 'BG'}, chatOf(current).ticket, true);"
+                           " return t.startsWith('/adf-develop ') && t.indexOf('<adf-desktop-ticket') > t.indexOf('Refs #4') && !t.includes('BG')})()")
+        a["ai_col"] = _wait(w, f"{col(4)} === 'in-progress' && 'in-progress'", 30)
+        d = api.ticket_detail(path, 4)
+        a["ai_gitlab"] = {"labels": [x for x in d["labels"] if x.startswith(("adf-status", "adf-module"))],
+                          "note": (d["notes"][-1]["body"] if d["notes"] else "")}
+        js("[...document.querySelectorAll('.chat.on .notice button.link')].filter(b => b.textContent === '不要帶入').pop().click();"
+           " document.getElementById('input').value = ''")
+    finally:
+        api._reports.pop(path, None)
     a["dialogs"] = js("__dialogs.length") - dialogs0
-    js("document.getElementById('tkdClose').click()")
+    js("(()=>{const d=document.getElementById('tkDetailDlg'); if (d.open) document.getElementById('tkdClose').click()})()")
     sx = a["need_xss"]
     a["pass"] = bool(
         a["sort_pm"] == "accept,confirm,reopen" and a["sort_dev"] == "resume,accept,reopen"
@@ -311,6 +342,12 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
         and a["comment_form"] and a["comment_send_disabled_blank"] and a["comment_notes"] == 1 and a["comment_status_same"] == "待確認"
         and a["fix_open"] and a["fix_buttons"] == "修正狀態｜Module…｜指派…｜留言…" and a["fix_form"] and a["fix_options"] == 9
         and a["fix_send_disabled_nostatus"] and a["fix_send_enabled"] and a["fix_done"] and a["fix_col"]
+        and a["ai_open"] and a["ai_form"] and a["ai_default"] == ",NEW/FEATURE,true"
+        and a["ai_busy"] == "CHANGE/FEATURE｜admin-auth 目前的 Work Item 是 WI-003（#5），尚未結案。先完成 #5，或改選別的 Module"
+        and a["ai_free"] == "CHANGE/FEATURE｜" and a["ai_conflict"]
+        and (a["ai_chat"] or "").startswith("/adf-develop 依議題單 #4 處理：Module survey，建立 CHANGE Work Item（Intent：FEATURE）。")
+        and a["ai_notice"] and a["ai_order"] and a["ai_col"]
+        and a["ai_gitlab"] == {"labels": ["adf-status::in-progress", "adf-module:survey"], "note": "開始處理，Module：survey（CHANGE／FEATURE）\n自測開始處理"}
         and a["dialogs"] == 0)
 
 
@@ -342,6 +379,7 @@ def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
         js(f"{row}.click()")
         t["detail"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.getElementById('tkdTitle').textContent.includes('自測待辦') && document.getElementById('tkdTitle').textContent", 20)
         t["detail_acts"] = js("[...document.querySelectorAll('#tkdActs button')].map(b => b.textContent).join('｜')")
+        t["local_open"] = js(f"TK.dpath === {json.dumps(path)}")  # 同一個 GitLab 專案在專案清單：改用本機專案開啟（設計 13.20）
         t["read_local"] = js(f"!TODO.groups.flatMap(g => g.items).some(x => x.iid === {iid} && x.unread)")
         js("document.getElementById('tkdClose').click()")
         js(f"window.__todoDone = {loaded}; todoLoad(true)")
@@ -364,7 +402,7 @@ def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
                      and f"#{iid}" in (t["row_text"] or "") and "自測待辦" in (t["row_text"] or "") and "待確認" in (t["row_text"] or "")
                      and "尚未確認" in (t["row_text"] or "") and "● 新" in (t["row_text"] or "")
                      and "unread" in (t["row_class"] or "") and "unconfirmed" in (t["row_class"] or "")
-                     and t["detail"] and "確認" in t["detail_acts"] and t["read_local"] and t["read_after_reload"])
+                     and t["detail"] and "確認" in t["detail_acts"] and t["local_open"] and t["read_local"] and t["read_after_reload"])
     f["pass"] = bool("待確認" in (f["item"] or "") and "確認" in f["buttons"] and "完成，請驗收" not in f["buttons"]
                      and f["form_text"] == "已推送 main 的 2 個提交：abc1234、def5678" and f["no_write"])
 

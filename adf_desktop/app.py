@@ -821,6 +821,9 @@ class Api:
                                      lambda n: tickets.ticket_open(base, token, pid, n))
             d["local_modules"] = sorted(mmap) if mmap is not None else None
             d["modules_problem"] = problem
+            # 開始處理 → 交給 adf-develop（設計 13.20）：本機專案有 ADF 時用新表單；module_map 給表單判斷忙碌與接續
+            d["adf_ready"] = self._adf_ready(path, mmap)
+            d["module_map"] = mmap
             self._inbox_seen(base, inbox._key(d.get("project_path") or "", pid, d.get("iid")), d.get("updated_at") or "")
             return d
         return self._ticket_item(path, run)
@@ -835,6 +838,47 @@ class Api:
         def run(base, token, pid):
             d = tickets.detail(base, token, pid, iid)
             return {"ok": True, "iid": d.get("iid"), "title": d.get("title", ""), "text": tickets.chat_block(d, pid)}
+        return self._ticket_item(path, run)
+
+    def _adf_ready(self, path: str, mmap: dict | None) -> bool:
+        """本機專案已安裝 ADF（或已有本機報告）：「開始處理」可以交給 adf-develop。"""
+        if not isinstance(path, str) or path.startswith("gitlab:"):
+            return False
+        if mmap is not None:
+            return True
+        try:
+            return self._project(path).get("state") == "installed"
+        except Exception:  # noqa: BLE001
+            return False
+
+    def ticket_start(self, path: str, iid: int, seen_updated_at: str, module, kind, intent, comment: str = "") -> dict:
+        """開始處理 → 交給 adf-develop（設計 13.20）：寫回狀態、負責人、Module 標籤與留言，再組成帶進對話的資料區塊
+        與給 adf-develop 的說明（App 不送出）。Module 目前的 Work Item 已對應這張單時改為接續。"""
+        if not isinstance(path, str) or path.startswith("gitlab:"):
+            return {"error": "這個專案不在 App 的專案清單，無法交給 AI", "kind": "not_local"}
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if not isinstance(seen_updated_at, str) or not isinstance(comment, str):
+            return self._ticket_bad("參數不正確")
+        if any(x is not None and not isinstance(x, str) for x in (module, kind, intent)):
+            return self._ticket_bad("參數不正確")
+
+        def run(base, token, pid):
+            tickets.check_start(module, kind, intent)
+            mmap, _problem = self._module_map(path, base, token, pid)
+            wi = tickets.continuing(mmap, module, n)
+            k, i = (None, None) if wi else (kind, intent)
+            r = tickets.act(base, token, pid, n, "start", seen_updated_at, comment,
+                            module=module, start_note=tickets.start_note(module, k, i, wi))
+            out = {**r, "iid": n, "prompt": tickets.start_prompt(n, module, k, i, wi), "continue": wi}
+            try:  # 狀態已寫入：讀不到單的內容時仍回 ok，只是不帶資料區塊
+                d = tickets.detail(base, token, pid, n)
+            except gitlab.GitLabError as e:
+                if e.kind == "unauthorized":
+                    raise
+                return {**out, "title": "", "text": None, "chat_error": f"已開始處理，但讀不到單的內容（{e.message}），這次不附上議題單"}
+            return {**out, "title": d.get("title", ""), "text": tickets.chat_block(d, pid)}
         return self._ticket_item(path, run)
 
     def ticket_act(self, path: str, iid: int, action: str, seen_updated_at: str, comment: str = "",
@@ -923,15 +967,18 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"error": self._redact_obj(str(e)) or type(e).__name__}
         role = self._store.settings.get("role") or ""
+        local: dict[str, str] = {}  # GitLab 專案路徑（小寫）→ 本機專案：收件匣的單改用本機專案開啟（設計 13.20）
         pids: list[str] = []
-        if set(inbox.groups_for(role)) - set(inbox.BASE_GROUPS):
-            for p in self._store.projects:
-                try:
-                    pid = gitlab.project_path(base, gitops.remote_url(p["path"]))
-                except Exception:  # noqa: BLE001  單一專案讀不到 origin 就略過
-                    pid = None
-                if pid:
-                    pids.append(pid)
+        for p in self._store.projects:
+            try:
+                pid = gitlab.project_path(base, gitops.remote_url(p["path"]))
+            except Exception:  # noqa: BLE001  單一專案讀不到 origin 就略過
+                pid = None
+            if pid:
+                pids.append(pid)
+                local.setdefault(pid.lower(), p["path"])
+        if not set(inbox.groups_for(role)) - set(inbox.BASE_GROUPS):
+            pids = []
         try:
             res = inbox.collect(base, token, role, pids)
         except gitlab.GitLabError as e:
@@ -941,6 +988,9 @@ class Api:
             return {"error": self._redact_obj(e.message)}
         except Exception as e:  # noqa: BLE001  pywebview 不該收到例外
             return {"error": self._redact_obj(str(e)) or type(e).__name__}
+        for g in res["groups"]:
+            for x in g["items"]:
+                x["local_path"] = local.get((x.get("project_path") or "").lower())
         d = self._inbox_load()
         res, d[base] = inbox.mark_unread(res, d.get(base) if isinstance(d.get(base), dict) else None)
         self._inbox_save(d)

@@ -1147,3 +1147,8 @@ class SkillListTest(unittest.TestCase):
         self.assertEqual(pr.skill_for_acp("/adf-ask"), "請使用 ADF Skill `adf-ask`")
         self.assertEqual(pr.skill_for_acp("/etc/hosts 看一下"), "/etc/hosts 看一下")
         self.assertEqual(pr.skill_for_acp("一般訊息"), "一般訊息")
+        # Skill 訊息帶議題單（設計 13.20）：資料區塊接在說明之後，轉換時整段保留
+        msg = "/adf-develop 依議題單 #12 處理\n\n---\n\n以下 <adf-desktop-ticket> 區塊…\n<adf-desktop-ticket iid=\"12\">\n標題：x\n</adf-desktop-ticket>"
+        out = pr.skill_for_acp(msg)
+        self.assertTrue(out.startswith("請使用 ADF Skill `adf-develop`：依議題單 #12 處理\n\n---\n\n"))
+        self.assertTrue(out.endswith("</adf-desktop-ticket>"))

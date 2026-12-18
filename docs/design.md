@@ -1738,7 +1738,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
   1. 後端 `ticket_chat_context(path, iid)` **重新讀取**單的內容（不用畫面上的舊資料），由 Python 組成資料區塊（下方格式）。
   2. 關閉詳細視窗；目前專案不是這張單的專案時先切換過去。
   3. 對話中顯示「下一則訊息會附上議題單 #n（標題）的內容」與「不要帶入」；輸入框（空白時）填入「請協助我處理議題單 #n：」，游標在最後，**不自動送出**。
-  4. 送出下一則訊息時，資料區塊附在訊息前面（與釘選補充詞相同的方式，兩者都有時議題單在前）；訊息下方標示「＋ 議題單 #n」。以 `/adf-*` 呼叫 Skill 的訊息不附加（`/` 要在最前面），留到下一則並提示。
+  4. 送出下一則訊息時，資料區塊附在訊息前面（與釘選補充詞相同的方式，兩者都有時議題單在前）；訊息下方標示「＋ 議題單 #n」。以 `/adf-*` 呼叫 Skill 的訊息改為把資料區塊接在說明**之後**（`/` 仍在最前面；13.20 修改，原本是不附加、留到下一則）。
   5. 帶入後再按另一張單，取代前一張（一次只帶一張）。
 - **資料區塊**（`tickets.chat_block`）：
 
@@ -1886,11 +1886,11 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **測試**：`tests.test_tickets` 127 項通過（新增 `ModuleLabelTest` 6、`LinksTest` 4、`ApiModulesTest` 1）；畫面自測 `steps.tickets` 的 `module_*` 與其他步驟全部通過，`console_errors`、`dialogs` 為空，1360／1040 寬沒有橫向捲動。
 - **沒有驗證**：內網 GitLab 實機；Reporter 建立 `adf-module:` 標籤與修改別人 Issue 標籤的權限（13.9 實作前驗證第 3 項）；真實 ADF 專案的報告產生時間對看板讀取速度的影響。
 
-### 13.20 議題單：開始處理 → 交給 adf-develop（2026-12-17，DRAFT）
+### 13.20 議題單：開始處理 → 交給 adf-develop（2026-12-17，已確認）
 
 **目的**：13.7.2、13.7.3 第 6 步「工程師按『開始處理』→ AI 依單的內容建議 ADF 說法並啟動 `adf-develop`（工程師確認才開始）」的實作（盤點清單第 5 項）。13.12 的「開始處理」目前只改狀態；這一段把它接到 ADF：選 Module 與工作類型、提示同 Module 正在處理別張單、把單的內容與給 `adf-develop` 的說明帶進對話。
 
-**與 13.7 的差異（需確認）**：
+**與 13.7 的差異（2026-12-17 使用者確認五點都同意）**：
 
 1. **「ADF 說法」由 `adf-develop` 在對話中確認，不另外先問一次 AI**：App 依單的類型與 Module 用**範本**產生給 `adf-develop` 的說明（下述），連同單的資料區塊帶進對話。ADF 本身在建立 Work Item 時就會依 `glossary.md` 把說法改成標準術語、向工程師確認標題與範圍（`adf-feature-init`），所以不必在按鈕後多一次 AI 呼叫與等待；「整理成 ADF 說法」給 PM 用的版本仍是第 11 項。
 2. **狀態在對話框按「開始處理」時就寫回**：`in-progress`、沒有負責人時指派給自己、加上選定的 `adf-module:` 標籤、留言「開始處理，Module：admin-auth」，之後才帶進對話。對話中的訊息**不自動送出**，工程師按送出才真正啟動 `adf-develop`。
@@ -1934,3 +1934,11 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 **本段不做**：`adf-loop::` 與 heartbeat（第 6 項）；自動回填（第 3 項）；PM 用的「整理成 ADF 說法」（第 11 項）；在 App 中直接改 `manifest.yaml`（一律由 ADF Skill 建立 Work Item）。
 
 **測試**：`tests.test_tickets` 加 `StartTest`（工作類型預選表、說明文字的各種情形、`#n` 開頭與 `Refs`、Module 標籤與狀態同一次 `PUT`、缺少標籤補建、衝突與狀態已變不寫入、Module ID 不合法不呼叫 GitLab、`module_busy` 提示、接續目前的 Work Item、前綴與 ADF ID 相同的提示）、收件匣的單對應到本機專案；`tests.test_core` 的 Skill 訊息帶議題單的順序；畫面自測 `steps.ticket_actions` 的開始處理改走新表單：預選、忙碌提示、按下後狀態欄位移動、輸入框內容、資料區塊在說明之後。
+
+#### 13.20.1 實作狀態（2026-12-17）
+
+- **已實作**：`tickets.start_plan`（工作類型預選表）、`check_start`、`start_note`、`start_prompt`、`continuing`（Module 目前未完成的 Work Item 已對應這張單 → 接續）、`prefix_clash`、`ADF_ID_PREFIXES`；`tickets.act` 加 `module`、`start_note` 參數（只給 `start`：同一次 `PUT` 加 `adf-module:` 標籤、缺少時補建，留言開頭改為「開始處理，Module：…（CHANGE／BUGFIX）」）；`read_config` 回 `prefix_warning`。
+- `Api.ticket_start(path, iid, seen_updated_at, module, kind, intent, comment)`：只接受本機專案；接續與否由後端依本機報告判斷；寫回後重新讀取組成資料區塊（讀不到時仍回 ok 並附 `chat_error`）。`ticket_detail` 加 `adf_ready`（本機專案已安裝 ADF 或已有本機報告）與 `module_map`。`Api.inbox` 每一列加 `local_path`（專案清單中 origin 指向同一個 GitLab 專案的本機專案，路徑不分大小寫比對）。
+- UI：`adf_ready` 時「開始處理」開新表單（Module 下拉＋「新的 Module…」、工作類型、忙碌／接續／問題單建新 Module 的提示、留言）；成功後切到該專案、輸入框放說明（原本打的字接在後面）、下一則訊息附上議題單；衝突時帶回剛才的選擇。沒有 ADF 或從收件匣開啟且沒有本機專案時沿用只改狀態的表單並說明原因。`send()` 的 Skill 訊息改為 `說明 + 議題單`（`chatJoin`），釘選補充詞仍不併入。收件匣有 `local_path` 時用本機專案開啟。議題單設定的前綴是 ADF ID 開頭時顯示提示，範例改為 `PRJ`。
+- **測試**：`tests.test_tickets` 新增 `StartTest` 10、`ApiStartTest` 3、`InboxTest.test_local_path_for_items`；`tests.test_core` 的 `test_acp_skill_text` 加議題單接在說明後的轉換；畫面自測 `steps.ticket_actions` 的 `ai_*`（預選、忙碌提示、衝突帶回、輸入框說明、資料區塊在說明之後、看板移到處理中、GitLab 上的標籤與留言）與 `steps.my_todos.local_open` 通過，五個步驟全部 pass，`console_errors`、`dialogs` 為空。
+- **沒有驗證**：內網 GitLab 實機；真實 `adf-develop` 收到說明與資料區塊後的行為（是否照 `#n` 開頭命名、glossary 確認流程）。
