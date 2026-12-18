@@ -507,6 +507,25 @@ blockquote p { margin:.2em 0; }
 .tk-ok { font-size:12px; background:#eef8f0; border:1px solid #b7dfc0; border-radius:8px; padding:6px 10px; overflow-wrap:anywhere; }
 #tkdMsg { margin-top:6px; }
 #tkdMsg[hidden], .tk-form[hidden] { display:none; }
+/* 整理成 ADF 說法、給外部的回覆（設計 13.26） */
+.tk-adf-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.tk-adf-row[hidden] { display:none; }
+.tk-adf-row .mute { font-size:12px; }
+.tk-adf-head { display:flex; gap:8px; align-items:center; }
+.tk-adf-head h4 { flex:1; }
+.tk-adf-mods label { flex-wrap:wrap; }
+.tk-adf-why { font-size:11px; color:var(--mute); flex-basis:100%; padding-left:22px; }
+.tk-ai-st { display:flex; gap:8px; align-items:center; font-size:12px; }
+.tk-ai-st[hidden] { display:none; }
+.tkr-opts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.tkr-opts select, .tkr-opts input { width:100%; box-sizing:border-box; }
+.tkr-preview { font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; border:1px dashed var(--line); border-radius:6px; padding:6px 8px; background:#fff; max-height:220px; overflow-y:auto; -webkit-user-select:text; user-select:text; }
+.tkr-preview mark.warn { background:#fde68a; }
+.tkr-preview mark.hint { background:#e0f2fe; }
+.tkr-marks { list-style:none; margin:0; padding:0; font-size:12px; display:flex; flex-direction:column; gap:2px; }
+.tkr-marks li.warn { color:#9a3412; }
+.tkr-marks li.hint { color:#075985; }
+.tkr-ok { font-size:12px; color:#166534; }
 
 #skillMenu { position:absolute; left:18px; right:18px; bottom:100%; max-height:300px; overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 -6px 20px rgba(20,26,36,.12); z-index:6; padding:4px; }
 #skillMenu[hidden] { display:none; }

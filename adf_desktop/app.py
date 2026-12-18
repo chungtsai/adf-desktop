@@ -22,8 +22,8 @@ from pathlib import Path
 
 import webview
 
-from . import auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, stats, tickets, tools, updater, versions
-from .agents import AgentRunner, make_agent
+from . import assist, auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, stats, tickets, tools, updater, versions
+from .agents import AgentRunner, make_agent, oneshot
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from . import config
 from .config import ROLES, Store, agents
@@ -56,6 +56,7 @@ class Api:
         self._tools_busy = False  # 正在下載安裝 Git／Node.js（同時只允許一個）
         self._stats_jobs: dict[str, dict] = {}  # 議題統計的背景工作（設計 13.25）
         self._stats_cache: dict = {}  # 議題統計的 label event：(專案, 單號, updated_at) → event，只在記憶體
+        self._assist_jobs: dict[str, dict] = {}  # 整理成 ADF 說法、給外部的回覆的 AI 呼叫（設計 13.26）
         self._ticket_picked: set[str] = set()  # ticket_pick_files 選過的檔案（正規化路徑）；建立成功後清空
 
     def _emit(self, event: dict) -> None:
@@ -727,8 +728,9 @@ class Api:
                         "in_project": full == root or full.startswith(root.rstrip("\\/") + os.sep)})
         return {"files": out}
 
-    def ticket_create(self, path: str, kind: str, title: str, description: str, files: list[str], form=None) -> dict:
-        """form = {subtype, fields, requester, confidential}（設計 13.23）；代外部提出（requester）只有角色 PM 可以。"""
+    def ticket_create(self, path: str, kind: str, title: str, description: str, files: list[str], form=None, adf=None) -> dict:
+        """form = {subtype, fields, requester, confidential}（設計 13.23）；代外部提出（requester）只有角色 PM 可以。
+        adf：確認過的 ADF 說法（設計 13.26，assist.check_adf 的格式），寫成說明的段落、結構區塊與 Module 標籤。"""
         def bad(msg, k="invalid"):
             return {"error": msg, "kind": k}
         title = (title or "").strip()
@@ -746,6 +748,15 @@ class Api:
                 tickets.check_form(kind, form.get("subtype"), form.get("fields") or {}, form.get("requester"), role)
             except ValueError as e:
                 return bad(str(e))
+        adf_arg = None
+        if adf is not None:
+            if kind not in assist.ADF_TYPES or role not in assist.ADF_ROLES:
+                return bad("只有角色是 PM、SA 的需求或問題單可以加上 ADF 說法")
+            try:
+                a = assist.check_adf(adf)
+            except ValueError as e:
+                return bad(str(e))
+            adf_arg = a
         files = list(files or [])
         if len(files) > tickets.MAX_FILES:
             return bad(f"附件最多 {tickets.MAX_FILES} 個")
@@ -761,14 +772,35 @@ class Api:
                     data.append((os.path.basename(str(f)), fh.read()))
         except OSError:
             return bad("讀不到選取的附件，請重新選擇", "file_read")
-        r = self._ticket(path, lambda b, t, p: {"ok": True, **tickets.create(
-            b, t, p, kind, title, description or "", data, role, APP_VERSION, form)})
+        def run(b, t, p):
+            extra = None
+            if adf_arg:
+                who = self._gl_user_name(b)
+                extra = {"section": assist.section(adf_arg, who), "modules": adf_arg["modules"],
+                         "meta": assist.adf_meta(adf_arg, who, datetime.now().astimezone().isoformat(timespec="seconds"))}
+            return {"ok": True, **tickets.create(b, t, p, kind, title, description or "", data, role, APP_VERSION, form, extra)}
+        r = self._ticket(path, run)
         if r.get("ok"):
             self._ticket_picked.clear()
         return r
 
     def _module_map(self, path: str, base: str, token: str, pid: str, fresh: bool = False) -> tuple[dict | None, str | None]:
         """本機專案的 ADF 報告 → tickets.module_map（設計 13.19）。不是本機專案或沒有安裝 ADF 時 (None, None)；
+        報告讀不到時 (None, 原因)。fresh=False 時沿用進度頁已算好的報告。"""
+        mods, problem = self._local_modules(path, fresh)
+        if mods is None:
+            return None, (f"讀不到本機 ADF 報告，無法顯示處理中與排隊中（{problem}）" if problem else None)
+        prefix = ""
+        if tickets.wi_needs_prefix(mods):
+            try:
+                prefix = tickets.read_config(base, token, pid)["config"].get("ticket_prefix") or ""
+            except gitlab.GitLabError as e:
+                if e.kind == "unauthorized":
+                    raise
+        return tickets.module_map(mods, prefix), None
+
+    def _local_modules(self, path: str, fresh: bool = False) -> tuple[list | None, str | None]:
+        """本機專案 ADF 報告的 Module（project.summarize 的 modules）。不是本機專案或沒有安裝 ADF 時 (None, None)；
         報告讀不到時 (None, 原因)。fresh=False 時沿用進度頁已算好的報告。"""
         if not isinstance(path, str) or path.startswith("gitlab:"):
             return None, None
@@ -780,17 +812,9 @@ class Api:
             try:
                 data = proj.raw_report(info)
             except Exception as e:  # noqa: BLE001  報告讀不到不影響看板
-                return None, f"讀不到本機 ADF 報告，無法顯示處理中與排隊中（{self._redact_obj(str(e))[:200]}）"
+                return None, self._redact_obj(str(e))[:200]
             self._reports[path] = summary = proj.friendly(proj.summarize(data), info)
-        mods = summary.get("modules") or []
-        prefix = ""
-        if tickets.wi_needs_prefix(mods):
-            try:
-                prefix = tickets.read_config(base, token, pid)["config"].get("ticket_prefix") or ""
-            except gitlab.GitLabError as e:
-                if e.kind == "unauthorized":
-                    raise
-        return tickets.module_map(mods, prefix), None
+        return summary.get("modules") or [], None
 
     def ticket_board(self, path: str, fresh: bool = False) -> dict:
         def run(base, token, pid):
@@ -955,6 +979,212 @@ class Api:
             return self._ticket_bad("議題編號不正確")
         if not isinstance(body, str):
             return self._ticket_bad("留言內容不正確")
+        return self._ticket_item(path, lambda b, t, p: tickets.comment(b, t, p, n, body))
+
+    # ---- 整理成 ADF 說法、給外部的回覆（設計 13.26）----
+    def _gl_user_name(self, base: str) -> str:
+        """寫進「○○確認」的名字：GitLab 連線時記下的使用者名稱，沒有時用設定的名字。"""
+        u = (gitlab._load_cache(base) or {}).get("user") or {}
+        return u.get("name") or u.get("username") or self._store.settings.get("user_name") or ""
+
+    def _assist_agent(self) -> tuple[dict, str | None]:
+        """目前選的 AI（一次性呼叫用）；未選、未安裝或未登入時拋 RuntimeError。"""
+        s = self._store.settings
+        defn = next((a for a in agents() if a["id"] == s.get("agent")), None)
+        if not defn:
+            raise RuntimeError("請先選擇 AI")
+        if not defn["available"]:
+            raise RuntimeError(f"{defn['label']} 尚未安裝或無法使用。{defn.get('hint', '')}")
+        if (self._auth.get(defn["id"]) or {}).get("status") == "logged_out":
+            raise RuntimeError(f"目前選的 AI「{defn['label']}」尚未登入")
+        return defn, (s.get("models") or {}).get(defn["id"]) or None
+
+    def _assist_start(self, prepare) -> dict:
+        """背景執行：prepare() 整理資料（可能讀 GitLab 與本機報告）→ 一次性 AI 呼叫 → finish(文字)。
+        prepare 回 {error, kind} 或 {system, prompt, task, mock, finish}。"""
+        try:
+            defn, model = self._assist_agent()
+        except RuntimeError as e:
+            return {"error": str(e), "kind": "agent"}
+        job = uuid.uuid4().hex
+        st = {"done": False, "phase": "prepare", "cancel": False, "cancel_fn": None, "result": None, "agent": defn["label"]}
+        with self._lock:
+            for k in [k for k, v in self._assist_jobs.items() if v["done"]][:-4]:
+                del self._assist_jobs[k]
+            self._assist_jobs[job] = st
+
+        def work():
+            try:
+                p = prepare()
+                if p.get("error"):
+                    r = p
+                elif st["cancel"]:
+                    r = {"cancelled": True}
+                else:
+                    st["phase"] = "ai"
+                    text = oneshot.run(defn, model, p["system"], p["prompt"], st, p.get("task", ""), p.get("mock"))
+                    r = {"ok": True, **p["finish"](text)}
+            except oneshot.OneshotError as e:
+                r = {"cancelled": True} if e.kind == "cancelled" else {"error": str(e), "kind": e.kind}
+            except Exception as e:  # noqa: BLE001
+                r = {"error": str(e) or type(e).__name__, "kind": "error"}
+            st.update(result=self._redact_obj(r), done=True)
+        threading.Thread(target=work, daemon=True).start()
+        return {"job": job, "agent": defn["label"]}
+
+    def ticket_assist_poll(self, job: str) -> dict:
+        st = self._assist_jobs.get(job) if isinstance(job, str) else None
+        if st is None:
+            return {"done": True, "error": "找不到這次 AI 呼叫，請再試一次", "kind": "error"}
+        if not st["done"]:
+            return {"done": False, "phase": st["phase"]}
+        return {"done": True, **(st["result"] or {})}
+
+    def ticket_assist_cancel(self, job: str) -> dict:
+        st = self._assist_jobs.get(job) if isinstance(job, str) else None
+        if st is not None and not st["done"]:
+            st["cancel"] = True
+            fn = st.get("cancel_fn")
+            if fn:
+                fn()
+        return {"ok": True}
+
+    def ticket_assist_adf(self, path: str, payload: dict) -> dict:
+        """整理成 ADF 說法（第 11 項）。payload = {mode: "form", kind, title, form}（提出需求表單）
+        或 {mode: "ticket", iid}（待確認、退回補充的單）。回 {job}；結果以 ticket_assist_poll 取得。"""
+        if self._store.settings.get("role") not in assist.ADF_ROLES:
+            return self._ticket_bad("「整理成 ADF 說法」給角色是 PM、SA 時使用")
+        if not isinstance(payload, dict) or payload.get("mode") not in ("form", "ticket"):
+            return self._ticket_bad("參數不正確")
+        if not isinstance(path, str) or path.startswith("gitlab:"):
+            return {"error": "這個專案不在 App 的專案清單，無法整理成 ADF 說法", "kind": "not_local"}
+        if payload["mode"] == "form":
+            kind, title = payload.get("kind"), payload.get("title")
+            if kind not in assist.ADF_TYPES:
+                return self._ticket_bad("只有需求、問題單可以整理成 ADF 說法")
+            if not isinstance(title, str):
+                return self._ticket_bad("參數不正確")
+            try:
+                t = assist.adf_input_form(kind, title.strip(), payload.get("form") if isinstance(payload.get("form"), dict) else {})
+            except ValueError as e:
+                return self._ticket_bad(str(e))
+            fetch = lambda: t  # noqa: E731
+        else:
+            n = self._ticket_iid(payload.get("iid"))
+            if n is None:
+                return self._ticket_bad("議題編號不正確")
+
+            def fetch():
+                r = self._ticket_item(path, lambda b, tk, p: {"ok": True, "d": tickets.detail(b, tk, p, n)})
+                if r.get("error"):
+                    return r
+                d = r["d"]
+                if not tickets._editable(d.get("status"), d.get("state")):
+                    return {"error": "只有待確認、退回補充的單可以整理成 ADF 說法", "kind": "invalid_action"}
+                if d.get("type") not in assist.ADF_TYPES:
+                    return {"error": "只有需求、問題單可以整理成 ADF 說法", "kind": "invalid"}
+                return assist.adf_input_ticket(d)
+
+        def prepare():
+            t = fetch()
+            if t.get("error"):
+                return t
+            mods, problem = self._local_modules(path)
+            ids = [m.get("id") for m in mods or [] if isinstance(m.get("id"), str)] if mods is not None else None
+            try:
+                gloss = self._gloss(path)
+            except Exception:  # noqa: BLE001  詞彙表讀不到時不帶
+                gloss = {}
+            return {"system": assist.ADF_SYSTEM, "prompt": assist.adf_prompt(t, mods, gloss), "task": "adf",
+                    "mock": {"modules": ids or [], "title": t.get("title"), "type": t.get("type")},
+                    "finish": lambda text: {"result": assist.parse_adf(text, ids), "local_modules": ids, "modules_problem": problem}}
+        return self._assist_start(prepare)
+
+    def ticket_adf_apply(self, path: str, iid: int, seen_updated_at: str, adf) -> dict:
+        """把確認過的 ADF 說法寫進待確認、退回補充的單（說明段落、結構區塊、Module 標籤，一次 PUT）。"""
+        if self._store.settings.get("role") not in assist.ADF_ROLES:
+            return self._ticket_bad("「整理成 ADF 說法」給角色是 PM、SA 時使用")
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if not isinstance(seen_updated_at, str):
+            return self._ticket_bad("參數不正確")
+        try:
+            a = assist.check_adf(adf)
+        except ValueError as e:
+            return self._ticket_bad(str(e))
+
+        def run(b, t, p):
+            who = self._gl_user_name(b)
+            meta = assist.adf_meta(a, who, datetime.now().astimezone().isoformat(timespec="seconds"))
+            return tickets.apply_adf(b, t, p, n, assist.put_section, assist.section(a, who), meta, a["modules"],
+                                     seen_updated_at, APP_VERSION)
+        return self._ticket_item(path, run)
+
+    def ticket_reply_facts(self, path: str, iid: int) -> dict:
+        """給外部的回覆（第 13 項）：重新讀取單，回回覆用的資料（只有設計 13.26.3 列的欄位）、預選的回覆類型，
+        以及規則檢查用的內部名稱（本機 Module ID、GitLab 主機，不給 AI）。"""
+        if self._store.settings.get("role") != "pm":
+            return self._ticket_bad("「給外部的回覆」給角色是 PM 時使用")
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+
+        def run(b, t, p):
+            d = tickets.detail(b, t, p, n)
+            mmap, _problem = self._module_map(path, b, t, p)
+            try:
+                prefix = tickets.read_config(b, t, p)["config"].get("ticket_prefix") or ""
+            except gitlab.GitLabError as e:
+                if e.kind == "unauthorized":
+                    raise
+                prefix = ""
+            host = urllib.parse.urlsplit(b).hostname or ""
+            return {"ok": True, "facts": assist.reply_facts(d, mmap, prefix),
+                    "kinds": [{"id": k, "name": v} for k, v in assist.REPLY_KINDS], "default_kind": assist.reply_default(d.get("status")),
+                    "tones": [{"id": k, "name": v} for k, v in assist.TONES.items()],
+                    "check_words": sorted(set(mmap or {}) | ({host} if host else set()) | set(d.get("modules") or [])),
+                    "allow_words": [assist.reply_facts(d, None, prefix)["no"]]}
+        return self._ticket_item(path, run)
+
+    def ticket_reply_template(self, facts, kind: str, eta: str, note: str, tone: str) -> dict:
+        try:
+            return {"ok": True, "text": assist.template(assist.clean_facts(facts), kind, eta, note, tone)}
+        except ValueError as e:
+            return self._ticket_bad(str(e))
+
+    def ticket_assist_reply(self, facts, kind: str, eta: str, note: str, tone: str, draft: str) -> dict:
+        """「用 AI 改寫」：只把回覆用的資料、PM 填的欄位與目前的範本交給 AI。回 {job}。"""
+        if self._store.settings.get("role") != "pm":
+            return self._ticket_bad("「給外部的回覆」給角色是 PM 時使用")
+        if not isinstance(draft, str) or len(draft) > assist.REPLY_TEXT_MAX:
+            return self._ticket_bad(f"回覆不可超過 {assist.REPLY_TEXT_MAX} 字")
+        f = assist.clean_facts(facts)
+        try:
+            prompt = assist.reply_prompt(f, kind, eta, note, tone, draft)
+        except ValueError as e:
+            return self._ticket_bad(str(e))
+        return self._assist_start(lambda: {"system": assist.REPLY_SYSTEM, "prompt": prompt, "task": "reply",
+                                           "mock": {"draft": draft}, "finish": lambda text: {"text": assist.parse_reply(text)}})
+
+    def ticket_reply_check(self, text: str, words=None, allow=None) -> dict:
+        """規則檢查；words 是內部名稱，allow 是這張單的單號（本來就要給外部看）。"""
+        if not isinstance(text, str):
+            return self._ticket_bad("參數不正確")
+        w = [x for x in words if isinstance(x, str)] if isinstance(words, list) else []
+        a = [x for x in allow if isinstance(x, str)] if isinstance(allow, list) else []
+        return {"ok": True, "marks": assist.external_check(text[:assist.REPLY_TEXT_MAX * 2], w, a)}
+
+    def ticket_reply_log(self, path: str, iid: int, text: str, requester=None) -> dict:
+        """在單上留言記錄這次對外回覆（選用）。"""
+        n = self._ticket_iid(iid)
+        if n is None:
+            return self._ticket_bad("議題編號不正確")
+        if not isinstance(text, str) or not text.strip():
+            return self._ticket_bad("回覆內容是空的")
+        body = assist.reply_log(text, requester if isinstance(requester, dict) else None)
+        if len(body) > tickets.NOTE_MAX:
+            return self._ticket_bad(f"留言不可超過 {tickets.NOTE_MAX} 字")
         return self._ticket_item(path, lambda b, t, p: tickets.comment(b, t, p, n, body))
 
     # ---- 收件匣（設計 13.18）----

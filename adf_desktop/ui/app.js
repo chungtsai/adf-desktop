@@ -2937,12 +2937,52 @@ function tkFormValues() {
 }
 function tkFormOk() {
   const f = TK.files, proxy = $('tkProxy').checked;
-  return !TK.sending && !!$('tkKind').value && !!$('tkSubtype').value && !!$('tkTitle').value.trim() && f.length <= TK_MAX_FILES
+  return !TK.sending && !TK.adfBusy && (!TK.adf || TK.adf.ok()) && !!$('tkKind').value && !!$('tkSubtype').value && !!$('tkTitle').value.trim() && f.length <= TK_MAX_FILES
     && ![...$('tkFields').querySelectorAll('[data-fid]')].some(el => el.dataset.req && !el.value.trim())
     && (!proxy || (!!$('tkReqName').value.trim() && !!$('tkReqVia').value))
     && !f.some(x => x.too_big) && !f.some(x => x.in_project && !x.confirmed);
 }
-function tkFormState() { $('tkSend').disabled = !tkFormOk(); }
+function tkFormState() { $('tkSend').disabled = !tkFormOk(); tkAdfRowState(); }
+// 整理成 ADF 說法（設計 13.26.2）：角色 PM、SA，需求或問題單，必填欄位都填了才能按
+function tkAdfRowState() {
+  const role = S.settings?.role ?? TK.ctx?.role, show = ['pm', 'sa'].includes(role) && ['feature', 'bug'].includes($('tkKind').value);
+  $('tkAdfRow').hidden = !show;
+  if (!show && (TK.adf || TK.adfBusy)) { tkAiCancel(); tkAdfDrop(); return; }
+  const reqOk = ![...$('tkFields').querySelectorAll('[data-fid]')].some(el => el.dataset.req && !el.value.trim());
+  $('tkAdfBtn').disabled = TK.sending || !!TK.adfBusy || !reqOk || !$('tkTitle').value.trim();
+}
+function tkAdfDrop() {  // 不採用：收起區塊；改過標題的話換回原本的標題
+  TK.adfSeq = (TK.adfSeq || 0) + 1; TK.adfBusy = false;
+  if (TK.adf?.restoreTitle) TK.adf.restoreTitle();
+  TK.adf = null; const box = $('tkAdfBox'); box.innerHTML = ''; box.hidden = true;
+  $('tkSend').disabled = !tkFormOk();
+}
+$('tkAdfBtn').onclick = async () => {
+  if ($('tkAdfBtn').disabled) return;
+  const box = $('tkAdfBox'), path = TK.path, my = TK.adfSeq = (TK.adfSeq || 0) + 1;
+  const prev = TK.adf ? {...TK.adf.value(), local: TK.adf.local, title: TK.adf.title} : null;
+  if (TK.adf?.restoreTitle) TK.adf.restoreTitle();
+  TK.adf = null; TK.adfBusy = true; tkFormState();
+  box.hidden = false; box.innerHTML = '';
+  const st = tkEl('span', '', '整理資料中…'); st.id = 'tkAdfStatus';
+  const line = tkEl('div', 'tk-ai-st'); line.append(st, tkBtn('取消', tkAiCancel)); line.lastChild.id = 'tkAdfCancel';
+  box.append(tkEl('h4', '', 'ADF 說法（AI 建議）'), line);
+  const r = await tkAiJob(() => api().ticket_assist_adf(path, {mode: 'form', kind: $('tkKind').value, title: $('tkTitle').value.trim(), form: tkFormValues()}),
+                          t => { st.textContent = t; }, () => my === TK.adfSeq && $('tkNewDlg').open);
+  if (my !== TK.adfSeq || !$('tkNewDlg').open) return;
+  TK.adfBusy = false; box.innerHTML = '';
+  const fail = r.error ? '⚠ ' + r.error : r.cancelled ? '已取消' : '';
+  if (fail && !prev) { box.append(tkEl('div', r.error ? 'gl-err' : 'mute', fail)); const c = tkBtn('關閉', tkAdfDrop); c.id = 'tkAdfDrop'; box.append(c); tkFormState(); return; }
+  const res = fail ? tkAdfKeepRes(prev) : r.result, local = fail ? prev.local : r.local_modules;
+  const head = tkEl('div', 'tk-adf-head'), drop = tkBtn('不採用', tkAdfDrop); drop.id = 'tkAdfDrop';
+  head.append(tkEl('h4', '', 'ADF 說法（AI 建議，可修改）'), drop); box.append(head);
+  if (fail) box.append(tkEl('div', r.error ? 'gl-err' : 'mute', fail + '（保留上一次的結果）'));
+  if (!fail && r.modules_problem) box.append(tkEl('div', 'tk-reason', `讀不到本機 ADF 報告（${r.modules_problem}），Module 只能自己輸入`));
+  TK.adf = tkAdfPanel(box, res, local, {type: $('tkKind').value, titleInput: $('tkTitle'), onChange: tkFormState});
+  if (TK.adf) box.append(tkEl('div', 'mute', '按「送出」時，這段會以「ADF 說法（含 AI 整理，你的名字確認）」寫在說明最後；外部的原文不會改。勾選的 Module 會加上標籤。'));
+  else { const c = tkBtn('關閉', tkAdfDrop); c.id = 'tkAdfDrop'; box.append(c); }
+  tkFormState();
+};
 function tkFileList() {
   const ul = $('tkFiles'); ul.innerHTML = '';
   for (const f of TK.files) {
@@ -2971,6 +3011,7 @@ function openTicketForm() {
   const k = $('tkKind'); k.innerHTML = ''; k.add(new Option('請選擇類型', ''));
   for (const [v, n] of Object.entries(TK.ctx.types)) k.add(new Option(n, v));
   k.value = ''; $('tkTitle').value = ''; $('tkFields').innerHTML = ''; tkFormFields('');
+  tkAiCancel(); TK.adf = null; tkAdfDrop();
   const pm = (S.settings?.role ?? TK.ctx.role) === 'pm', via = $('tkReqVia');  // 目前的角色（看板讀取後可能改過角色）
   $('tkProxyBox').hidden = !pm;
   via.innerHTML = ''; via.add(new Option('請選擇來源', ''));
@@ -2990,6 +3031,7 @@ $('tkReqContact').oninput = () => { if (!TK.confTouched) $('tkConf').checked = !
 $('tkConf').onchange = () => { TK.confTouched = true; };
 $('tkCancel').onclick = () => { if (!TK.sending) $('tkNewDlg').close(); };
 $('tkNewDlg').addEventListener('cancel', ev => { if (TK.sending) ev.preventDefault(); });
+$('tkNewDlg').addEventListener('close', () => { tkAiCancel(); TK.adf = null; tkAdfDrop(); });  // 清掉區塊：詳細視窗的同一組欄位 id 才不會重複
 $('tkAddFile').onclick = async () => {
   if (TK.sending) return;
   let r; try { r = await api().ticket_pick_files(TK.path); } catch (e) { return tkFormErr({error: `無法開啟檔案選擇視窗：${e}`}); }
@@ -3001,7 +3043,7 @@ $('tkSend').onclick = async () => {
   const path = TK.path, title = $('tkTitle').value.trim();
   TK.sending = true; $('tkSend').disabled = true; $('tkSend').textContent = '送出中…'; $('tkCancel').disabled = true; $('tkAddFile').disabled = true; tkFormErr(null);
   let r;
-  try { r = await api().ticket_create(path, $('tkKind').value, title, '', TK.files.map(f => f.path), tkFormValues()); }
+  try { r = await api().ticket_create(path, $('tkKind').value, title, '', TK.files.map(f => f.path), tkFormValues(), TK.adf ? TK.adf.value() : null); }
   catch (e) { r = {error: `送出失敗：${e}`, kind: 'error'}; }
   finally { TK.sending = false; $('tkSend').textContent = '送出'; $('tkCancel').disabled = false; $('tkAddFile').disabled = false; }
   if (r.error) { tkFormErr(r); tkFormState(); return; }  // 失敗：保留表單內容，可以再送
@@ -3048,7 +3090,7 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   $('tkdOpen').hidden = true; $('tkdChat').hidden = true; if (!$('tkDetailDlg').open) $('tkDetailDlg').showModal();
   let r; try { r = await api().ticket_detail(path, iid); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
   if (!$('tkDetailDlg').open || path !== TK.dpath || my !== TK.dseq) return;
-  const kept = opts ? (opts.keepText || opts.noteText || '') : '', editKeep = opts?.editKeep, modKeep = opts?.modKeep, startKeep = opts?.startKeep;
+  const kept = opts ? (opts.keepText || opts.noteText || '') : '', editKeep = opts?.editKeep, modKeep = opts?.modKeep, startKeep = opts?.startKeep, adfKeep = opts?.adfKeep;
   if (r.error) {  // 重讀失敗：仍顯示原本的訊息，並保留使用者打的字（唯讀框可複製）
     $('tkdTitle').textContent = tkNo(iid, TK.dctx); const p = tkEl('p', 'gl-err', '⚠ ' + r.error); $('tkdBody').append(p);
     tkdShowMsg(msg);
@@ -3093,6 +3135,9 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
     const a = (r.actions || []).find(x => x.id === 'start');
     if (a && r.adf_ready) tkdOpenForm('start', a, startKeep);
     else if (startKeep.comment) tkdKeepBox(startKeep.comment, '這張單已不能開始處理，你剛才打的留言在下面，可以複製：');
+  } else if (adfKeep) {  // 寫入 ADF 說法時衝突或狀態已變：還能寫就帶回剛才確認到一半的內容（不再呼叫 AI），否則描述放在唯讀框
+    if (r.editable) tkdOpenForm('adf', null, {...adfKeep, local: r.local_modules ?? adfKeep.local});
+    else tkdKeepBox(adfKeep.summary, '這張單已不能寫入 ADF 說法，你剛才整理的描述在下面，可以複製：');
   } else if (modKeep) {  // Module 衝突或狀態已變：還能改就帶回剛才的勾選
     if (r.module_editable) tkdOpenForm('modules', null, modKeep);
   } else if (editKeep) {  // 編輯時衝突或狀態已變：還能編輯就帶回剛才的內容，否則把說明放在唯讀框
@@ -3152,6 +3197,7 @@ function ticketNotice(path, tk) {
   n.append(' ', b);
 }
 $('tkDetailDlg').addEventListener('cancel', ev => { if (TK.sending) ev.preventDefault(); });
+$('tkDetailDlg').addEventListener('close', () => { if (TK.adfBusy || TK.aiJob) { TK.adfSeq++; TK.adfBusy = false; tkAiCancel(); } });
 
 // 詳細視窗的處理按鈕（設計 13.12.3）：動作按鈕、留言框、指派。所有寫入都由按鈕觸發；GitLab 來的文字一律 textContent。
 const TK_FIRST = {pm: ['confirm', 'need_info', 'reject', 'resubmit', 'accept'], sa: ['confirm', 'need_info', 'reject', 'resubmit', 'accept'],
@@ -3175,12 +3221,17 @@ function tkdActions(r) {
   const side = b => { if (first) { b.style.marginLeft = 'auto'; first = false; } row.append(b); };
   if (r.editable) { const e = tkBtn('編輯內容…', () => tkdOpenForm('edit')); e.id = 'tkdEditBtn'; side(e); }
   if (r.module_editable) { const m = tkBtn('Module…', () => tkdOpenForm('modules')); m.id = 'tkdModBtn'; side(m); }
+  const role = S.settings?.role ?? TK.dctx?.role;  // 整理成 ADF 說法、給外部的回覆（設計 13.26）
+  if (r.editable && ['pm', 'sa'].includes(role) && ['feature', 'bug'].includes(r.type) && !TK.dpath.startsWith('gitlab:')) {
+    const a = tkBtn('整理成 ADF 說法…', () => tkdOpenForm('adf')); a.id = 'tkdAdfBtn'; side(a);
+  }
+  if (role === 'pm') { const x = tkBtn('給外部的回覆…', () => tkdOpenForm('reply')); x.id = 'tkdReplyBtn'; side(x); }
   if (r.state !== 'closed') {
     const g = tkBtn('指派…', () => tkdOpenForm('assign')), c = tkBtn('留言…', () => tkdOpenForm('comment'));
     g.id = 'tkdAssignBtn'; c.id = 'tkdCommentBtn'; side(g); row.append(c);
   }
 }
-function tkdCloseForm() { if (TK.pickClear) { TK.pickClear(); TK.pickClear = null; } const f = $('tkdForm'); f.innerHTML = ''; f.hidden = true; }
+function tkdCloseForm() { if (TK.pickClear) { TK.pickClear(); TK.pickClear = null; } if (TK.adfBusy || TK.aiJob) { TK.adfSeq++; TK.adfBusy = false; tkAiCancel(); } const f = $('tkdForm'); f.innerHTML = ''; f.hidden = true; }
 function tkdKeepBox(text, hint) {  // 留言送不出去時，把文字放在唯讀框讓使用者複製
   const box = $('tkdForm'); box.innerHTML = ''; box.hidden = false;
   const ta = tkEl('textarea'); ta.id = 'tkdKept'; ta.readOnly = true; ta.rows = 4; ta.value = text;
@@ -3277,6 +3328,10 @@ function tkStartPlan(type, exists) {  // 與 tickets.start_plan 相同的預選�
   if (!exists) return {work: 'NEW/FEATURE', hint: type === 'bug' ? '問題單通常是修改既有 Module' : ''};
   return {work: type === 'bug' ? 'CHANGE/BUGFIX' : 'CHANGE/FEATURE', hint: ''};
 }
+function tkAdfWorkFor(r, m) {  // 單上的 ADF 說法（結構區塊的 adf）有建議這個 Module 時，回它的工作類型
+  const a = r.adf; if (!a || !m || !(a.modules || []).includes(m)) return null;
+  const v = `${a.kind}/${a.intent}`; return TK_WORK.some(x => x[0] === v) ? v : null;
+}
 function tkdStartForm(box, r, keep) {  // keep = 衝突重讀前的選擇 {mod, newId, work, touched, comment}
   box.append(tkEl('h4', '', '開始處理'));
   const local = r.local_modules || [], mmap = r.module_map || {};
@@ -3301,9 +3356,11 @@ function tkdStartForm(box, r, keep) {  // keep = 衝突重讀前的選擇 {mod, 
     const m = moduleId(), isNew = mod.value === '__new', mm = m && !isNew ? mmap[m] : null;
     nidRow.hidden = !isNew;
     const cont = mm && mm.iid === r.iid && !mm.finished && mm.work_item ? mm.work_item : '';
-    if (!touched && !cont) work.value = tkStartPlan(r.type, !!m && !isNew).work;
+    const fromAdf = !touched && !cont ? tkAdfWorkFor(r, m) : null;  // 依「ADF 說法」預選（設計 13.26.2）
+    if (!touched && !cont) work.value = fromAdf || tkStartPlan(r.type, !!m && !isNew).work;
     work.disabled = !!cont;
     const lines = [];
+    if (fromAdf) lines.push('工作類型依單上的「ADF 說法」預選');
     if (cont) lines.push(`${m} 已在處理這張單（${cont}），會接續目前的 Work Item`);
     else if (mm && mm.iid && mm.iid !== r.iid && !mm.finished) lines.push(`${m} 目前的 Work Item 是 ${mm.work_item}（${tkNo(mm.iid, TK.dctx)}），尚未結案。先完成 ${tkNo(mm.iid, TK.dctx)}，或改選別的 Module`);
     if (!cont && r.type === 'bug' && isNew && work.value === 'NEW/FEATURE') lines.push('問題單通常是修改既有 Module');
@@ -3350,6 +3407,8 @@ function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment |
   if (kind === 'edit') { tkdEditForm(box, r, preText); box.scrollIntoView({block: 'nearest'}); return; }
   if (kind === 'modules') { tkdModForm(box, r, preText); box.scrollIntoView({block: 'nearest'}); return; }
   if (kind === 'start') { tkdStartForm(box, r, preText); box.scrollIntoView({block: 'nearest'}); return; }
+  if (kind === 'adf') { tkdAdfForm(box, r, preText); box.scrollIntoView({block: 'nearest'}); return; }
+  if (kind === 'reply') { tkdReplyForm(box, r); box.scrollIntoView({block: 'nearest'}); return; }
   const req = kind === 'comment' || (kind === 'action' && act.comment === 'required');
   box.append(tkEl('h4', '', kind === 'assign' ? '指派負責人' : kind === 'comment' ? '留言' : act.name));
   const err = tkEl('div', 'gl-err'); err.hidden = true;
@@ -3402,7 +3461,7 @@ async function tkdSubmit(call, ui) {
   finally { TK.sending = false; $('tkdFs').disabled = false; if (ui.send) { ui.send.textContent = ui.label || '送出'; ui.refresh(); } }
   if (path !== TK.dpath || !$('tkDetailDlg').open || TK.cur?.iid !== iid) return;
   if (r.error) {
-    if (['conflict', 'invalid_action', 'not_ticket', 'not_found'].includes(r.kind)) { tkdCloseForm(); return openTicket(iid, {text: '⚠ ' + r.error, bad: true}, {keepText: ui.text || '', actionId: ui.actionId, editKeep: ui.edit, modKeep: ui.mods, startKeep: ui.start}); }
+    if (['conflict', 'invalid_action', 'not_ticket', 'not_found'].includes(r.kind)) { tkdCloseForm(); return openTicket(iid, {text: '⚠ ' + r.error, bad: true}, {keepText: ui.text || '', actionId: ui.actionId, editKeep: ui.edit, modKeep: ui.mods, startKeep: ui.start, adfKeep: ui.adf}); }
     ui.err.hidden = false; ui.err.innerHTML = ''; ui.err.append(document.createTextNode('⚠ ' + r.error));  // 其他錯誤：保留文字，可以再送
     if (glAuthKind(r.kind)) ui.err.append(document.createElement('br'), tkBtn('連線設定', () => openGitlab(true, r.error)));
     return;
@@ -3414,6 +3473,224 @@ async function tkdSubmit(call, ui) {
   if (ui.onOk) return ui.onOk(r, path);
   if (r.note_error) return openTicket(iid, {text: '⚠ ' + r.note_error, bad: true, auth: !!r.unauthorized}, {noteText: ui.text || ''});  // 狀態已改：留言留在框內，改為只送留言
   openTicket(iid, {text: r.changed === false ? '內容沒有變更' : r.subtype_cleared ? '已完成；類型改了，子類已清除' : '已完成'});
+}
+
+// ---------- 整理成 ADF 說法、給外部的回覆（設計 13.26）----------
+const TK_AI_PHASE = {prepare: '整理資料中…', ai: 'AI 整理中…'};
+TK.aiJob = null; TK.aiStarting = false; TK.aiStop = false; TK.adf = null; TK.adfBusy = false; TK.adfSeq = 0;
+async function tkAiJob(start, status, isCurrent) {  // 一次性 AI 呼叫：開始後輪詢；isCurrent() 變成 false 就取消。回最後的結果
+  TK.aiStarting = true; TK.aiStop = false;  // 還沒拿到 job 前按「取消」：記下來，拿到 job 就取消
+  let r; try { r = await start(); } catch (e) { r = {error: `無法呼叫 AI：${e}`}; } finally { TK.aiStarting = false; }
+  if (r.error) return r;
+  const job = r.job; TK.aiJob = job;
+  if (TK.aiStop) { TK.aiStop = false; api().ticket_assist_cancel(job); }
+  try {
+    for (;;) {
+      await new Promise(res => setTimeout(res, 400));
+      if (!isCurrent()) { api().ticket_assist_cancel(job); return {cancelled: true, stale: true}; }
+      let p; try { p = await api().ticket_assist_poll(job); } catch (e) { return {error: `讀取 AI 結果失敗：${e}`}; }
+      if (p.done) return p;
+      status(`${TK_AI_PHASE[p.phase] || 'AI 整理中…'}（${r.agent || 'AI'}）`);
+    }
+  } finally { if (TK.aiJob === job) TK.aiJob = null; }
+}
+function tkAiCancel() { if (TK.aiJob) api().ticket_assist_cancel(TK.aiJob); else if (TK.aiStarting) TK.aiStop = true; }
+const TK_ADF_WORK = [['CHANGE/BUGFIX', '修改既有 Module（CHANGE／BUGFIX）'], ['CHANGE/FEATURE', '修改既有 Module（CHANGE／FEATURE）'],
+                     ['NEW/FEATURE', '新的 Module（NEW／FEATURE）'], ['NEW/BUGFIX', '新的 Module（NEW／BUGFIX）']];
+const tkAdfKeepRes = v => ({title: v.title || '', summary: v.summary, modules: (v.modules || []).map(id => ({id, reason: ''})), unknown_modules: [],
+                            new_module: null, kind: v.kind, intent: v.intent, questions: v.questions || []});
+// AI 的建議（assist.parse_adf 的結果）→ 可修改的區塊；回 {value(), ok(), local, title, restoreTitle} 或 null（AI 沒照格式回覆）
+function tkAdfPanel(box, res, local, opts) {
+  if (res.raw !== undefined) {
+    box.append(tkEl('div', 'gl-err', 'AI 沒有照格式回覆，可以再試一次，或參考下面的原文自己整理。'));
+    const ta = tkEl('textarea'); ta.id = 'tkAdfRaw'; ta.readOnly = true; ta.rows = 6; ta.value = res.raw; box.append(ta);
+    return null;
+  }
+  const lab = (t, el) => { const l = tkEl('label', '', t); l.append(el); return l; };
+  const out = {local, title: res.title || '', restoreTitle: null};
+  const ti = opts.titleInput;
+  if (ti && res.title && res.title !== ti.value.trim()) {  // 預設不取代原標題，勾選才換（設計 13.26.5 第 3 點）
+    const l = tkEl('label', 'toggle'), cb = tkEl('input'); cb.type = 'checkbox'; cb.id = 'tkAdfUseTitle';
+    let orig = ti.value;
+    out.restoreTitle = () => { if (cb.checked && ti.value === res.title) ti.value = orig; };
+    cb.onchange = () => { if (cb.checked) { orig = ti.value; ti.value = res.title; } else if (ti.value === res.title) ti.value = orig; opts.onChange(); };
+    l.append(cb, document.createTextNode(' 改用建議的標題：' + res.title)); box.append(l);
+  }
+  const sum = tkEl('textarea'); sum.id = 'tkAdfSummary'; sum.rows = 5; sum.maxLength = 4000; sum.value = res.summary || '';
+  box.append(lab('整理後的描述（給工程師看，必填）', sum));
+  const chosen = new Set((res.modules || []).map(m => m.id)), why = Object.fromEntries((res.modules || []).map(m => [m.id, m.reason]));
+  const list = tkEl('div', 'tk-modlist tk-adf-mods'); list.id = 'tkAdfMods';
+  const ids = [...new Set([...(local || []), ...chosen, ...(res.new_module ? [res.new_module] : [])])];
+  for (const id of ids) {
+    const l = tkEl('label'), cb = tkEl('input'); cb.type = 'checkbox'; cb.value = id; cb.checked = chosen.has(id);
+    cb.onchange = () => { if (cb.checked) chosen.add(id); else chosen.delete(id); opts.onChange(); };
+    l.append(cb, document.createTextNode(id));
+    if (id === res.new_module) l.append(tkEl('span', 'tk-reason', 'AI 建議新建的 Module'));
+    else if (local && !local.includes(id)) l.append(tkEl('span', 'mute', '（本機專案找不到這個 Module）'));
+    if (why[id]) l.append(tkEl('span', 'tk-adf-why', why[id]));
+    list.append(l);
+  }
+  if (!ids.length) list.append(tkEl('div', 'mute', local ? '（這個專案還沒有 Module）' : '（本機沒有這個專案的 ADF 報告）'));
+  box.append(tkEl('div', '', 'Module（勾選的會加上 adf-module: 標籤）'), list);
+  if ((res.unknown_modules || []).length) box.append(tkEl('div', 'tk-reason', `AI 提到、本機找不到的 Module：${res.unknown_modules.join('、')}（沒有加入）`));
+  const work = tkEl('select'); work.id = 'tkAdfWork';
+  for (const [v, n] of TK_ADF_WORK) work.add(new Option(n, v));
+  const pre = res.kind && res.intent ? `${res.kind}/${res.intent}` : '';
+  work.value = TK_ADF_WORK.some(x => x[0] === pre) ? pre : (opts.type === 'bug' ? 'CHANGE/BUGFIX' : 'CHANGE/FEATURE');
+  box.append(lab('工作類型', work));
+  const qs = tkEl('textarea'); qs.id = 'tkAdfQs'; qs.rows = 3; qs.value = (res.questions || []).join('\n');
+  box.append(lab('待釐清事項（一行一則，最多 10 則，每則 200 字內；可以拿去問提出人）', qs));
+  const qerr = tkEl('div', 'tk-reason'); qerr.hidden = true; box.append(qerr);
+  const lines = () => qs.value.split('\n').map(x => x.trim()).filter(Boolean);
+  out.value = () => { const [kind, intent] = work.value.split('/'); return {summary: sum.value.trim(), modules: [...chosen], kind, intent, questions: lines()}; };
+  out.ok = () => {
+    const q = lines(), bad = q.length > 10 ? '待釐清事項最多 10 則' : q.some(x => x.length > 200) ? '待釐清事項每則不可超過 200 字' : '';
+    qerr.hidden = !bad; qerr.textContent = bad;
+    return !!sum.value.trim() && !bad;
+  };
+  sum.oninput = opts.onChange; work.onchange = opts.onChange; qs.oninput = opts.onChange;
+  return out;
+}
+function tkdAdfForm(box, r, keep) {  // 詳細視窗的「整理成 ADF 說法」：keep = 衝突重讀前確認到一半的內容（不再呼叫 AI）
+  const head = tkEl('div', 'tk-adf-head'); head.append(tkEl('h4', '', '整理成 ADF 說法')); box.append(head);
+  const body = tkEl('div', 'tk-form'); body.style.border = '0'; body.style.padding = '0'; body.style.margin = '0';
+  const err = tkEl('div', 'gl-err'); err.hidden = true;
+  let panel = null, send = null, again = null, my = 0;
+  const refresh = () => { if (send) send.disabled = TK.sending || TK.adfBusy || !panel || !panel.ok(); if (again) again.disabled = TK.sending || TK.adfBusy; };
+  const show = (res, local, note) => {
+    body.innerHTML = '';
+    if (note) body.append(note);
+    panel = tkAdfPanel(body, res, local, {type: r.type, onChange: refresh});
+    if (panel) body.append(tkEl('div', 'mute', '按「寫入單」會把這段以「ADF 說法（含 AI 整理，你的名字確認）」放在說明最後（再整理一次時取代同一段），原文不改；勾選的 Module 加上標籤。'));
+    refresh();
+  };
+  const run = async () => {
+    const prev = panel ? {...panel.value(), local: panel.local} : null;
+    my = TK.adfSeq = (TK.adfSeq || 0) + 1; TK.adfBusy = true; panel = null; refresh();
+    body.innerHTML = '';
+    const st = tkEl('span', '', '整理資料中…'); st.id = 'tkAdfStatus';
+    const line = tkEl('div', 'tk-ai-st'); line.append(st, tkBtn('取消', tkAiCancel)); line.lastChild.id = 'tkAdfCancel'; body.append(line);
+    const res = await tkAiJob(() => api().ticket_assist_adf(TK.dpath, {mode: 'ticket', iid: r.iid}), t => { st.textContent = t; },
+                              () => my === TK.adfSeq && body.isConnected && TK.cur?.iid === r.iid);
+    if (my !== TK.adfSeq || !body.isConnected) return;
+    TK.adfBusy = false;
+    if (res.ok) return show(res.result, res.local_modules, res.modules_problem ? tkEl('div', 'tk-reason', `讀不到本機 ADF 報告（${res.modules_problem}），Module 只能自己輸入`) : null);
+    const msg = tkEl('div', res.error ? 'gl-err' : 'mute', res.error ? '⚠ ' + res.error : '已取消');
+    if (prev) return show(tkAdfKeepRes(prev), prev.local, msg);
+    body.innerHTML = ''; body.append(msg); refresh();
+  };
+  send = tkBtn('寫入單', () => {
+    if (send.disabled || !panel) return;
+    const v = panel.value();
+    tkdSubmit((p, i) => api().ticket_adf_apply(p, i, r.updated_at, v), {err, send, refresh, adf: {...v, local: panel.local}, board: true, label: '寫入單'});
+  }, 'primary'); send.id = 'tkdSend';
+  again = tkBtn('重新整理', run); again.id = 'tkdAdfAgain';
+  const cancel = tkBtn('取消', () => { if (TK.sending) return; TK.adfSeq++; TK.adfBusy = false; tkAiCancel(); tkdCloseForm(); }); cancel.id = 'tkdCancel';
+  const row = tkEl('div', 'btnrow'); row.append(send, again, cancel);
+  box.append(body, row, err);
+  if (keep) show(tkAdfKeepRes(keep), keep.local); else run();
+}
+function tkdReplyForm(box, r) {  // 給外部的回覆（設計 13.26.3）：範本 → 可選 AI 改寫 → 規則檢查 → 複製（App 不寄出）
+  box.append(tkEl('h4', '', '給外部的回覆'));
+  const path = TK.dpath, iid = r.iid;
+  const st = tkEl('div', 'mute', '讀取單的資料中…'); box.append(st);
+  const cancel = tkBtn('關閉', () => { if (TK.sending) return; TK.adfSeq++; TK.adfBusy = false; tkAiCancel(); tkdCloseForm(); }); cancel.id = 'tkdCancel';
+  const alive = () => box.isConnected && TK.dpath === path && TK.cur?.iid === iid;
+  (async () => {
+    let f; try { f = await api().ticket_reply_facts(path, iid); } catch (e) { f = {error: `讀取失敗：${e}`}; }
+    if (!alive()) return;
+    st.remove();
+    if (f.error) { box.append(tkEl('div', 'gl-err', '⚠ ' + f.error), cancel); return; }
+    const lab = (t, el) => { const l = tkEl('label', '', t); l.append(el); return l; };
+    const kind = tkEl('select'); kind.id = 'tkrKind'; for (const k of f.kinds) kind.add(new Option(k.name, k.id)); kind.value = f.default_kind;
+    const eta = tkEl('input'); eta.type = 'date'; eta.id = 'tkrEta';
+    const tone = tkEl('select'); tone.id = 'tkrTone'; for (const k of f.tones) tone.add(new Option(k.name, k.id));
+    const note = tkEl('textarea'); note.id = 'tkrNote'; note.rows = 2; note.maxLength = 1000;
+    const opts = tkEl('div', 'tkr-opts'); opts.append(lab('回覆類型', kind), lab('預計日期（選填；AI 不會自己估）', eta), lab('語氣', tone));
+    box.append(opts, lab('補充說明（選填，例如要對方補的資料、不處理的原因）', note));
+    const tpl = tkBtn('重新產生範本', () => regen(true)); tpl.id = 'tkrTpl';
+    const ai = tkBtn('用 AI 改寫', () => rewrite()); ai.id = 'tkrAi';
+    const stop = tkBtn('取消', tkAiCancel); stop.id = 'tkrAiCancel'; stop.hidden = true;
+    const status = tkEl('span', 'mute'); status.id = 'tkrStatus';
+    const tools = tkEl('div', 'tk-ai-st'); tools.append(tpl, ai, stop, status); box.append(tools);
+    const text = tkEl('textarea'); text.id = 'tkrText'; text.rows = 10; text.maxLength = 6000;
+    box.append(lab('回覆內容（可以直接修改）', text));
+    const preview = tkEl('div', 'tkr-preview'); preview.id = 'tkrPreview';
+    const marks = tkEl('ul', 'tkr-marks'); marks.id = 'tkrMarks';
+    const ackL = tkEl('label', 'toggle'), ack = tkEl('input'); ack.type = 'checkbox'; ack.id = 'tkrAck';
+    ackL.append(ack, document.createTextNode(' 我看過標示的內容，確定可以給外部')); ackL.hidden = true;
+    const logL = tkEl('label', 'toggle'), log = tkEl('input'); log.type = 'checkbox'; log.id = 'tkrLog';
+    logL.append(log, document.createTextNode(' 在單上留言記錄這次回覆（留言是內部成員看得到的）'));
+    const copy = tkBtn('複製', () => doCopy(), 'primary'); copy.id = 'tkrCopy';
+    const done = tkEl('div', 'tkr-ok'); done.id = 'tkrDone'; done.hidden = true;
+    const err = tkEl('div', 'gl-err'); err.hidden = true;
+    const row = tkEl('div', 'btnrow'); row.append(copy, cancel);
+    box.append(tkEl('div', 'mute', '檢查結果（黃色是警告，藍色是內部用語提醒）：'), preview, marks, ackL, logL, row, done, err,
+               tkEl('div', 'mute', 'App 不會寄給外部；請複製後自己貼到郵件或通訊軟體。'));
+    let edited = false, warn = 0, timer = 0, cseq = 0, busy = false;
+    const state = () => {
+      ackL.hidden = !warn;
+      copy.disabled = busy || TK.sending || !text.value.trim() || (warn > 0 && !ack.checked);
+      ai.disabled = busy || !text.value.trim(); tpl.disabled = busy; text.readOnly = busy;
+      for (const el of [kind, eta, tone, note]) el.disabled = busy;
+    };
+    const check = async () => {
+      const mine = ++cseq, t = text.value;
+      let c; try { c = await api().ticket_reply_check(t, f.check_words || [], f.allow_words || []); } catch { c = {marks: []}; }
+      if (mine !== cseq || !alive()) return;
+      const ms = c.marks || []; warn = ms.filter(m => m.level === 'warn').length;
+      preview.innerHTML = ''; marks.innerHTML = '';
+      let at = 0;
+      for (const m of ms) {
+        if (m.start > at) preview.append(document.createTextNode(t.slice(at, m.start)));
+        const mk = tkEl('mark', m.level, t.slice(m.start, m.end)); mk.title = m.reason; preview.append(mk); at = m.end;
+        marks.append(tkEl('li', m.level, `第 ${m.line} 行：「${m.text.length > 40 ? m.text.slice(0, 40) + '…' : m.text}」（${m.reason}${m.level === 'hint' ? '，提醒' : ''}）`));
+      }
+      if (at < t.length) preview.append(document.createTextNode(t.slice(at)));
+      if (!t) preview.append(tkEl('span', 'mute', '（沒有內容）'));
+      if (!ms.length && t) marks.append(tkEl('li', 'tkr-ok', '沒有發現疑似內部資訊'));
+      preview.dataset.warn = String(warn); state();
+    };
+    const changed = () => { ack.checked = false; done.hidden = true; clearTimeout(timer); timer = setTimeout(check, 250); state(); };
+    const args = () => [f.facts, kind.value, eta.value, note.value, tone.value];
+    const regen = async force => {
+      if (edited && !force) { status.textContent = '選項改了；按「重新產生範本」更新內容（會取代目前的文字）'; return; }
+      let t; try { t = await api().ticket_reply_template(...args()); } catch (e) { t = {error: String(e)}; }
+      if (!alive()) return;
+      err.hidden = !t.error; err.textContent = t.error ? '⚠ ' + t.error : '';
+      if (t.error) return;
+      text.value = t.text; edited = false; status.textContent = '已產生範本（未使用 AI）'; changed();
+    };
+    const rewrite = async () => {
+      if (busy) return;
+      busy = true; stop.hidden = false; err.hidden = true; state();
+      const my = TK.adfSeq = (TK.adfSeq || 0) + 1;
+      const res = await tkAiJob(() => api().ticket_assist_reply(...args(), text.value), t2 => { status.textContent = t2; }, () => my === TK.adfSeq && alive());
+      if (my !== TK.adfSeq || !alive()) return;
+      busy = false; stop.hidden = true;
+      if (res.ok) { text.value = res.text; edited = true; status.textContent = 'AI 已改寫，請檢查標示的內容再複製'; changed(); }
+      else { status.textContent = res.cancelled ? '已取消，內容沒有改變' : ''; if (res.error) { err.hidden = false; err.textContent = '⚠ ' + res.error; } state(); }
+    };
+    const doCopy = async () => {
+      if (copy.disabled) return;
+      const t = text.value; err.hidden = true;
+      TK.lastCopied = t; fallbackCopy(t, () => {});
+      done.hidden = false; done.textContent = '已複製到剪貼簿';
+      if (log.checked) {
+        busy = true; state();
+        let lr; try { lr = await api().ticket_reply_log(path, iid, t, f.facts.requester); } catch (e) { lr = {error: `留言失敗：${e}`}; }
+        busy = false; if (!alive()) return; state();
+        if (lr.error) { err.hidden = false; err.textContent = '⚠ 已複製，但留言沒有送出：' + lr.error; return; }
+        log.checked = false; done.textContent = '已複製到剪貼簿，並在單上留言記錄';
+        if (TK.dpath === TK.path) tkBoard();
+      }
+    };
+    text.oninput = () => { edited = true; status.textContent = ''; changed(); };
+    ack.onchange = state;
+    for (const el of [kind, eta, tone]) el.onchange = () => regen(false);
+    note.oninput = () => { clearTimeout(note._t); note._t = setTimeout(() => regen(false), 300); };
+    state(); regen(true);
+  })();
 }
 
 // ---------- AI 登入狀態與引導 ----------

@@ -408,7 +408,7 @@ def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
 
 
 def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | None = None, follow: dict | None = None,
-                  stats: dict | None = None) -> dict:
+                  stats: dict | None = None, assist: dict | None = None) -> dict:
     """安裝畫面與議題單（設計 13.11）。對假 GitLab（token glpat-good）與 origin 指向它的暫存專案；
     不執行安裝、不開系統檔案視窗；結束時移除暫存專案並中斷連線。"""
     from . import gitlab
@@ -734,6 +734,13 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             except Exception as e:  # noqa: BLE001
                 stats["error"] = f"{type(e).__name__}: {e}"
                 stats["pass"] = False
+        # ── 整理成 ADF 說法、給外部的回覆（設計 13.26，steps.ticket_assist）──
+        if assist is not None:
+            try:
+                _assist_flow(api, w, path, gbase, assist)
+            except Exception as e:  # noqa: BLE001
+                assist["error"] = f"{type(e).__name__}: {e}"
+                assist["pass"] = False
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -893,6 +900,135 @@ def _stats_flow(api, w, s: dict) -> None:
         shutil.rmtree(out, ignore_errors=True)
 
 
+def _assist_flow(api, w, path: str, gbase: str, s: dict) -> None:
+    """整理成 ADF 說法與給外部的回覆（設計 13.26，--agent mock）：提出需求時整理 → 送出 → 詳細視窗再整理一次（取代同一段）
+    → 寫入時衝突帶回 → 給外部的回覆（範本、AI 改寫、規則檢查、勾選才能複製、留言記錄）→ 開始處理依 ADF 說法預選 → 工程師看不到按鈕。"""
+    from . import gitlab
+    from .agents import oneshot
+    s.pop("skipped", None)
+    js = w.evaluate_js
+    tok = gitlab.get_token(gbase)
+    delay = oneshot.MOCK_DELAY
+    oneshot.MOCK_DELAY = 3.0  # 畫面上看得到「AI 整理中」、來得及按取消
+    role_before = api._store.settings.get("role")
+    set_role = lambda v: js(f"document.getElementById('role').value={json.dumps(v)}; document.getElementById('role').onchange()")  # noqa: E731
+    api._reports[path] = {"modules": [{"id": "admin-auth", "name": "後台認證", "work_item_id": "WI-003", "title": "#5 批次匯入", "done": 1, "total": 5,
+                                       "current": "Design", "current_key": "design"},
+                                      {"id": "survey-public", "name": "民眾問卷", "work_item_id": "WI-001", "title": "", "done": 0, "total": 5}]}
+    try:
+        set_role("pm")
+        _wait(w, "S.settings.role === 'pm'", 10)
+        # ── 提出需求表單 ──
+        js("openTicketForm(); const k=document.getElementById('tkKind'); k.value='feature'; k.onchange()")
+        s["form_row"] = js("!document.getElementById('tkAdfRow').hidden && document.getElementById('tkAdfBtn').disabled")
+        js("const t=document.getElementById('tkTitle'); t.value='自測：客戶想匯出問卷'; t.oninput();"
+           "const f=document.getElementById('tkF_need'); f.value='客戶說希望能把問卷結果下載成 Excel'; f.dispatchEvent(new Event('input'))")
+        s["form_btn_enabled"] = js("!document.getElementById('tkAdfBtn').disabled")
+        js("document.getElementById('tkAdfBtn').click()")
+        s["form_progress"] = _wait(w, "(()=>{const e=document.getElementById('tkAdfStatus'); return e && e.textContent.includes('AI 整理中') ? e.textContent : ''})()", 20)
+        s["form_send_blocked"] = js("document.getElementById('tkSend').disabled")
+        s["form_result"] = _wait(w, "(()=>{const e=document.getElementById('tkAdfSummary'); return e ? e.value : ''})()", 30)
+        s["form_modules"] = js("[...document.querySelectorAll('#tkAdfMods input')].map(c => c.value + (c.checked ? '+' : '-')).join(',')")
+        s["form_work"] = js("document.getElementById('tkAdfWork').value")
+        js("const u=document.getElementById('tkAdfUseTitle'); u.checked=true; u.onchange()")
+        s["title_used"] = js("document.getElementById('tkTitle').value")
+        js("const u=document.getElementById('tkAdfUseTitle'); u.checked=false; u.onchange()")
+        s["title_restored"] = js("document.getElementById('tkTitle').value") == "自測：客戶想匯出問卷"
+        # 再整理一次並取消：保留上一次的結果
+        js("document.getElementById('tkAdfBtn').click()")
+        _wait(w, "!!document.getElementById('tkAdfCancel')", 10)
+        js("document.getElementById('tkAdfCancel').click()")
+        s["form_cancel_kept"] = _wait(w, "document.getElementById('tkAdfBox').innerText.includes('已取消（保留上一次的結果）') && !!document.getElementById('tkAdfSummary')", 20)
+        js("const w2=document.getElementById('tkAdfWork'); w2.value='CHANGE/BUGFIX'; w2.onchange();"
+           "const m=document.getElementById('tkAdfSummary'); m.value='自測整理：問卷結果匯出為 Excel'; m.oninput()")
+        js("document.getElementById('tkSend').click()")
+        sent = _wait(w, "(()=>{const n=document.getElementById('tkNote'); return !document.getElementById('tkNewDlg').open && n.innerText.includes('已送出') ? n.innerText : ''})()", 30)
+        m = re.search(r"#(\d+)", sent or "")
+        iid = int(m.group(1)) if m else 0
+        s["created"] = iid
+        it, _ = gitlab.api(gbase, tok, "GET", f"/projects/g%2Fp1/issues/{iid}")
+        desc = it.get("description") or ""
+        s["created_gitlab"] = {"section": "**ADF 說法**（含 AI 整理，" in desc and "自測整理：問卷結果匯出為 Excel" in desc,
+                               "original": desc.index("客戶說希望") < desc.index("adf-desktop:adf-begin") if "adf-desktop:adf-begin" in desc else False,
+                               "modules": [x for x in it.get("labels") or [] if x.startswith("adf-module:")],
+                               "block": '"adf":{"kind":"CHANGE","intent":"BUGFIX"' in desc}
+        # ── 詳細視窗：再整理一次，取代同一段 ──
+        js(f"tkOpenAt(TK.path, {iid}, TK.ctx)")
+        s["detail_buttons"] = _wait(w, "!!document.getElementById('tkdAdfBtn') && !!document.getElementById('tkdReplyBtn')", 20)
+        js("document.getElementById('tkdAdfBtn').click()")
+        s["detail_ready"] = _wait(w, "!!document.querySelector('#tkdForm #tkAdfSummary') && !document.getElementById('tkdSend').disabled", 30)
+        s["detail_dbg"] = js("JSON.stringify({n: document.querySelectorAll('#tkAdfSummary').length, inNew: !!document.querySelector('#tkNewDlg #tkAdfSummary'),"
+                             " send: document.getElementById('tkdSend').disabled, busy: TK.adfBusy})")
+        js("const w3=document.getElementById('tkAdfWork'); w3.value='CHANGE/BUGFIX'; w3.onchange();"
+           "const m=document.querySelector('#tkdForm #tkAdfSummary'); m.value='自測第二次整理'; m.oninput(); window.__adfSent=document.querySelector('#tkdForm #tkAdfSummary').value;"
+           "document.getElementById('tkdSend').click()")
+        s["detail_typed"] = js("window.__adfSent")
+        s["detail_applied"] = _wait(w, "(()=>{const e=document.getElementById('tkdMsg'); return !e.hidden && e.textContent === '已完成'})()", 30)
+        it, _ = gitlab.api(gbase, tok, "GET", f"/projects/g%2Fp1/issues/{iid}")
+        desc = it.get("description") or ""
+        s["detail_gitlab"] = desc.count("adf-desktop:adf-begin") == 1 and "自測第二次整理" in desc and "自測整理：問卷" not in desc
+        # 寫入前被別人改過：重讀並帶回剛才的內容（不再呼叫 AI）
+        js("document.getElementById('tkdAdfBtn').click()")
+        _wait(w, "!!document.getElementById('tkAdfSummary') && !document.getElementById('tkdSend').disabled", 30)
+        gitlab.api(gbase, tok, "PUT", f"/projects/g%2Fp1/issues/{iid}", body={"title": "自測：客戶想匯出問卷（別人改過）"})
+        js("const m=document.getElementById('tkAdfSummary'); m.value='自測衝突時的描述'; m.oninput(); document.getElementById('tkdSend').click()")
+        s["conflict_kept"] = _wait(w, "(()=>{const e=document.getElementById('tkdMsg'), m=document.getElementById('tkAdfSummary');"
+                                      " return !e.hidden && e.textContent.includes('剛被別人改過') && m && m.value === '自測衝突時的描述'})()", 30)
+        js("document.getElementById('tkdCancel').click()")
+        # ── 給外部的回覆 ──
+        js("document.getElementById('tkdReplyBtn').click()")
+        s["reply_template"] = _wait(w, "(()=>{const t=document.getElementById('tkrText'); return t && t.value ? document.getElementById('tkrKind').value + '|' + t.value.split('\\n')[2] : ''})()", 20)
+        s["reply_clean"] = _wait(w, "document.getElementById('tkrPreview').dataset.warn === '0' && !document.getElementById('tkrCopy').disabled", 10)
+        js("const k=document.getElementById('tkrKind'); k.value='progress'; k.onchange()")
+        s["reply_kind_changed"] = _wait(w, "document.getElementById('tkrText').value.includes('目前狀態：已收到，確認中')", 10)
+        js("document.getElementById('tkrAi').click()")
+        s["reply_ai_progress"] = _wait(w, "document.getElementById('tkrStatus').textContent.includes('AI 整理中')", 20)
+        s["reply_ai_done"] = _wait(w, "document.getElementById('tkrStatus').textContent.includes('AI 已改寫')", 30)
+        s["reply_marks"] = _wait(w, "document.getElementById('tkrPreview').dataset.warn !== '0' && [...document.querySelectorAll('#tkrPreview mark.warn')].map(m => m.textContent).join(',')", 10)
+        s["reply_copy_blocked"] = js("document.getElementById('tkrCopy').disabled && !document.getElementById('tkrAck').closest('label').hidden")
+        js("const a=document.getElementById('tkrAck'); a.checked=true; a.onchange(); const l=document.getElementById('tkrLog'); l.checked=true;"
+           "document.getElementById('tkrCopy').click()")
+        s["reply_copied"] = _wait(w, "(()=>{const d=document.getElementById('tkrDone'); return !d.hidden && d.textContent.includes('並在單上留言記錄') && TK.lastCopied === document.getElementById('tkrText').value})()", 30)
+        notes, _ = gitlab.api(gbase, tok, "GET", f"/projects/g%2Fp1/issues/{iid}/notes")
+        s["reply_logged"] = any((n.get("body") or "").startswith("已回覆外部") and "src/report/app.py" in (n.get("body") or "") for n in notes or [])
+        js("document.getElementById('tkdCancel').click(); document.getElementById('tkdClose').click()")
+        # ── 開始處理：依 ADF 說法預選工作類型 ──
+        it, _ = gitlab.api(gbase, tok, "GET", f"/projects/g%2Fp1/issues/{iid}")
+        gitlab.api(gbase, tok, "PUT", f"/projects/g%2Fp1/issues/{iid}", body={"add_labels": "adf-status::confirmed", "remove_labels": "adf-status::new"})
+        js(f"tkOpenAt(TK.path, {iid}, TK.ctx)")
+        _wait(w, "!!document.querySelector('#tkdActs [data-act=start]')", 20)
+        js("document.querySelector('#tkdActs [data-act=start]').click()")
+        s["start_preselect"] = _wait(w, "(()=>{const k=document.getElementById('tkdStartKind'), h=document.getElementById('tkdStartHint');"
+                                        " return k ? document.getElementById('tkdStartMod').value + '|' + k.value + '|' + (h.hidden ? '' : h.textContent) : ''})()", 20)
+        s["no_adf_after_confirm"] = js("!document.getElementById('tkdAdfBtn') && !!document.getElementById('tkdReplyBtn')")
+        js("document.getElementById('tkdCancel').click(); document.getElementById('tkdClose').click()")
+        # ── 工程師看不到這兩個按鈕 ──
+        set_role("dev")
+        _wait(w, "S.settings.role === 'dev'", 10)
+        js(f"tkOpenAt(TK.path, {iid}, TK.ctx)")
+        _wait(w, "document.getElementById('tkDetailDlg').open && document.querySelectorAll('#tkdActs button').length", 20)
+        s["dev_hidden"] = js("!document.getElementById('tkdAdfBtn') && !document.getElementById('tkdReplyBtn')")
+        js("document.getElementById('tkdClose').click(); openTicketForm(); const k=document.getElementById('tkKind'); k.value='feature'; k.onchange()")
+        s["dev_form_hidden"] = js("document.getElementById('tkAdfRow').hidden")
+        js("document.getElementById('tkCancel').click()")
+        s["pass"] = bool(
+            s["form_row"] and s["form_btn_enabled"] and s["form_progress"] and s["form_send_blocked"] and s["form_result"]
+            and s["form_modules"] == "admin-auth+,survey-public-" and s["form_work"] == "CHANGE/FEATURE"
+            and (s["title_used"] or "").startswith("（模擬）") and s["title_restored"] and s["form_cancel_kept"] and iid
+            and s["created_gitlab"] == {"section": True, "original": True, "modules": ["adf-module:admin-auth"], "block": True}
+            and s["detail_buttons"] and s["detail_applied"] and s["detail_gitlab"] and s["conflict_kept"]
+            and (s["reply_template"] or "").startswith("received|您反映的「自測：客戶想匯出問卷") and s["reply_clean"]
+            and s["reply_kind_changed"] and s["reply_ai_progress"] and s["reply_ai_done"] and "src/report/app.py" in (s["reply_marks"] or "")
+            and s["reply_copy_blocked"] and s["reply_copied"] and s["reply_logged"]
+            and (s["start_preselect"] or "").startswith("admin-auth|CHANGE/BUGFIX|工作類型依單上的「ADF 說法」預選")
+            and s["no_adf_after_confirm"] and s["dev_hidden"] and s["dev_form_hidden"])
+    finally:
+        oneshot.MOCK_DELAY = delay
+        api._reports.pop(path, None)
+        js("['tkNewDlg', 'tkDetailDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
+        set_role(role_before)
+
+
 def _edit_flow(api, w) -> dict:
     """建立測試檔跑編輯流程；不論成功或中途失敗，結束時都刪掉測試檔（與自測建立的資料夾），專案還原成原狀。"""
     project = Path(api._store.projects[0]["path"])
@@ -1006,7 +1142,8 @@ def run(api, out: str) -> None:
             result["steps"]["my_todos"] = todo = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
             result["steps"]["push_followup"] = follow = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
             result["steps"]["ticket_stats"] = stats = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
-            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions, todo, follow, stats)
+            result["steps"]["ticket_assist"] = assist = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
+            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions, todo, follow, stats, assist)
             if not api._store.projects:
                 raise _NoProject
         result["steps"]["projects"] = _wait(w, "document.querySelectorAll('.proj').length")

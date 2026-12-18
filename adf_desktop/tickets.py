@@ -330,14 +330,18 @@ def form_markdown(kind: str, checked: dict) -> str:
 
 # ── 建立 ──────────────────────────────────────────────
 
-def body(description: str, uploads_md: list[str], kind: str, role: str, app_version: str, checked: dict | None = None) -> str:
-    """checked 是 check_form() 的結果：有的話說明由表單產生，結構區塊加上 subtype、requester 與短值欄位。"""
+def body(description: str, uploads_md: list[str], kind: str, role: str, app_version: str, checked: dict | None = None,
+         adf: dict | None = None) -> str:
+    """checked 是 check_form() 的結果：有的話說明由表單產生，結構區塊加上 subtype、requester 與短值欄位。
+    adf = {section, meta}：「ADF 說法」段落（加在附件之後）與結構區塊的 adf（設計 13.26）。"""
     parts = []
     desc = form_markdown(kind, checked) if checked else (description or "").strip()
     if desc:
         parts.append(desc)
     if uploads_md:
         parts.append("附件\n\n" + "\n".join(uploads_md))
+    if adf:
+        parts.append(adf["section"])
     meta: dict = {"format": 1, "type": kind}
     if checked:
         meta["subtype"] = checked["subtype"]
@@ -349,15 +353,19 @@ def body(description: str, uploads_md: list[str], kind: str, role: str, app_vers
                  if f["type"] in SHORT_TYPES and f["id"] in checked["fields"]}
         if short:
             meta["fields"] = short
+    if adf:
+        meta["adf"] = adf["meta"]
     meta["app"] = app_version
     parts.append(_block_line(meta))
     return "\n\n".join(parts)
 
 
 def create(base: str, token: str, pid: str, kind: str, title: str, description: str,
-           files: list[tuple[str, bytes]], role: str, app_version: str, form: dict | None = None) -> dict:
+           files: list[tuple[str, bytes]], role: str, app_version: str, form: dict | None = None,
+           adf: dict | None = None) -> dict:
     """form = {subtype, fields, requester, confidential}（設計 13.23）；沒有時照舊用 description（舊呼叫端）。
-    代外部提出時 adf-from 用外部來源，只有角色是 PM 可以。"""
+    代外部提出時 adf-from 用外部來源，只有角色是 PM 可以。
+    adf = {section, meta, modules}：確認過的 ADF 說法（設計 13.26），Module 一併加上 adf-module: 標籤。"""
     checked = None
     confidential = False
     if form is not None:
@@ -367,6 +375,7 @@ def create(base: str, token: str, pid: str, kind: str, title: str, description: 
         confidential = form.get("confidential") is True
     src = checked["requester"]["via"] if checked and checked.get("requester") else role
     names = needed_labels(kind, src)
+    mod_names = [MODULE_LABEL + m for m in (adf or {}).get("modules") or []]
     title = (title or "").strip()
     if not title:
         raise ValueError("請填寫標題")
@@ -377,6 +386,8 @@ def create(base: str, token: str, pid: str, kind: str, title: str, description: 
     res = ensure_labels(base, token, pid, names)
     if any(r["result"] == "forbidden" for r in res):
         raise gitlab.GitLabError("labels", LABEL_MSG)
+    if mod_names and any(r["result"] == "forbidden" for r in ensure_labels(base, token, pid, mod_names)):
+        raise gitlab.GitLabError("labels", "沒有權限建立 Module 標籤（" + "、".join(mod_names) + "），請專案的 Maintainer 協助")
     md = []
     for name, data in files:
         try:
@@ -386,8 +397,8 @@ def create(base: str, token: str, pid: str, kind: str, title: str, description: 
                 raise
             raise gitlab.GitLabError(e.kind, f"附件「{name}」上傳失敗：{e.message}（議題單尚未建立）") from e
         md.append(str(r.get("markdown") or ""))
-    post = {"title": title, "description": body(description, md, kind, src, app_version, checked),
-            "labels": ",".join(names)}
+    post = {"title": title, "description": body(description, md, kind, src, app_version, checked, adf),
+            "labels": ",".join(names + mod_names)}
     if confidential:
         post["confidential"] = True
     issue, _h = gitlab.api(base, token, "POST", f"/projects/{_pid(pid)}/issues", body=post)
@@ -763,6 +774,7 @@ def detail(base: str, token: str, pid: str, iid: int) -> dict:
             "project_path": _project_path_of(issue),
             "block_missing": meta is None,
             "description": _strip_block(issue.get("description") or ""), "web_url": issue.get("web_url", ""),
+            "created_at": issue.get("created_at", ""), "adf": adf_hint(meta),
             "state": state, "assignee": _person_obj(assignees[0]) if assignees else None,
             "author": _person(issue.get("author")), "updated_at": issue.get("updated_at", ""),
             "anomaly": anomaly, "open_closed": state != "closed" and status in ("closed", "rejected"),
@@ -1030,6 +1042,54 @@ def edit(base: str, token: str, pid: str, iid: int, title: str, kind: str, descr
             "subtype_cleared": cleared and "description" in put}
 
 
+# ── 整理成 ADF 說法：寫入單（設計 13.26）──────────────
+
+ADF_BEGIN = "<!-- adf-desktop:adf-begin -->"
+ADF_END = "<!-- adf-desktop:adf-end -->"
+
+
+def adf_hint(meta: dict | None) -> dict | None:
+    """結構區塊的 adf → 開始處理用的建議 {kind, intent, modules}；型別不對時 None（人可能在網頁上改壞）。"""
+    a = meta.get("adf") if isinstance(meta, dict) else None
+    if not isinstance(a, dict) or a.get("kind") not in WORK_KINDS or a.get("intent") not in INTENTS:
+        return None
+    mods = a.get("modules") if isinstance(a.get("modules"), list) else []
+    return {"kind": a["kind"], "intent": a["intent"],
+            "modules": [m for m in mods if isinstance(m, str) and _MODULE_ID.fullmatch(m)]}
+
+
+def apply_adf(base: str, token: str, pid: str, iid: int, put_section, sec: str, adf_meta: dict, modules: list[str],
+              seen_updated_at: str, app_version: str) -> dict:
+    """把確認過的 ADF 說法寫進單（待確認、退回補充）：說明的段落（put_section 取代或加在最後）、結構區塊的 adf、
+    勾選的 Module 加上 adf-module: 標籤（不移除既有的），一次 PUT。"""
+    issue = _issue(base, token, pid, iid)
+    if (issue.get("updated_at") or "") != (seen_updated_at or ""):
+        raise gitlab.GitLabError("conflict", CONFLICT_MSG)
+    res = _resolved(base, token, pid, issue)
+    labels, status, _reason, state, _acts = _view(issue, res)
+    if not _editable(status, state):
+        raise gitlab.GitLabError("invalid_action", "只有待確認、退回補充的單可以寫入 ADF 說法，已重新載入")
+    old_desc = issue.get("description") or ""
+    meta = _block_of(old_desc)
+    if meta is None:  # 結構區塊讀不到：依標籤重建（同 edit）
+        froms = [x[len("adf-from::"):] for x in labels if x.startswith("adf-from::")]
+        kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::") and x[len("adf-type::"):] in TYPES]
+        meta = {"format": 1, "from": froms[0] if len(froms) == 1 and froms[0] in ALL_FROM else "other", "app": app_version}
+        if len(kinds) == 1:
+            meta["type"] = kinds[0]
+    meta = {**meta, "adf": adf_meta}
+    text = put_section(_strip_block(old_desc), sec)
+    put: dict = {"description": text + "\n\n" + _block_line(meta)}
+    add = [MODULE_LABEL + m for m in modules if m not in modules_of(labels)]
+    if add:
+        if any(r["result"] == "forbidden" for r in ensure_labels(base, token, pid, add)):
+            raise gitlab.GitLabError("labels", "沒有權限建立 Module 標籤（" + "、".join(add) + "），請專案的 Maintainer 協助")
+        put["add_labels"] = ",".join(add)
+    _add_extra(put, res)
+    gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
+    return {"ok": True, "changed": True, "modules_added": [m[len(MODULE_LABEL):] for m in add]}
+
+
 # ── Module 標籤、Work Item 對應與「排隊中」（設計 13.19）──────────
 
 MODULE_MAX = 20
@@ -1119,7 +1179,8 @@ def module_map(modules: list[dict], prefix: str = "") -> dict:
         valid = wid not in _WI_NONE
         total, done = m.get("total") or 0, m.get("done") or 0
         out[mid] = {"module": mid, "work_item": wid if valid else "", "iid": wi_ref(m.get("title"), prefix) if valid else None,
-                    "stage": m.get("current") or "", "finished": bool(total) and done >= total}
+                    "stage": m.get("current") or "", "stage_key": m.get("current_key") or "",
+                    "finished": bool(total) and done >= total}
     return out
 
 
