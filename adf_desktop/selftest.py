@@ -679,6 +679,53 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         r["requester_gitlab"] = {"confidential": bool(issue_r.get("confidential")),
                                  "from": [x for x in issue_r.get("labels") or [] if x.startswith("adf-from::")]}
         set_role("dev")
+        # ── 批次處理（設計 13.24）：選取模式下點卡片只勾選；其中一張先在 GitLab 被改過 → 跳過，另一張確認成功 ──
+        miid = int(made.get("iid") or 0)
+        tcard = lambda n: f"document.querySelector('#tkBoard .tk-card[data-iid=\"{n}\"]')"  # noqa: E731
+        js("document.getElementById('tkSelect').click()")
+        r["batch_bar"] = _wait(w, "!document.getElementById('tkBatch').hidden && document.getElementById('tkBatch').innerText.includes('已選 0 張')", 10)
+        js(f"{tcard(riid)}.click()")
+        js(f"{tcard(miid)}.click()")
+        r["batch_no_open"] = js("!document.getElementById('tkDetailDlg').open")
+        r["batch_selected"] = js("document.querySelectorAll('#tkBoard .tk-card.sel').length")
+        gitlab.api(gbase, gitlab.get_token(gbase), "PUT", f"/projects/g%2Fp1/issues/{miid}", body={"title": "自測期望完成日（別人改過）"})
+        js("document.querySelector('#tkBatch [data-batch=confirm]').click()")
+        r["batch_dialog"] = _wait(w, "document.getElementById('tkBatchDlg').open && !document.getElementById('tkbGo').disabled && document.getElementById('tkbTitle').textContent", 10)
+        js("document.getElementById('tkbGo').click()")
+        r["batch_done"] = _wait(w, "document.getElementById('tkbInfo').textContent.startsWith('完成') && document.getElementById('tkbInfo').textContent", 60)
+        r["batch_results"] = js("[...document.querySelectorAll('#tkbResults li')].map(l => l.className + ':' + l.textContent.split('：').pop()).join('|')")
+        js("document.getElementById('tkbCancel').click()")
+        issue_r, _ = gitlab.api(gbase, gitlab.get_token(gbase), "GET", f"/projects/g%2Fp1/issues/{riid}")
+        issue_m, _ = gitlab.api(gbase, gitlab.get_token(gbase), "GET", f"/projects/g%2Fp1/issues/{miid}")
+        r["batch_gitlab"] = [[x for x in issue_r.get("labels") or [] if x.startswith("adf-status::")],
+                             [x for x in issue_m.get("labels") or [] if x.startswith("adf-status::")]]
+        r["batch_kept"] = _wait(w, f"(()=>{{const c={tcard(miid)}; return c && c.classList.contains('sel') && document.querySelectorAll('#tkBoard .tk-card.sel').length === 1 && !document.querySelector('#tkBoard .tk-col[data-key=new] .tk-card[data-iid=\"{riid}\"]')}})()", 30)
+        js(f"{tcard(riid)}.click()")  # 已確認＋待確認：「確認」不能按
+        r["batch_mixed_disabled"] = js("document.querySelector('#tkBatch [data-batch=confirm]').disabled && document.querySelector('#tkBatch [data-batch=confirm]').title")
+        js("document.getElementById('tkSelect').click()")
+        r["batch_exit"] = js("document.getElementById('tkBatch').hidden && !document.querySelector('#tkBoard .tk-chk')")
+        # ── 跨專案看板（設計 13.24）：專案標籤、不顯示已結案與不處理兩欄、篩選、開啟詳細、批次留言 ──
+        js("document.getElementById('btnCross').click()")
+        xcard = lambda n: f"document.querySelector('#tkxBoard .tk-card[data-iid=\"{n}\"]')"  # noqa: E731
+        r["cross_open"] = _wait(w, f"document.getElementById('tkCrossDlg').open && {xcard(riid)} && {xcard(riid)}.querySelector('.tk-proj').textContent", 60)
+        r["cross_cols"] = js("[...document.querySelectorAll('#tkxBoard .tk-col')].map(c => c.dataset.key).join(',')")
+        js("const q=document.getElementById('tkxQ'); q.value='自測代填'; q.oninput()")
+        r["cross_search"] = js("document.querySelectorAll('#tkxBoard .tk-card').length")
+        js("const q=document.getElementById('tkxQ'); q.value=''; q.oninput(); const l=document.getElementById('tkxLate'); l.checked=true; l.onchange()")
+        r["cross_late"] = js("(()=>{const c=[...document.querySelectorAll('#tkxBoard .tk-card')]; return c.length > 0 && c.every(x => x.querySelector('.tk-late')) ? c.length : 0})()")
+        js("const l=document.getElementById('tkxLate'); l.checked=false; l.onchange()")
+        js(f"{xcard(riid)}.click()")
+        r["cross_detail"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.querySelector('#tkdMeta .tk-st') && document.getElementById('tkdTitle').textContent", 20)
+        js("document.getElementById('tkdClose').click()")
+        js("document.getElementById('tkxSelect').click()")
+        js(f"{xcard(miid)}.click()")
+        js("document.querySelector('#tkxBatch [data-batch=comment]').click()")
+        r["cross_comment_disabled"] = _wait(w, "document.getElementById('tkBatchDlg').open && document.getElementById('tkbGo').disabled", 10)
+        js("const t=document.getElementById('tkbComment'); t.value='自測批次留言'; t.oninput(); document.getElementById('tkbGo').click()")
+        r["cross_comment_done"] = _wait(w, "document.getElementById('tkbInfo').textContent.startsWith('完成') && document.getElementById('tkbInfo').textContent", 60)
+        js("document.getElementById('tkbCancel').click(); document.getElementById('tkxClose').click()")
+        notes_m, _ = gitlab.api(gbase, gitlab.get_token(gbase), "GET", f"/projects/g%2Fp1/issues/{miid}/notes")
+        r["cross_comment_gitlab"] = any(n.get("body") == "自測批次留言" for n in notes_m or [])
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -735,12 +782,19 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and (r["form_due_card"] or "").startswith("需求・一般,期望 1/1,逾期 ")
             and r["requester_detail"] == "外部提出人：王大明（甲公司）・來源：客服・聯絡方式：0912-345-678\n發生時間：2026-12-17 14:30"
             and r["requester_detail_sub"] == "子類：保修" and r["requester_gitlab"] == {"confidential": True, "from": ["adf-from::cs"]}
+            and r["batch_bar"] and r["batch_no_open"] and r["batch_selected"] == 2 and (r["batch_dialog"] or "").startswith("批次：確認（2 張）")
+            and (r["batch_done"] or "").startswith("完成：成功 1 張") and r["batch_results"] == "ok:成功|skip:被別人改過，已跳過"
+            and r["batch_gitlab"] == [["adf-status::confirmed"], ["adf-status::new"]] and r["batch_kept"]
+            and "不能做「確認」" in (r["batch_mixed_disabled"] or "") and r["batch_exit"]
+            and r["cross_open"] == "p1" and r["cross_cols"] == "unknown,new,need-info,confirmed,in-progress,waiting,done"
+            and r["cross_search"] == 1 and r["cross_late"] and (r["cross_detail"] or "").startswith("REQ-")
+            and r["cross_comment_disabled"] and (r["cross_comment_done"] or "").startswith("完成：成功 1 張") and r["cross_comment_gitlab"]
             and all(ok(v) for x in r["layout"].values() for v in x.values()))
     except Exception as e:  # noqa: BLE001
         r["error"] = f"{type(e).__name__}: {e}"
     finally:
         try:
-            js("['updDlg', 'tkNewDlg', 'tkDetailDlg', 'tkCfgDlg', 'gitlabDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
+            js("['updDlg', 'tkNewDlg', 'tkDetailDlg', 'tkCfgDlg', 'tkBatchDlg', 'tkCrossDlg', 'gitlabDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
             if path:
                 js(f"(()=>{{S.projects = S.projects.filter(x => x.path !== {json.dumps(path)}); current = null; tkReset(); renderProjects();"
                    " $('title').innerText = '請選擇或加入專案'; document.querySelector('[data-tab=status]').click();})()")

@@ -33,6 +33,7 @@ class FakeGitLab:
         self.notes: dict[int, list[dict]] = {}  # iid -> [{id, body, system, author, created_at}]
         self.label_events: dict[int, list[dict]] = {}  # iid -> resource_label_events（建立、PUT 改標籤時記錄）
         self.events_forbidden = False       # True 時讀 resource_label_events 回 403
+        self.per_project = False            # True 時專案的 Issue 清單只列 project_id（預設 1）相同的單，並帶 project_id（跨專案看板）
         self.uploads: list[dict] = []       # {filename, data, markdown}
         self.boards: list[dict] = []        # {id, name, lists:[{id, label, position}]}
         self.forbid: set[str] = set()       # 其中的動作 POST 時回 403："labels"、"boards"、"lists"、"issues"、"uploads"；"update" 表示 PUT 議題時回 403
@@ -180,6 +181,8 @@ class FakeGitLab:
                         return self._send(201, note) or True
                     if len(rest) == 1 and method == "GET":
                         items = list(fake.issues)
+                        if fake.per_project:
+                            items = [{**i, "project_id": i.get("project_id", 1)} for i in items if i.get("project_id", 1) == proj["id"]]
                         st = (q.get("state") or ["all"])[0]
                         if st == "opened":
                             items = [i for i in items if i["state"] == "opened"]

@@ -7,6 +7,7 @@ import urllib.parse
 from tests.test_gitlab import GitLabBase
 
 import json
+import os
 import re
 from datetime import datetime, timezone
 
@@ -2330,3 +2331,90 @@ class ApiFormsTest(_ApiMixin, TicketsBase):
             with self.subTest(form=form):
                 self.assertEqual(self.api.ticket_create(self.proj, "feature", "t", "", [], form)["kind"], "invalid")
         self.assertEqual(self.fake.issues, [])
+
+
+class CrossBoardTest(_ApiMixin, TicketsBase):
+    """跨專案看板（設計 13.24）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.fake.per_project = True
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def cards(self, r):
+        return {(c["project_path"], c["iid"]): {**c, "col": col["key"]} for col in r["columns"] for c in col["cards"]}
+
+    def test_merge_projects_open_only(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::new", "adf-type::bug"])
+        self.make_issue(2, ["adf::ticket", "adf-status::done"], "closed")               # 已關閉：不讀
+        self.make_issue(3, ["adf::ticket", "adf-status::in-progress"], project_id=2)
+        self.make_issue(4, ["adf::ticket", "adf-status::closed"], project_id=2)          # 已結案但 Issue 未關閉
+        self.make_issue(5, [tickets.CONFIG_LABEL], project_id=2, title=tickets.CONFIG_TITLE,
+                        description=tickets.config_body(tickets.check_config({"ticket_prefix": "P2"})))
+        r = tickets.cross_board(self.base, self.tok, ["g/p1", "G/P1", "g/p2"])
+        c = self.cards(r)
+        self.assertEqual(sorted(c), [("g/p1", 1), ("g/p2", 3), ("g/p2", 4)])
+        self.assertEqual((c[("g/p1", 1)]["col"], c[("g/p1", 1)]["project_name"], c[("g/p1", 1)]["project_id"]), ("new", "p1", 1))
+        self.assertEqual(c[("g/p2", 3)]["project_id"], 2)
+        self.assertTrue(c[("g/p2", 4)]["open_closed"])
+        self.assertEqual([p["path"] for p in r["projects"]], ["g/p1", "g/p2"])   # 重複的只算一次
+        self.assertEqual(r["projects"][1]["config"]["ticket_prefix"], "P2")
+        self.assertEqual((r["errors"], r["notes"]), ([], []))
+        self.assertEqual(c[("g/p1", 1)]["actions"], ["confirm", "need_info", "reject"])  # 批次用：卡片帶可用動作與開關
+        self.assertEqual(c[("g/p1", 1)]["state"], "opened")
+        gets = [x for x in self.fake.requests if x.method == "GET" and x.path.endswith("/issues") and "adf%3A%3Aticket" in x.query]
+        self.assertTrue(all("state=opened" in x.query for x in gets))
+
+    def test_errors_and_limits(self):
+        self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        r = tickets.cross_board(self.base, self.tok, ["g/nope", "g/p1"])
+        self.assertEqual(len(r["errors"]), 1)
+        self.assertIn("g/nope", r["errors"][0])
+        self.assertEqual([p["path"] for p in r["projects"]], ["g/p1"])
+        many = [f"g/p{i}" for i in range(1, tickets.CROSS_PROJECT_MAX + 3)]
+        r = tickets.cross_board(self.base, self.tok, many)
+        self.assertEqual(len(r["projects"]), tickets.CROSS_PROJECT_MAX)
+        self.assertIn(f"超過 {tickets.CROSS_PROJECT_MAX} 個", r["notes"][0])
+
+    def test_card_limit_and_event_budget(self):
+        old = tickets.CROSS_CARDS
+        tickets.CROSS_CARDS = 3
+        self.addCleanup(setattr, tickets, "CROSS_CARDS", old)
+        for i in range(1, 5):
+            self.make_issue(i, ["adf::ticket", "adf-status::new", "adf-status::confirmed"], updated=f"2026-12-01T00:00:0{i}Z")
+        for i in range(5, 8):
+            self.make_issue(i, ["adf::ticket", "adf-status::new", "adf-status::confirmed"], project_id=2)
+        oldr = tickets.RESOLVE_MAX
+        tickets.RESOLVE_MAX = 4
+        self.addCleanup(setattr, tickets, "RESOLVE_MAX", oldr)
+        r = tickets.cross_board(self.base, self.tok, ["g/p1", "g/p2"])
+        self.assertIn("g/p1：只顯示最近更新的 3 張", r["notes"])
+        evs = [x for x in self.fake.requests if x.path.endswith("/resource_label_events")]
+        self.assertEqual(len(evs), 4)  # 所有專案合計
+        skipped = [c for c in self.cards(r).values() if c["reason"] == tickets.MULTI_SKIPPED_MSG]
+        self.assertEqual(len(skipped), 2)
+
+    def test_401_stops(self):
+        self.fake.token = "glpat-changed"
+        with self.assertRaises(gitlab.GitLabError) as e:
+            tickets.cross_board(self.base, self.tok, ["g/p1"])
+        self.assertEqual(e.exception.kind, "unauthorized")
+
+    def test_api_targets(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        proj = str(Path(td.name) / "repo")
+        subprocess.run(["git", "init", "-q", proj], check=True)
+        subprocess.run(["git", "-C", proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        api = self.make_api()
+        api._store.add_project(proj)
+        self.make_issue(1, ["adf::ticket", "adf-status::new"])
+        r = api.ticket_cross_board()
+        self.assertTrue(r["ok"], r)
+        card = self.cards(r)[("g/p1", 1)]
+        self.assertEqual(os.path.normcase(card["target"]), os.path.normcase(api._store.projects[0]["path"]))
+        gitlab.disconnect(api._store.settings)
+        self.assertEqual(api.ticket_cross_board()["kind"], "not_connected")

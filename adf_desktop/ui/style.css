@@ -558,3 +558,24 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .tag.tk-proxy-tag { background:#b7950b; }
 .tk-info { font-size:12px; display:flex; flex-direction:column; gap:2px; }
 .tk-proxy[hidden], .tk-req[hidden], #tkSubBox[hidden] { display:none; }
+/* 跨專案看板與批次處理（設計 13.24） */
+#tkCrossDlg { width:min(1320px,96vw); }
+#tkCrossDlg .dlg, #tkBatchDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:8px; max-height:90vh; overflow-y:auto; }
+#tkCrossDlg .tk-board { max-height:calc(90vh - 230px); }
+#tkCrossDlg .tk-col { max-height:calc(90vh - 245px); }
+#tkBatchDlg { width:min(560px,92vw); }
+#tkBatchDlg textarea { width:100%; box-sizing:border-box; resize:vertical; }
+.tk-projs { position:relative; }
+.tk-projs summary { cursor:pointer; font-size:13px; padding:3px 6px; border:1px solid var(--line); border-radius:6px; }
+.tk-projs > div { position:absolute; z-index:5; background:#fff; border:1px solid var(--line); border-radius:8px; padding:6px 8px; display:flex; flex-direction:column; gap:3px; max-height:260px; overflow-y:auto; min-width:220px; }
+.tk-projs label { font-size:12px; white-space:nowrap; }
+.tag.tk-proj { background:#475569; }
+.tk-batch { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:12px; background:#eff6ff; border-radius:8px; padding:4px 8px; }
+.tk-batch[hidden] { display:none; }
+.tk-batch button { font-size:12px; }
+.tk-card .tk-chk { margin:0 2px 0 0; }
+.tk-card.sel { border-color:var(--accent); background:#f0f7ff; }
+.tk-bres { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:3px; max-height:40vh; overflow-y:auto; font-size:12px; }
+.tk-bres li { overflow-wrap:anywhere; }
+.tk-bres li.ok { color:#166534; } .tk-bres li.bad { color:var(--bad); } .tk-bres li.skip { color:#9a3412; } .tk-bres li.wait { color:var(--mute); }
+.tk-filter label.toggle { display:flex; align-items:center; gap:3px; font-size:12px; white-space:nowrap; } .tk-filter label.toggle input { flex:none; padding:0; }

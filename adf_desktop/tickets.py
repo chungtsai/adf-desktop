@@ -543,7 +543,10 @@ def columns(issues: list[dict], events: dict | None = None, skipped=()) -> list[
             "type_name": TYPES.get(kind, "未標示"), "author": _person(it.get("author")),
             "assignee": _person(assignees[0]) if assignees else "未指派",
             "updated_at": it.get("updated_at", ""), "created_at": it.get("created_at", ""),
-            "web_url": it.get("web_url", ""), "anomaly": anomaly, "open_closed": open_closed, "reason": reason if (anomaly or key == "unknown") else None,
+            "web_url": it.get("web_url", ""), "anomaly": anomaly, "open_closed": open_closed,
+            "state": "closed" if it.get("state") == "closed" else "opened",
+            "actions": actions_for(status, "closed" if it.get("state") == "closed" else "opened", None if status else reason),
+            "reason": reason if (anomaly or key == "unknown") else None,
             "label_note": label_note(res)})
     for c in cols:
         c["cards"].sort(key=lambda x: x["updated_at"], reverse=True)
@@ -582,15 +585,77 @@ def board(base: str, token: str, pid: str, now: datetime | None = None) -> dict:
                                      MAX_CARDS - len(items))
         items += closed
         more = more or more_closed
+    events, skipped = _board_events(base, token, pid, items, [RESOLVE_MAX])
+    return {"columns": columns(items, events, skipped), "truncated": more, "fetched_at": now.isoformat(timespec="seconds")}
+
+
+def _board_events(base: str, token: str, pid: str, items: list, budget: list) -> tuple[dict, list]:
+    """只有同一群組掛著多個認得的值的單才讀 label event；budget = [剩幾張]，跨專案看板所有專案共用。"""
     events: dict = {}
     skipped = []
-    for it in items:  # 只有同一群組掛著多個認得的值的單才讀 label event，最多 RESOLVE_MAX 張
+    for it in items:
         if needs_events([x for x in (it.get("labels") or []) if isinstance(x, str)]):
-            if len(events) < RESOLVE_MAX:
+            if budget[0] > 0:
+                budget[0] -= 1
                 events[it.get("iid")] = label_events(base, token, pid, it.get("iid"))
             else:
                 skipped.append(it.get("iid"))
-    return {"columns": columns(items, events, skipped), "truncated": more, "fetched_at": now.isoformat(timespec="seconds")}
+    return events, skipped
+
+
+# ── 跨專案看板（設計 13.24）──────────────────────────────
+
+CROSS_PROJECT_MAX = 30
+CROSS_CARDS = 200
+CROSS_HIDDEN = ("closed", "rejected")  # 跨專案看板只讀未關閉的單：這兩欄只會有「Issue 未關閉」的異常單
+
+
+def cross_board(base: str, token: str, pids: list[str], now: datetime | None = None) -> dict:
+    """加入 App 的 GitLab 專案（已去重）各讀未關閉的單（最多 CROSS_CARDS 張）與設定單，合併成一個看板。
+    單一專案的錯誤記在 errors，不影響其他專案；401 往上拋。卡片多 project_path、project_id、project_name。"""
+    now = now or datetime.now(timezone.utc)
+    seen: set = set()
+    uniq = [p for p in pids if isinstance(p, str) and p and not (p.lower() in seen or seen.add(p.lower()))]
+    notes, errors, projects = [], [], []
+    if len(uniq) > CROSS_PROJECT_MAX:
+        notes.append(f"加入 App 的 GitLab 專案超過 {CROSS_PROJECT_MAX} 個，只顯示前 {CROSS_PROJECT_MAX} 個")
+    budget = [RESOLVE_MAX]
+    merged = {c["key"]: c for c in columns([])}
+    for pid in uniq[:CROSS_PROJECT_MAX]:
+        name = pid.rsplit("/", 1)[-1]
+        try:
+            items, more = _fetch(base, token, pid, {"labels": "adf::ticket", "order_by": "updated_at", "sort": "desc",
+                                                    "state": "opened"}, CROSS_CARDS)
+            try:
+                conf = read_config(base, token, pid)
+                cfg, problem = conf["config"], conf.get("problem")
+            except gitlab.GitLabError as e:
+                if e.kind == "unauthorized":
+                    raise
+                cfg, problem = default_config(), f"讀不到議題單設定（{e.message}），使用 App 內建預設"
+            events, skipped = _board_events(base, token, pid, items, budget)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                raise
+            msg = {"forbidden": "沒有權限", "not_found": "找不到這個專案，或你不是成員"}.get(e.kind, e.message)
+            errors.append(f"{pid}：{msg}")
+            continue
+        if more:
+            notes.append(f"{pid}：只顯示最近更新的 {CROSS_CARDS} 張")
+        if problem:
+            notes.append(f"{pid}：{problem}")
+        pmap = {it.get("iid"): it.get("project_id") for it in items}
+        pidnum = next((v for v in pmap.values() if v is not None), None)
+        projects.append({"path": pid, "name": name, "project_id": pidnum, "config": cfg, "count": len(items)})
+        for col in columns(items, events, skipped):
+            for k in col["cards"]:
+                merged[col["key"]]["cards"].append({**k, "project_path": pid, "project_name": name,
+                                                    "project_id": pmap.get(k["iid"], pidnum)})
+    cols = list(merged.values())
+    for c in cols:
+        c["cards"].sort(key=lambda x: x["updated_at"], reverse=True)
+    return {"columns": cols, "projects": projects, "notes": notes, "errors": errors,
+            "fetched_at": now.isoformat(timespec="seconds")}
 
 
 # ── 詳細 ──────────────────────────────────────────────

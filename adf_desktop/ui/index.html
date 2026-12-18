@@ -15,6 +15,7 @@
     <button id="btnAdd" title="加入電腦上已有的專案資料夾">＋ 加入資料夾</button>
   </div>
   <button type="button" id="btnTodo" class="todo" hidden title="議題單收件匣">收件匣 <span id="todoN" class="todo-n" hidden></span></button>
+  <button type="button" id="btnCross" class="todo" hidden title="加入 App 的所有 GitLab 專案的未關閉議題單">所有專案議題單</button>
   <div id="projects"></div>
   <div class="profile">
     <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
@@ -241,6 +242,34 @@
     <div id="todoNote" class="mute" hidden></div>
     <div id="todoList" class="todo-list"></div>
     <div class="actions"><button type="button" id="todoAllRead">全部標為已讀</button><button type="button" class="primary" id="todoClose">關閉</button></div>
+  </div>
+</dialog>
+
+<dialog id="tkCrossDlg">
+  <div class="dlg">
+    <h3>所有專案議題單</h3>
+    <div class="tk-top"><button type="button" id="tkxRe">重新整理</button><span id="tkxTime" class="mute"></span><button type="button" id="tkxSelect" class="tk-set">選取</button></div>
+    <div class="tk-filter">
+      <details id="tkxProjBox" class="tk-projs"><summary id="tkxProjSum">專案（全部）</summary><div id="tkxProjs"></div></details>
+      <select id="tkxType"><option value="">全部類型</option></select>
+      <label class="toggle"><input type="checkbox" id="tkxLate"> 只看逾期</label>
+      <input id="tkxQ" placeholder="搜尋單號、標題、提出人、專案" autocomplete="off">
+    </div>
+    <div id="tkxNote" class="tk-note" hidden></div>
+    <div id="tkxBatch" class="tk-batch" hidden></div>
+    <div id="tkxBoard" class="tk-board"></div>
+    <div class="actions"><button type="button" class="primary" id="tkxClose">關閉</button></div>
+  </div>
+</dialog>
+
+<dialog id="tkBatchDlg">
+  <div class="dlg">
+    <h3 id="tkbTitle"></h3>
+    <p id="tkbInfo" class="mute" style="margin:0"></p>
+    <fieldset id="tkbForm" class="tk-fs"></fieldset>
+    <ul id="tkbResults" class="tk-bres" hidden></ul>
+    <div id="tkbErr" class="gl-err" hidden></div>
+    <div class="actions"><button type="button" id="tkbCancel">取消</button><button type="button" id="tkbStop" hidden>停止</button><button type="button" class="primary" id="tkbGo">執行</button></div>
   </div>
 </dialog>
 

@@ -974,6 +974,41 @@ class Api:
         d[base] = inbox.mark_seen(cur, key, updated_at)
         self._inbox_save(d)
 
+    def ticket_cross_board(self) -> dict:
+        """跨專案看板（設計 13.24）：加入 App、origin 在這台 GitLab 的專案的未關閉議題單。
+        卡片的 target 是開啟用的路徑：本機有這個專案時用本機專案，否則「gitlab:<專案編號>」。"""
+        try:
+            base, token = gitlab.connected(self._store.settings)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+            return {"error": self._redact_obj(e.message), "kind": "not_connected"}
+        except Exception as e:  # noqa: BLE001
+            return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
+        local: dict[str, str] = {}
+        pids: list[str] = []
+        for p in self._store.projects:
+            try:
+                pid = gitlab.project_path(base, gitops.remote_url(p["path"]))
+            except Exception:  # noqa: BLE001  單一專案讀不到 origin 就略過
+                pid = None
+            if pid:
+                pids.append(pid)
+                local.setdefault(pid.lower(), p["path"])
+        try:
+            r = tickets.cross_board(base, token, pids)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                gitlab.mark_invalid(base)
+                return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+            return {"error": self._redact_obj(e.message), "kind": e.kind}
+        except Exception as e:  # noqa: BLE001
+            return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
+        for col in r["columns"]:
+            for k in col["cards"]:
+                k["target"] = local.get(k["project_path"].lower()) or (f"gitlab:{int(k['project_id'])}" if k.get("project_id") is not None else "")
+        return self._redact_obj({"ok": True, "types": dict(tickets.TYPES), "role": self._ticket_role(), **r})
+
     def inbox(self) -> dict:
         """收件匣：依角色的分組與未讀數；沒有 GitLab 設定時 configured=False。"""
         try:
