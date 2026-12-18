@@ -2047,7 +2047,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **測試**：`tests.test_tickets` 157 項通過（新增 `ExclusiveResolveTest` 7、`ExclusiveGitLabTest` 9）；畫面自測 `steps.tickets` 的 `exclusive_*`（卡片加註、詳細視窗為「待驗收」且動作為驗收結案／退回處理、刪除線標出 `adf-status::new`、「現在清理」後 GitLab 只剩 `adf-status::done`）與其他四個議題單步驟全部通過，`console_errors`、`dialogs` 為空。
 - **沒有驗證**：內網 GitLab 實機的 `resource_label_events` 回應格式與權限（Reporter 是否可讀）。
 
-### 13.23 議題單：代外部建立與子類（2026-12-18，DRAFT）
+### 13.23 議題單：代外部建立與子類（2026-12-18，已確認）
 
 **目的**：盤點清單第 9、10 項。
 - 第 9 項是 13.7.2「代填」：外部人員（客戶、業務、客服）不開 GitLab 帳號，由 PM 在 App 代為建立議題單，記下外部提出人與來源。
@@ -2104,7 +2104,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **帶進 AI 的資料區塊**（13.15）：加上子類與外部提出人的姓名、單位、來源，**不帶聯絡方式**（個資不送給 AI）。
 - **編輯內容**（13.17）：本版只能改標題、類型與說明全文（欄位段落就在說明裡），結構區塊的 `subtype`、`requester`、`fields` 原樣保留。改了類型時清掉 `subtype`（舊子類屬於別的類型），詳細視窗提示「子類已清除」。在 App 改子類、外部提出人、期望完成日留到之後的版本。
 
-**需確認**：
+**已確認（2026-12-18 使用者同意以下 6 點，照草稿做）**：
 
 1. 「代外部人員提出」只在角色是 PM 時顯示（13.7.2 寫的是 PM），SA 不顯示。
 2. 外部提出人只有姓名必填，單位、聯絡方式選填，來源必選。
@@ -2120,3 +2120,34 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - 加 `RequesterTest`：只有 PM 可以代填；`adf-from` 改成外部來源；有聯絡方式時建立機密 Issue；缺少標籤時補建；資料區塊不含聯絡方式。
 - 看板與詳細視窗的子類、期望完成日、逾期順序；編輯改類型時清掉子類、其他欄位保留；設定畫面的子類天數。
 - 畫面自測 `steps.tickets` 加 `form_*`／`requester_*`：選類型後出現子類與欄位、必填停用送出、代填欄位與機密預設勾選、送出後卡片顯示子類與「代：…」、詳細視窗的提出人。
+
+#### 13.23.1 實作狀態（2026-12-18）
+
+- **已實作**：
+  - `tickets.FORMS`（內建表單）、`check_forms`（13.6 的檢查規則，之後的遠端表單可以直接套用）、`check_form`（必填、字數上限、日期格式、子類要屬於該類型、只有 PM 能代填）、`form_markdown`、`requester_text`、`subtype_name`。
+  - 外部來源 `EXTERNAL_FROM`（`customer`／`sales`／`cs`）併入 `all_labels`、`needed_labels` 與互斥群組 `adf-from::` 認得的值。
+  - `create(..., form)`：說明由表單產生，結構區塊記 `subtype`、`requester`、短值欄位 `fields`；可建立機密 Issue。沒有 `form` 的舊呼叫照舊。
+  - 看板卡片與 `detail` 加 `subtype`、`subtype_name`、`due`、`requester`（`form_info`），`detail` 另有 `form_fields`（短值欄位）。
+  - `edit` 改類型時清掉 `subtype`，回 `subtype_cleared`。`save_config` 接受 `due_days_subtype`：內建表單的子類以畫面為準，表單以外的子類沿用設定單上的值。
+  - `Api.ticket_create(path, kind, title, description, files, form=None)` 先驗證表單，不合格不連 GitLab。`ticket_context` 加 `forms`、`external`。
+- **實作時補的細節**：
+  - **聯絡方式不進 AI**：說明本身就有「提出人…・聯絡方式：…」這一行，所以 `chat_block` 會去掉這段。說明或留言中其他地方出現同樣的聯絡方式（3 字以上）時，換成「（聯絡方式不提供給 AI）」。
+  - **同一個子類 id 用在多個類型**：例如問題與需求都有 `general`。設定單的 `due_days_subtype` 以子類 id 為 key（13.7.2），所以設定畫面每個 id 只列一列，標示為「問題・一般、需求・一般」，天數兩種類型共用。
+  - 期望完成日當天還不算逾期，隔天起算逾期 1 天。
+  - 代填時，只要 PM 還沒手動勾或取消「機密 Issue」，勾選狀態就跟著「聯絡方式有沒有填」變。PM 動過勾選框之後就不再自動改。
+- UI：
+  - 提出需求的對話框：代填區塊（`#tkProxyBox`、`#tkReq`）、子類（`#tkSubtype`），欄位依類型產生（`#tkF_<id>`）。原本的「說明」欄位拿掉。
+  - 看板卡片：「問題・保修」「期望 12/31」「代：甲公司」。
+  - 詳細視窗：子類標籤，以及外部提出人與短值欄位（`#tkdInfo`）。
+  - 編輯時改了類型，會提示子類將被清除。
+  - 設定畫面：子類處理天數可以編輯（`#tkcSubDays`）。
+- **測試**：
+  - `tests.test_tickets` 174 項全部通過，其中新增 `FormsTest` 8 項、`FormsGitLabTest` 6 項、`ApiFormsTest` 3 項。
+  - 畫面自測 `steps.tickets` 新增以下步驟：
+    - 角色 dev 看不到代填。
+    - 選類型後出現子類與欄位；必填欄位空白時不能送出。
+    - 設定畫面列出 4 個子類。
+    - 角色 PM 代填：姓名必填；填了聯絡方式時自動勾選機密；送出後 GitLab 上是機密 Issue，標籤為 `adf-from::cs`。
+    - 看板卡片顯示「問題・保修」「代：甲公司」「期望 1/1」與逾期天數；詳細視窗顯示提出人與發生時間。
+  - 畫面自測的 5 個步驟全部通過，`console_errors`、`dialogs` 都是空的。
+- **沒有驗證**：內網 GitLab 實機的機密 Issue 可見範圍。

@@ -487,7 +487,7 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         r["form_open"] = _wait(w, "document.getElementById('tkNewDlg').open", 10)
         r["send_disabled_empty"] = js("document.getElementById('tkSend').disabled")
         js("const k=document.getElementById('tkKind'); k.value='feature'; k.onchange(); const t=document.getElementById('tkTitle'); t.value='自測提出的需求'; t.oninput();"
-           "document.getElementById('tkDesc').value='這是畫面自測送出的說明。'")
+           "const n=document.getElementById('tkF_need'); n.value='這是畫面自測送出的說明。'; n.dispatchEvent(new Event('input'))")
         r["send_enabled_filled"] = js("!document.getElementById('tkSend').disabled")
         js("const b=document.getElementById('tkSend'); b.click(); b.click()")  # 連按兩次：只能建立一張
         r["sending_disabled"] = js("document.getElementById('tkSend').disabled")
@@ -630,6 +630,55 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         issue12, _ = gitlab.api(gbase, gitlab.get_token(gbase), "GET", "/projects/g%2Fp1/issues/12")
         r["exclusive_gitlab"] = [x for x in issue12.get("labels") or [] if x.startswith("adf-status::")]
         js("document.getElementById('tkdClose').click()")
+        # ── 子類與欄位（設計 13.23）：角色 dev 看不到代填；選類型後出現子類與欄位；必填欄位空白不能送出 ──
+        js("openTicketForm()")
+        r["form_proxy_hidden_dev"] = _wait(w, "document.getElementById('tkNewDlg').open && document.getElementById('tkProxyBox').hidden", 10)
+        r["form_sub_hidden"] = js("document.getElementById('tkSubBox').hidden")
+        js("const k=document.getElementById('tkKind'); k.value='bug'; k.onchange(); const t=document.getElementById('tkTitle'); t.value='自測保修單'; t.oninput()")
+        r["form_subtypes"] = js("[...document.getElementById('tkSubtype').options].map(o => o.value + ':' + o.text).join(',')")
+        r["form_fields"] = js("[...document.querySelectorAll('#tkFields [data-fid]')].map(e => e.dataset.fid + ':' + (e.type || e.tagName)).join(',')")
+        r["form_required_disabled"] = js("document.getElementById('tkSend').disabled")
+        js("document.getElementById('tkCancel').click()")
+        js("openTicketConfig()")
+        r["form_cfg_subdays"] = _wait(w, "document.querySelectorAll('#tkcSubDays input').length === 4 && [...document.querySelectorAll('#tkcSubDays input')].map(e => e.dataset.sub).join(',')", 20)
+        js("document.getElementById('tkcCancel').click()")
+        # ── 代外部提出（角色 PM）：外部提出人、機密預設勾選、卡片與詳細視窗 ──
+        set_role("pm")
+        _wait(w, "S.settings.role === 'pm'", 10)
+        js("openTicketForm()")
+        r["requester_box"] = _wait(w, "document.getElementById('tkNewDlg').open && !document.getElementById('tkProxyBox').hidden && document.getElementById('tkReq').hidden", 10)
+        if not r["requester_box"]:
+            r["requester_box_dbg"] = js("JSON.stringify({role: S.settings.role, ctx: TK.ctx && TK.ctx.role, open: document.getElementById('tkNewDlg').open,"
+                                        " box: document.getElementById('tkProxyBox').hidden, req: document.getElementById('tkReq').hidden})")
+        js("const p=document.getElementById('tkProxy'); p.checked=true; p.onchange();"
+           "const k=document.getElementById('tkKind'); k.value='bug'; k.onchange(); const s=document.getElementById('tkSubtype'); s.value='warranty'; s.onchange();"
+           "const t=document.getElementById('tkTitle'); t.value='自測代填保修'; t.oninput();"
+           "const f=document.getElementById('tkF_symptom'); f.value='列印報表欄位錯位'; f.dispatchEvent(new Event('input'));"
+           "const o=document.getElementById('tkF_occurred_at'); o.value='2026-12-17T14:30'; o.dispatchEvent(new Event('input'))")
+        r["requester_name_required"] = js("!document.getElementById('tkReq').hidden && document.getElementById('tkSend').disabled")
+        js("const n=document.getElementById('tkReqName'); n.value='王大明'; n.oninput(); const g=document.getElementById('tkReqOrg'); g.value='甲公司'; g.oninput();"
+           "const v=document.getElementById('tkReqVia'); v.value='cs'; v.onchange();")
+        r["requester_conf_before"] = js("document.getElementById('tkConf').checked")
+        js("const c=document.getElementById('tkReqContact'); c.value='0912-345-678'; c.oninput()")
+        r["requester_conf_default"] = js("document.getElementById('tkConf').checked")
+        js("document.getElementById('tkSend').click()")
+        r["requester_submitted"] = _wait(w, "(()=>{const n=document.getElementById('tkNote'); return !document.getElementById('tkNewDlg').open && n.innerText.includes('（機密 Issue）') ? n.innerText : ''})()", 30)
+        iid_m = re.search(r"#(\d+)", r["requester_submitted"] or "")
+        riid = int(iid_m.group(1)) if iid_m else 0
+        made = api.ticket_create(path, "feature", "自測期望完成日", "", [], {"subtype": "general", "fields": {"need": "x", "due": "2026-01-01"}})
+        js("tkBoard()")
+        card = f"document.querySelector('#tkBoard .tk-card[data-iid=\"{riid}\"]')"
+        r["requester_card"] = _wait(w, f"(()=>{{const c={card}; return c ? [...c.querySelectorAll('.tk-c1 .tag')].map(t => t.textContent).join(',') : ''}})()", 30)
+        dcard = f"document.querySelector('#tkBoard .tk-card[data-iid=\"{made.get('iid')}\"]')"
+        r["form_due_card"] = _wait(w, f"(()=>{{const c={dcard}; return c ? [...c.querySelectorAll('.tk-c1 .tag')].map(t => t.textContent).join(',') : ''}})()", 30)
+        js(f"tkOpenAt(TK.path, {riid}, TK.ctx)")
+        r["requester_detail"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.getElementById('tkdInfo') ? document.getElementById('tkdInfo').innerText : ''", 20)
+        r["requester_detail_sub"] = js("document.querySelector('#tkdMeta .tk-sub')?.textContent || ''")
+        js("document.getElementById('tkdClose').click()")
+        issue_r, _ = gitlab.api(gbase, gitlab.get_token(gbase), "GET", f"/projects/g%2Fp1/issues/{riid}")
+        r["requester_gitlab"] = {"confidential": bool(issue_r.get("confidential")),
+                                 "from": [x for x in issue_r.get("labels") or [] if x.startswith("adf-from::")]}
+        set_role("dev")
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -678,6 +727,14 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and r["exclusive_card"] == "有多個狀態標籤，以最近加上的「待驗收」為準" and r["exclusive_detail"] == "adf-status::new"
             and r["exclusive_actions"] == "accept,rework" and r["exclusive_cleaned"] == "已移除多餘的標籤：adf-status::new"
             and r["exclusive_gitlab"] == ["adf-status::done"]
+            and r["form_proxy_hidden_dev"] and r["form_sub_hidden"] and r["form_subtypes"] == "general:一般,warranty:保修"
+            and r["form_fields"] == "symptom:textarea,occurred_at:datetime-local" and r["form_required_disabled"]
+            and r["form_cfg_subdays"] == "general,warranty,inquiry,chore"
+            and r["requester_box"] and r["requester_name_required"] and not r["requester_conf_before"] and r["requester_conf_default"]
+            and r["requester_submitted"] and riid and r["requester_card"] == "問題・保修,代：甲公司"
+            and (r["form_due_card"] or "").startswith("需求・一般,期望 1/1,逾期 ")
+            and r["requester_detail"] == "外部提出人：王大明（甲公司）・來源：客服・聯絡方式：0912-345-678\n發生時間：2026-12-17 14:30"
+            and r["requester_detail_sub"] == "子類：保修" and r["requester_gitlab"] == {"confidential": True, "from": ["adf-from::cs"]}
             and all(ok(v) for x in r["layout"].values() for v in x.values()))
     except Exception as e:  # noqa: BLE001
         r["error"] = f"{type(e).__name__}: {e}"

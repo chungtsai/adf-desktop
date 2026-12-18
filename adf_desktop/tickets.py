@@ -17,6 +17,8 @@ STATUSES = [("new", "待確認"), ("need-info", "退回補充"), ("confirmed", "
             ("in-progress", "處理中"), ("waiting", "等待"), ("done", "待驗收"),
             ("closed", "已結案"), ("rejected", "不處理")]
 FROM_ROLES = ("pm", "sa", "qa", "dev")
+EXTERNAL_FROM = {"customer": "客戶", "sales": "業務", "cs": "客服"}  # PM 代外部人員提出時的來源（設計 13.23）
+ALL_FROM = FROM_ROLES + tuple(EXTERNAL_FROM)
 MAX_FILES = 10
 MAX_BYTES = 10 * 1024 * 1024
 MAX_CARDS = 500
@@ -67,7 +69,8 @@ _STATUS_NAMES = dict(STATUSES)
 _STATUS_COLORS = {"new": "#6699cc", "need-info": "#f0ad4e", "confirmed": "#5cb85c", "in-progress": "#428bca",
                   "waiting": "#a8a8a8", "done": "#44ad8e", "closed": "#34495e", "rejected": "#d9534f"}
 _TYPE_COLORS = {"feature": "#1f78d1", "bug": "#cc3333", "other": "#7f8c8d"}
-_ROLE_COLORS = {"pm": "#8e44ad", "sa": "#16a085", "qa": "#e67e22", "dev": "#2c3e50"}
+_ROLE_COLORS = {"pm": "#8e44ad", "sa": "#16a085", "qa": "#e67e22", "dev": "#2c3e50",
+                "customer": "#c0392b", "sales": "#d35400", "cs": "#b7950b"}
 _BLOCK = re.compile(r"^<!-- adf-desktop:ticket \{.*\} -->$")
 
 
@@ -85,17 +88,20 @@ def all_labels() -> list[dict]:
         out.append({"name": f"adf-status::{k}", "color": _STATUS_COLORS[k], "description": f"議題單狀態：{n}"})
     for r in FROM_ROLES:
         out.append({"name": f"adf-from::{r}", "color": _ROLE_COLORS[r], "description": f"提出人角色：{r}"})
+    for r, n in EXTERNAL_FROM.items():
+        out.append({"name": f"adf-from::{r}", "color": _ROLE_COLORS[r], "description": f"外部提出（PM 代填）：{n}"})
     out.append({"name": CONFIG_LABEL, "color": "#5d6d7e", "description": "ADF Desktop 議題單設定（請勿關閉）"})
     return out
 
 
 def needed_labels(kind: str, role: str) -> list[str]:
+    """role 是提出人角色，或代外部提出時的來源（customer／sales／cs）。"""
     if kind not in TYPES:
         raise ValueError(f"不合法的類型：{kind}")
-    if role not in FROM_ROLES and role != "other":
+    if role not in ALL_FROM and role != "other":
         raise ValueError(f"不合法的角色：{role}")
     names = ["adf::ticket", f"adf-type::{kind}", "adf-status::new"]
-    if role in FROM_ROLES:
+    if role in ALL_FROM:
         names.append(f"adf-from::{role}")
     return names
 
@@ -142,22 +148,224 @@ def ensure_labels(base: str, token: str, pid: str, names: list[str]) -> list[dic
     return out
 
 
+# ── 提出需求的表單：子類與欄位（設計 13.23；格式同 13.6 的 ticket_forms）──────────
+
+FORMS: dict = {
+    "bug": {"subtypes": [{"id": "general", "label": "一般"}, {"id": "warranty", "label": "保修"}],
+            "fields": [{"id": "symptom", "label": "現象", "type": "text", "required": True},
+                       {"id": "occurred_at", "label": "發生時間", "type": "datetime", "required": False}]},
+    "feature": {"subtypes": [{"id": "general", "label": "一般"}],
+                "fields": [{"id": "need", "label": "需求內容", "type": "text", "required": True},
+                           {"id": "due", "label": "期望完成日", "type": "date", "required": False}]},
+    "other": {"subtypes": [{"id": "inquiry", "label": "協助查詢"}, {"id": "chore", "label": "日常幫忙"}],
+              "fields": [{"id": "detail", "label": "內容", "type": "text", "required": True}]},
+}
+FIELD_TYPES = ("text", "line", "date", "datetime", "select")
+SHORT_TYPES = ("date", "datetime", "select")  # 記進結構區塊的欄位（給程式讀：逾期、統計）；文字只寫在 Markdown
+FORM_LABEL_MAX = 40
+FORM_ITEMS_MAX = 50
+FIELD_TEXT_MAX = 20000
+FIELD_LINE_MAX = 200
+REQ_NAME_MAX, REQ_ORG_MAX, REQ_CONTACT_MAX = 40, 60, 100
+PROXY_ROLE_MSG = "只有角色是 PM 時可以代外部人員提出"
+_FORM_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
+_VIA_TEXT = {"customer": "客戶", "sales": "業務轉來", "cs": "客服轉來"}
+
+
+def _label_ok(v) -> bool:
+    return isinstance(v, str) and 0 < len(v.strip()) <= FORM_LABEL_MAX
+
+
+def check_forms(forms) -> dict:
+    """依 13.6 的規則檢查 ticket_forms；不合格拋 ValueError（訊息指出第一個錯誤位置）。"""
+    if not isinstance(forms, dict) or any(k not in TYPES for k in forms):
+        raise ValueError("ticket_forms 的類型只能是 bug、feature、other")
+    for kind, f in forms.items():
+        where = f"ticket_forms.{kind}"
+        if not isinstance(f, dict):
+            raise ValueError(f"{where} 不是物件")
+        subs, fields = f.get("subtypes"), f.get("fields", [])
+        if not isinstance(subs, list) or not subs or len(subs) > FORM_ITEMS_MAX:
+            raise ValueError(f"{where}.subtypes 至少要有一個")
+        if not isinstance(fields, list) or len(fields) > FORM_ITEMS_MAX:
+            raise ValueError(f"{where}.fields 不正確")
+        for name, items in (("subtypes", subs), ("fields", fields)):
+            seen = set()
+            for i, x in enumerate(items):
+                at = f"{where}.{name}[{i}]"
+                if not isinstance(x, dict) or not isinstance(x.get("id"), str) or not _FORM_ID.match(x["id"]):
+                    raise ValueError(f"{at}.id 只能用小寫英數與 - _")
+                if x["id"] in seen:
+                    raise ValueError(f"{at}.id 重複（{x['id']}）")
+                seen.add(x["id"])
+                if not _label_ok(x.get("label")):
+                    raise ValueError(f"{at}.label 必填，最多 {FORM_LABEL_MAX} 字")
+                if name == "subtypes":
+                    continue
+                if x.get("type") not in FIELD_TYPES:
+                    raise ValueError(f"{at}.type 只能是 {'／'.join(FIELD_TYPES)}")
+                if not isinstance(x.get("required", False), bool):
+                    raise ValueError(f"{at}.required 要是 true 或 false")
+                if x["type"] == "select":
+                    opts = x.get("options")
+                    if (not isinstance(opts, list) or not opts or len(opts) > FORM_ITEMS_MAX
+                            or any(not isinstance(o, dict) or not isinstance(o.get("id"), str) or not _FORM_ID.match(o["id"])
+                                   or not _label_ok(o.get("label")) for o in opts)
+                            or len({o["id"] for o in opts}) != len(opts)):
+                        raise ValueError(f"{at}.options 要有選項，每個選項要有 id 與 label")
+    return forms
+
+
+def subtype_name(kind: str, subtype) -> str:
+    """子類 id → 名稱；表單裡找不到時直接用 id（13.6）。"""
+    if not isinstance(subtype, str) or not subtype:
+        return ""
+    for x in (FORMS.get(kind) or {}).get("subtypes") or []:
+        if x["id"] == subtype:
+            return x["label"]
+    return subtype
+
+
+def _valid_date(v: str, with_time: bool) -> bool:
+    try:
+        datetime.strptime(v, "%Y-%m-%dT%H:%M" if with_time else "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _one_line(v) -> str:
+    return " ".join(str(v).split()) if isinstance(v, str) else ""
+
+
+def check_form(kind: str, subtype, fields, requester=None, role: str = "other") -> dict:
+    """提出需求表單的內容 → {subtype, fields（依表單順序、去掉空白的選填欄位）, requester}；不合格拋 ValueError。"""
+    form = FORMS.get(kind)
+    if form is None:
+        raise ValueError("請選擇類型")
+    if subtype not in [x["id"] for x in form["subtypes"]]:
+        raise ValueError("請選擇子類")
+    if not isinstance(fields, dict):
+        raise ValueError("欄位內容不正確")
+    known = {f["id"] for f in form["fields"]}
+    if any(k not in known for k in fields):
+        raise ValueError("有不屬於這個類型的欄位")
+    out: dict = {}
+    for f in form["fields"]:
+        v = fields.get(f["id"], "")
+        if v is None:
+            v = ""
+        if not isinstance(v, str):
+            raise ValueError(f"「{f['label']}」內容不正確")
+        t = f["type"]
+        v = v.replace("\r\n", "\n").replace("\r", "\n").strip() if t == "text" else _one_line(v)
+        if not v:
+            if f.get("required"):
+                raise ValueError(f"請填寫「{f['label']}」")
+            continue
+        if t == "text" and len(v) > FIELD_TEXT_MAX:
+            raise ValueError(f"「{f['label']}」不可超過 {FIELD_TEXT_MAX} 字")
+        if t == "line" and len(v) > FIELD_LINE_MAX:
+            raise ValueError(f"「{f['label']}」不可超過 {FIELD_LINE_MAX} 字")
+        if t in ("date", "datetime") and not ((_DATE if t == "date" else _DATETIME).match(v) and _valid_date(v, t == "datetime")):
+            raise ValueError(f"「{f['label']}」日期格式不正確")
+        if t == "select" and v not in [o["id"] for o in f.get("options") or []]:
+            raise ValueError(f"「{f['label']}」的選項不正確")
+        out[f["id"]] = v
+    req = None
+    if requester is not None:
+        if role != "pm":
+            raise ValueError(PROXY_ROLE_MSG)
+        if not isinstance(requester, dict):
+            raise ValueError("外部提出人內容不正確")
+        name, org, contact = (_one_line(requester.get(k)) for k in ("name", "org", "contact"))
+        via = requester.get("via")
+        if not name:
+            raise ValueError("請填寫外部提出人的姓名")
+        for v, n, label in ((name, REQ_NAME_MAX, "姓名"), (org, REQ_ORG_MAX, "單位"), (contact, REQ_CONTACT_MAX, "聯絡方式")):
+            if len(v) > n:
+                raise ValueError(f"外部提出人的{label}不可超過 {n} 字")
+        if via not in EXTERNAL_FROM:
+            raise ValueError("請選擇外部提出人的來源")
+        req = {"name": name, **({"org": org} if org else {}), **({"contact": contact} if contact else {}), "via": via}
+    return {"subtype": subtype, "fields": out, "requester": req}
+
+
+def requester_text(req: dict, contact: bool = True) -> str:
+    """「王大明（甲公司，客服轉來）・聯絡方式：…」；contact=False 時不含聯絡方式（帶進 AI 時）。"""
+    if not isinstance(req, dict):
+        return ""
+    paren = "，".join(x for x in (_one_line(req.get("org")), _VIA_TEXT.get(req.get("via"), "")) if x)
+    s = _one_line(req.get("name")) + (f"（{paren}）" if paren else "")
+    if contact and _one_line(req.get("contact")):
+        s += f"・聯絡方式：{_one_line(req.get('contact'))}"
+    return s
+
+
+def _field_value(f: dict, v: str) -> str:
+    if f["type"] == "datetime":
+        return v.replace("T", " ")
+    if f["type"] == "select":
+        return next((o["label"] for o in f.get("options") or [] if o["id"] == v), v)
+    return v
+
+
+def form_markdown(kind: str, checked: dict) -> str:
+    """給人看的 Markdown：提出人、子類，再依表單順序列出欄位（多行文字自成一段）。"""
+    head = []
+    if checked.get("requester"):
+        head.append(f"**提出人**：{requester_text(checked['requester'])}")
+    head.append(f"**子類**：{subtype_name(kind, checked['subtype'])}")
+    parts = ["\n".join(head)]
+    for f in FORMS[kind]["fields"]:
+        v = checked["fields"].get(f["id"])
+        if not v:
+            continue
+        parts.append(f"**{f['label']}**\n{v}" if f["type"] == "text" else f"**{f['label']}**：{_field_value(f, v)}")
+    return "\n\n".join(parts)
+
+
 # ── 建立 ──────────────────────────────────────────────
 
-def body(description: str, uploads_md: list[str], kind: str, role: str, app_version: str) -> str:
+def body(description: str, uploads_md: list[str], kind: str, role: str, app_version: str, checked: dict | None = None) -> str:
+    """checked 是 check_form() 的結果：有的話說明由表單產生，結構區塊加上 subtype、requester 與短值欄位。"""
     parts = []
-    desc = (description or "").strip()
+    desc = form_markdown(kind, checked) if checked else (description or "").strip()
     if desc:
         parts.append(desc)
     if uploads_md:
         parts.append("附件\n\n" + "\n".join(uploads_md))
-    parts.append(_block_line({"format": 1, "type": kind, "from": role, "app": app_version}))
+    meta: dict = {"format": 1, "type": kind}
+    if checked:
+        meta["subtype"] = checked["subtype"]
+    meta["from"] = role
+    if checked and checked.get("requester"):
+        meta["requester"] = checked["requester"]
+    if checked:
+        short = {f["id"]: checked["fields"][f["id"]] for f in FORMS[kind]["fields"]
+                 if f["type"] in SHORT_TYPES and f["id"] in checked["fields"]}
+        if short:
+            meta["fields"] = short
+    meta["app"] = app_version
+    parts.append(_block_line(meta))
     return "\n\n".join(parts)
 
 
 def create(base: str, token: str, pid: str, kind: str, title: str, description: str,
-           files: list[tuple[str, bytes]], role: str, app_version: str) -> dict:
-    names = needed_labels(kind, role)
+           files: list[tuple[str, bytes]], role: str, app_version: str, form: dict | None = None) -> dict:
+    """form = {subtype, fields, requester, confidential}（設計 13.23）；沒有時照舊用 description（舊呼叫端）。
+    代外部提出時 adf-from 用外部來源，只有角色是 PM 可以。"""
+    checked = None
+    confidential = False
+    if form is not None:
+        if not isinstance(form, dict):
+            raise ValueError("表單內容不正確")
+        checked = check_form(kind, form.get("subtype"), form.get("fields") or {}, form.get("requester"), role)
+        confidential = form.get("confidential") is True
+    src = checked["requester"]["via"] if checked and checked.get("requester") else role
+    names = needed_labels(kind, src)
     title = (title or "").strip()
     if not title:
         raise ValueError("請填寫標題")
@@ -177,11 +385,13 @@ def create(base: str, token: str, pid: str, kind: str, title: str, description: 
                 raise
             raise gitlab.GitLabError(e.kind, f"附件「{name}」上傳失敗：{e.message}（議題單尚未建立）") from e
         md.append(str(r.get("markdown") or ""))
-    issue, _h = gitlab.api(base, token, "POST", f"/projects/{_pid(pid)}/issues", body={
-        "title": title, "description": body(description, md, kind, role, app_version),
-        "labels": ",".join(names)})
+    post = {"title": title, "description": body(description, md, kind, src, app_version, checked),
+            "labels": ",".join(names)}
+    if confidential:
+        post["confidential"] = True
+    issue, _h = gitlab.api(base, token, "POST", f"/projects/{_pid(pid)}/issues", body=post)
     issue = issue if isinstance(issue, dict) else {}
-    return {"iid": issue.get("iid"), "web_url": issue.get("web_url", "")}
+    return {"iid": issue.get("iid"), "web_url": issue.get("web_url", ""), "confidential": bool(issue.get("confidential", confidential))}
 
 
 # ── 看板 ──────────────────────────────────────────────
@@ -210,7 +420,7 @@ CLEAN_NONE_MSG = "這張單沒有需要清理的標籤"
 
 
 def _known(prefix: str) -> set[str]:
-    return {"adf-status::": set(_STATUS_NAMES), "adf-type::": set(TYPES), "adf-from::": set(FROM_ROLES)}[prefix]
+    return {"adf-status::": set(_STATUS_NAMES), "adf-type::": set(TYPES), "adf-from::": set(ALL_FROM)}[prefix]
 
 
 def _value_name(prefix: str, value: str) -> str:
@@ -218,7 +428,7 @@ def _value_name(prefix: str, value: str) -> str:
         return _STATUS_NAMES.get(value, value)
     if prefix == "adf-type::":
         return TYPES.get(value, value)
-    return value
+    return EXTERNAL_FROM.get(value, value)
 
 
 def needs_events(labels: list[str]) -> bool:
@@ -328,7 +538,7 @@ def columns(issues: list[dict], events: dict | None = None, skipped=()) -> list[
         kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::")]
         kind = kinds[0] if len(kinds) == 1 and kinds[0] in TYPES else ""
         assignees = it.get("assignees") or []
-        by[key]["cards"].append({"modules": modules_of(labels),
+        by[key]["cards"].append({**form_info(kind, _block_of(it.get("description") or "")), "modules": modules_of(labels),
             "iid": it.get("iid"), "title": it.get("title", ""), "type": kind,
             "type_name": TYPES.get(kind, "未標示"), "author": _person(it.get("author")),
             "assignee": _person(assignees[0]) if assignees else "未指派",
@@ -398,6 +608,38 @@ def _block_of(text: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+def form_info(kind: str, meta: dict | None) -> dict:
+    """結構區塊 → 子類、期望完成日、外部提出人（看板卡片、詳細視窗用，設計 13.23）。
+    kind 是以標籤決定的類型；區塊裡的值型別不對時當作沒有（人可能在網頁上改壞）。"""
+    meta = meta if isinstance(meta, dict) else {}
+    sub = meta.get("subtype") if isinstance(meta.get("subtype"), str) else ""
+    fields = meta.get("fields") if isinstance(meta.get("fields"), dict) else {}
+    due = fields.get("due") if isinstance(fields.get("due"), str) and _DATE.match(fields["due"]) else ""
+    req = meta.get("requester") if isinstance(meta.get("requester"), dict) else None
+    if req is not None:
+        req = {k: _one_line(req.get(k)) for k in ("name", "org", "contact", "via") if _one_line(req.get(k))}
+        if not req.get("name"):
+            req = None
+        else:
+            req["via_name"] = EXTERNAL_FROM.get(req.get("via", ""), req.get("via", ""))
+    return {"subtype": sub, "subtype_name": subtype_name(kind, sub), "due": due, "requester": req}
+
+
+def form_fields_view(kind: str, meta: dict | None) -> list[dict]:
+    """結構區塊裡的短值欄位 → [{id, label, value}]（依表單順序；表單沒有的 id 放最後、名稱用 id）。"""
+    fields = (meta or {}).get("fields") if isinstance((meta or {}).get("fields"), dict) else {}
+    defs = {f["id"]: f for f in (FORMS.get(kind) or {}).get("fields") or []}
+    order = [k for k in defs if k in fields] + [k for k in fields if k not in defs]
+    out = []
+    for k in order:
+        v = fields[k]
+        if not isinstance(v, str) or not v.strip():
+            continue
+        f = defs.get(k)
+        out.append({"id": k, "label": f["label"] if f else k, "value": _field_value(f, _one_line(v)) if f else _one_line(v)})
+    return out
+
+
 def _block_line(meta: dict) -> str:
     block = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).replace("-->", "--\\u003e")
     return f"<!-- adf-desktop:ticket {block} -->"
@@ -441,13 +683,16 @@ def detail(base: str, token: str, pid: str, iid: int) -> dict:
     anomaly = state == "closed" and status is not None and status not in _FINAL
     assignees = issue.get("assignees") or []
     kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::") and x[len("adf-type::"):] in TYPES]
+    kind = kinds[0] if len(kinds) == 1 else ""
+    meta = _block_of(issue.get("description") or "")
     return {"iid": issue.get("iid"), "title": issue.get("title", ""), "status": status, "labels": labels,
-            "type": kinds[0] if len(kinds) == 1 else "", "editable": _editable(status, state),
+            **form_info(kind, meta), "form_fields": form_fields_view(kind, meta),
+            "type": kind, "editable": _editable(status, state),
             "raw_labels": [x for x in (issue.get("labels") or []) if isinstance(x, str)],
             "label_note": label_note(res), "label_extra": res["extra"],
             "modules": modules_of(labels), "module_editable": module_editable(status, state),
             "project_path": _project_path_of(issue),
-            "block_missing": _block_of(issue.get("description") or "") is None,
+            "block_missing": meta is None,
             "description": _strip_block(issue.get("description") or ""), "web_url": issue.get("web_url", ""),
             "state": state, "assignee": _person_obj(assignees[0]) if assignees else None,
             "author": _person(issue.get("author")), "updated_at": issue.get("updated_at", ""),
@@ -487,9 +732,23 @@ def _line(text: str) -> str:
     return " ".join(_clean(text).split())
 
 
+CONTACT_HIDDEN = "（聯絡方式不提供給 AI）"
+
+
+def _hide_contact(text, req) -> str:
+    """外部提出人的聯絡方式不送給 AI（設計 13.23）：「提出人」行的聯絡方式整段去掉，其他地方出現同樣的字也遮掉。"""
+    s = str(text or "")
+    contact = _one_line(req.get("contact")) if isinstance(req, dict) else ""
+    s = re.sub(r"^(\*\*提出人\*\*：[^\n]*?)・聯絡方式：[^\n]*$", r"\1", s, flags=re.M)
+    if len(contact) >= 3:
+        s = s.replace(contact, CONTACT_HIDDEN)
+    return s
+
+
 def chat_block(d: dict, project_path: str) -> str:
-    """detail() 的結果 → 帶進 AI 對話的資料區塊（說明與留言視為他人撰寫的資料）。"""
+    """detail() 的結果 → 帶進 AI 對話的資料區塊（說明與留言視為他人撰寫的資料；不含外部提出人的聯絡方式）。"""
     iid = int(d.get("iid") or 0)
+    req = d.get("requester")
     labels = [x for x in d.get("labels") or [] if isinstance(x, str)]
     status = d.get("status")
     st = _STATUS_NAMES.get(status, UNKNOWN_NAME) if status else UNKNOWN_NAME
@@ -503,16 +762,17 @@ def chat_block(d: dict, project_path: str) -> str:
            f'<adf-desktop-ticket project="{attr(project_path)}" iid="{iid}">',
            f"標題：{_line(d.get('title'))}",
            f"狀態：{st}（GitLab {'已關閉' if d.get('state') == 'closed' else '開啟中'}）",
-           f"類型：{kind}",
+           f"類型：{kind}" + (f"・{_line(d.get('subtype_name'))}" if d.get("subtype_name") else ""),
            f"提出人：{_line(d.get('author')) or '未知'}",
+           *([f"外部提出人（PM 代填）：{_line(requester_text(d['requester'], contact=False))}"] if isinstance(d.get("requester"), dict) else []),
            f"負責人：{_line(who) or '未指派'}",
            f"標籤：{_line('、'.join(labels)) or '無'}",
            f"最後更新：{_line(d.get('updated_at'))}",
-           "", "## 說明", _clean(d.get("description"), CHAT_DESC_MAX) or "（沒有說明）", ""]
+           "", "## 說明", _clean(_hide_contact(d.get("description"), req), CHAT_DESC_MAX) or "（沒有說明）", ""]
     if notes:
         out.append(f"## 留言（最近 {len(shown)} 則，共 {len(notes)} 則）" if len(shown) < len(notes) else f"## 留言（共 {len(notes)} 則）")
         for n in shown:
-            out += [f"### {_line(n.get('author')) or '未知'}・{_line(n.get('created_at'))}", _clean(n.get("body"), CHAT_NOTE_MAX), ""]
+            out += [f"### {_line(n.get('author')) or '未知'}・{_line(n.get('created_at'))}", _clean(_hide_contact(n.get("body"), req), CHAT_NOTE_MAX), ""]
     else:
         out += ["## 留言", "（沒有留言）", ""]
     out.append("</adf-desktop-ticket>")
@@ -675,7 +935,10 @@ def edit(base: str, token: str, pid: str, iid: int, title: str, kind: str, descr
     rebuilt = meta is None
     if rebuilt:  # 有人在 GitLab 網頁改壞或刪掉結構區塊：依標籤重建
         froms = [x[len("adf-from::"):] for x in labels if x.startswith("adf-from::")]
-        meta = {"format": 1, "from": froms[0] if len(froms) == 1 and froms[0] in FROM_ROLES else "other", "app": app_version}
+        meta = {"format": 1, "from": froms[0] if len(froms) == 1 and froms[0] in ALL_FROM else "other", "app": app_version}
+    old_kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::")]
+    cleared = "subtype" in meta and old_kinds != [kind]  # 改了類型：舊子類屬於別的類型（設計 13.23）
+    meta = {k: v for k, v in meta.items() if not (cleared and k == "subtype")}
     meta = {**meta, "type": kind}
     text = description.replace("\r\n", "\n").replace("\r", "\n").strip()
     new_desc = "\n\n".join([x for x in (text, _block_line(meta)) if x])
@@ -694,7 +957,8 @@ def edit(base: str, token: str, pid: str, iid: int, title: str, kind: str, descr
     _add_extra(put, res)
     if put:
         gitlab.api(base, token, "PUT", f"/projects/{_pid(pid)}/issues/{int(iid)}", body=put)
-    return {"ok": True, "changed": bool(put), "rebuilt": rebuilt and "description" in put}
+    return {"ok": True, "changed": bool(put), "rebuilt": rebuilt and "description" in put,
+            "subtype_cleared": cleared and "description" in put}
 
 
 # ── Module 標籤、Work Item 對應與「排隊中」（設計 13.19）──────────
@@ -959,6 +1223,15 @@ _PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,9}$")
 _SUBTYPE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
 
+def form_subtypes() -> dict:
+    """內建表單的子類 id → [(類型, 名稱)]；同一個 id 可能出現在多個類型（例如 general）。"""
+    out: dict = {}
+    for kind, f in FORMS.items():
+        for x in f["subtypes"]:
+            out.setdefault(x["id"], []).append((kind, x["label"]))
+    return out
+
+
 def default_config() -> dict:
     return {"format": 1, "ticket_prefix": "", "due_days": dict(DEFAULT_DUE_DAYS), "due_days_subtype": {}}
 
@@ -1036,7 +1309,8 @@ def read_config(base: str, token: str, pid: str) -> dict:
 
 def save_config(base: str, token: str, pid: str, values: dict, seen_iid: int | None, seen_updated_at: str) -> dict:
     """存檔：重新讀取，與畫面看到的不同就回 conflict；沒有設定單時建立（機密、鎖定討論）。
-    values 只取 ticket_prefix、due_days；子類天數與未知的 key 沿用設定單上的值。403 → kind=readonly。"""
+    values 取 ticket_prefix、due_days，有 due_days_subtype 時也取（內建表單的子類以畫面為準，
+    表單以外的子類 id 沿用設定單上的值，設計 13.23）；未知的 key 沿用。403 → kind=readonly。"""
     if not isinstance(values, dict):
         raise gitlab.GitLabError("invalid", "設定內容不正確")
     now = read_config(base, token, pid)
@@ -1044,8 +1318,14 @@ def save_config(base: str, token: str, pid: str, values: dict, seen_iid: int | N
         raise gitlab.GitLabError("conflict", CONFIG_CONFLICT_MSG)
     keep = now["config"] if now["problem"] is None else default_config()
     try:
+        sub = keep.get("due_days_subtype") or {}
+        if "due_days_subtype" in values:
+            if not isinstance(values["due_days_subtype"], dict):
+                raise ValueError("子類處理天數不正確")
+            ours = form_subtypes()
+            sub = {**{k: v for k, v in sub.items() if k not in ours}, **values["due_days_subtype"]}
         cfg = check_config({**keep, "ticket_prefix": values.get("ticket_prefix", ""),
-                            "due_days": values.get("due_days", {})})
+                            "due_days": values.get("due_days", {}), "due_days_subtype": sub})
     except ValueError as e:
         raise gitlab.GitLabError("invalid", str(e)) from None
     text = config_body(cfg)

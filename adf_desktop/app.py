@@ -689,6 +689,7 @@ class Api:
                 conf = {"config": tickets.default_config(), "iid": None, "problem": f"讀不到議題單設定（{e.message}），使用 App 內建預設"}
             return {"ok": True, "project_path": pid, "web_url": info.get("web_url", ""),
                     "role": self._ticket_role(), "types": dict(tickets.TYPES),
+                    "forms": tickets.FORMS, "external": dict(tickets.EXTERNAL_FROM),
                     "statuses": [{"key": k, "name": n} for k, n in tickets.STATUSES],
                     "config": conf["config"], "config_problem": conf.get("problem")}
         return self._ticket(path, run)
@@ -724,7 +725,8 @@ class Api:
                         "in_project": full == root or full.startswith(root.rstrip("\\/") + os.sep)})
         return {"files": out}
 
-    def ticket_create(self, path: str, kind: str, title: str, description: str, files: list[str]) -> dict:
+    def ticket_create(self, path: str, kind: str, title: str, description: str, files: list[str], form=None) -> dict:
+        """form = {subtype, fields, requester, confidential}（設計 13.23）；代外部提出（requester）只有角色 PM 可以。"""
         def bad(msg, k="invalid"):
             return {"error": msg, "kind": k}
         title = (title or "").strip()
@@ -734,6 +736,14 @@ class Api:
             return bad("標題不可超過 255 個字")
         if kind not in tickets.TYPES:
             return bad("請選擇類型")
+        role = self._ticket_role()
+        if form is not None:
+            if not isinstance(form, dict):
+                return bad("表單內容不正確")
+            try:
+                tickets.check_form(kind, form.get("subtype"), form.get("fields") or {}, form.get("requester"), role)
+            except ValueError as e:
+                return bad(str(e))
         files = list(files or [])
         if len(files) > tickets.MAX_FILES:
             return bad(f"附件最多 {tickets.MAX_FILES} 個")
@@ -749,9 +759,8 @@ class Api:
                     data.append((os.path.basename(str(f)), fh.read()))
         except OSError:
             return bad("讀不到選取的附件，請重新選擇", "file_read")
-        role = self._ticket_role()
         r = self._ticket(path, lambda b, t, p: {"ok": True, **tickets.create(
-            b, t, p, kind, title, description or "", data, role, APP_VERSION)})
+            b, t, p, kind, title, description or "", data, role, APP_VERSION, form)})
         if r.get("ok"):
             self._ticket_picked.clear()
         return r

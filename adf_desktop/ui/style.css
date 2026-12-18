@@ -547,3 +547,14 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 #tkdForm label:has(#tkdEditKind), #tkdForm label:has(#tkdEditTitle), #tkdForm label:has(#tkdEditDesc) { display:flex; flex-direction:column; gap:2px; }
 #tkdEditTitle { width:100%; box-sizing:border-box; }
 .todo-n[hidden] { display:none; }
+/* 提出需求：子類、欄位、代外部提出（設計 13.23） */
+.tk-proxy { border:1px solid var(--line); border-radius:8px; padding:6px 10px; background:#fbfcfd; display:flex; flex-direction:column; gap:6px; }
+.tk-req { display:flex; flex-direction:column; gap:6px; }
+.tk-fields { display:flex; flex-direction:column; gap:10px; }
+.tk-fields:empty { display:none; }
+.tk-cfg-sub { display:flex; flex-direction:column; gap:6px; }
+.tag.tk-sub { background:#5d6d7e; }
+.tag.tk-due { background:#0e7490; }
+.tag.tk-proxy-tag { background:#b7950b; }
+.tk-info { font-size:12px; display:flex; flex-direction:column; gap:2px; }
+.tk-proxy[hidden], .tk-req[hidden], #tkSubBox[hidden] { display:none; }

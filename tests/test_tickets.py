@@ -1236,7 +1236,7 @@ class ConfigIssueTest(TicketsBase):
         self.config_issue(1, text)
         r = tickets.read_config(self.base, self.tok, self.pid)
         out = tickets.save_config(self.base, self.tok, self.pid,
-                                  {"ticket_prefix": "B", "due_days": {"feature": 30}, "due_days_subtype": {"zz": 2}},
+                                  {"ticket_prefix": "B", "due_days": {"feature": 30}},
                                   r["iid"], r["updated_at"])
         self.assertFalse(out["created"])
         cfg = out["config"]
@@ -1365,7 +1365,7 @@ class EditTest(TicketsBase):
     def test_edit_keeps_block_and_changes_type(self):
         it = self.mk(["adf-status::new", "adf-type::feature", "adf-from::sa"])
         r = self.edit(it, title="  改過的標題 ", kind="bug", desc="改過的說明\r\n第二行\n\n")
-        self.assertEqual(r, {"ok": True, "changed": True, "rebuilt": False})
+        self.assertEqual(r, {"ok": True, "changed": True, "rebuilt": False, "subtype_cleared": False})
         self.assertEqual(it["title"], "改過的標題")
         lines = it["description"].split("\n")
         self.assertEqual(lines[:2], ["改過的說明", "第二行"])
@@ -2103,3 +2103,230 @@ class ExclusiveGitLabTest(_ApiMixin, TicketsBase):
                 self.assertEqual(api.ticket_clean_labels("gitlab:1", *args)["kind"], "invalid")
         self.assertEqual(api.ticket_clean_labels("gitlab:1", 1, it["updated_at"])["removed"], ["adf-status::new"])
         self.assertEqual(api.ticket_clean_labels("gitlab:1", 9, "")["kind"], "not_found")
+
+
+class FormsTest(unittest.TestCase):
+    """提出需求的表單：子類與欄位（設計 13.23）。"""
+
+    def test_builtin_forms_pass_check(self):
+        self.assertIs(tickets.check_forms(tickets.FORMS), tickets.FORMS)
+        self.assertEqual(set(tickets.FORMS), set(tickets.TYPES))
+
+    def test_check_forms_rejects(self):
+        ok = {"subtypes": [{"id": "general", "label": "一般"}], "fields": []}
+        bad = [
+            {"epic": ok},
+            {"bug": {"subtypes": [], "fields": []}},
+            {"bug": {"subtypes": [{"id": "A", "label": "大寫"}]}},
+            {"bug": {"subtypes": [{"id": "a", "label": "x"}, {"id": "a", "label": "y"}]}},
+            {"bug": {"subtypes": [{"id": "a", "label": "x" * 41}]}},
+            {"bug": {**ok, "fields": [{"id": "f", "label": "欄", "type": "number"}]}},
+            {"bug": {**ok, "fields": [{"id": "f", "label": "欄", "type": "select"}]}},
+            {"bug": {**ok, "fields": [{"id": "f", "label": "欄", "type": "text", "required": "yes"}]}},
+            {"bug": {**ok, "fields": [{"id": "f", "label": "欄", "type": "text"}, {"id": "f", "label": "欄2", "type": "line"}]}},
+        ]
+        for f in bad:
+            with self.subTest(f=f), self.assertRaises(ValueError):
+                tickets.check_forms(f)
+        tickets.check_forms({"bug": {**ok, "fields": [{"id": "lv", "label": "等級", "type": "select",
+                                                      "options": [{"id": "high", "label": "高"}]}]}})
+
+    def test_check_form_required_and_formats(self):
+        c = tickets.check_form
+        r = c("bug", "warranty", {"symptom": " 錯位\r\n第二行 ", "occurred_at": ""})
+        self.assertEqual(r, {"subtype": "warranty", "fields": {"symptom": "錯位\n第二行"}, "requester": None})
+        for args, msg in [(("bug", "nope", {"symptom": "x"}), "子類"),
+                          (("bug", "general", {"symptom": "  "}), "現象"),
+                          (("bug", "general", {"symptom": "x", "need": "y"}), "不屬於"),
+                          (("bug", "general", {"symptom": "x" * (tickets.FIELD_TEXT_MAX + 1)}), "不可超過"),
+                          (("bug", "general", {"symptom": "x", "occurred_at": "2026-12-17"}), "日期"),
+                          (("bug", "general", {"symptom": "x", "occurred_at": "2026-13-01T10:00"}), "日期"),
+                          (("feature", "general", {"need": "x", "due": "2026/12/31"}), "日期"),
+                          (("feature", "general", {"need": "x", "due": "2026-02-30"}), "日期"),
+                          (("feature", "warranty", {"need": "x"}), "子類"),  # 子類不屬於這個類型
+                          (("epic", "general", {}), "類型"),
+                          (("bug", "general", "x"), "欄位")]:
+            with self.subTest(args=args), self.assertRaises(ValueError) as e:
+                c(*args)
+            self.assertIn(msg, str(e.exception))
+        self.assertEqual(c("feature", "general", {"need": "x", "due": "2026-12-31"})["fields"]["due"], "2026-12-31")
+
+    def test_markdown_and_block(self):
+        chk = tickets.check_form("bug", "warranty", {"symptom": "錯位", "occurred_at": "2026-12-17T14:30"},
+                                 {"name": "王大明", "org": "甲公司", "contact": "0912-345-678", "via": "cs"}, "pm")
+        text = tickets.body("", ["![a.png](/uploads/a.png)"], "bug", "cs", "1.0", chk)
+        self.assertTrue(text.startswith("**提出人**：王大明（甲公司，客服轉來）・聯絡方式：0912-345-678\n**子類**：保修\n\n"
+                                        "**現象**\n錯位\n\n**發生時間**：2026-12-17 14:30\n\n附件\n\n![a.png](/uploads/a.png)\n\n"))
+        meta = tickets._block_of(text)
+        self.assertEqual(meta, {"format": 1, "type": "bug", "subtype": "warranty", "from": "cs",
+                                "requester": {"name": "王大明", "org": "甲公司", "contact": "0912-345-678", "via": "cs"},
+                                "fields": {"occurred_at": "2026-12-17T14:30"}, "app": "1.0"})
+        self.assertNotIn("symptom", json.dumps(meta))  # 多行文字只寫在 Markdown
+        plain = tickets.body("", [], "other", "sa", "1", tickets.check_form("other", "chore", {"detail": "幫忙"}))
+        self.assertEqual(tickets._block_of(plain), {"format": 1, "type": "other", "subtype": "chore", "from": "sa", "app": "1"})
+        self.assertTrue(plain.startswith("**子類**：日常幫忙\n\n**內容**\n幫忙"))
+
+    def test_requester_rules(self):
+        c = tickets.check_form
+        f = {"need": "x"}
+        self.assertEqual(c("feature", "general", f, {"name": " 王 大明 ", "org": "", "contact": "", "via": "sales"}, "pm")["requester"],
+                         {"name": "王 大明", "via": "sales"})
+        for req, role, msg in [({"name": "王", "via": "cs"}, "sa", "PM"),
+                               ({"name": "", "via": "cs"}, "pm", "姓名"),
+                               ({"name": "王", "via": "pm"}, "pm", "來源"),
+                               ({"name": "王" * 41, "via": "cs"}, "pm", "姓名"),
+                               ({"name": "王", "org": "x" * 61, "via": "cs"}, "pm", "單位"),
+                               ({"name": "王", "contact": "x" * 101, "via": "cs"}, "pm", "聯絡方式"),
+                               ("王", "pm", "外部提出人")]:
+            with self.subTest(req=req, role=role), self.assertRaises(ValueError) as e:
+                c("feature", "general", f, req, role)
+            self.assertIn(msg, str(e.exception))
+
+    def test_labels_include_external(self):
+        names = [x["name"] for x in tickets.all_labels()]
+        for v in ("customer", "sales", "cs"):
+            self.assertIn(f"adf-from::{v}", names)
+        self.assertEqual(tickets.needed_labels("bug", "cs")[-1], "adf-from::cs")
+        self.assertEqual(tickets.resolve(["adf-from::pm", "adf-from::cs"], [])["extra"], [])  # 兩個都認得：要讀 event
+        self.assertTrue(tickets.needs_events(["adf-from::pm", "adf-from::cs"]))
+
+    def test_form_info_and_subtype_name(self):
+        self.assertEqual(tickets.subtype_name("bug", "warranty"), "保修")
+        self.assertEqual(tickets.subtype_name("feature", "warranty"), "warranty")  # 找不到時顯示 id
+        info = tickets.form_info("feature", {"subtype": "general", "fields": {"due": "2026-12-31"},
+                                             "requester": {"name": "王", "org": "甲", "via": "customer", "contact": 5}})
+        self.assertEqual(info, {"subtype": "general", "subtype_name": "一般", "due": "2026-12-31",
+                                "requester": {"name": "王", "org": "甲", "via": "customer", "via_name": "客戶"}})
+        self.assertEqual(tickets.form_info("bug", {"subtype": 3, "fields": {"due": "明天"}, "requester": {"org": "甲"}}),
+                         {"subtype": "", "subtype_name": "", "due": "", "requester": None})
+        self.assertEqual(tickets.form_info("bug", None)["requester"], None)
+
+    def test_chat_block_has_subtype_and_requester_without_contact(self):
+        d = {"iid": 3, "title": "t", "status": "new", "state": "opened", "labels": ["adf::ticket", "adf-type::bug"],
+             "author": "PM", "assignee": None, "updated_at": "", "description": "", "notes": [],
+             "subtype_name": "保修", "requester": {"name": "王大明", "org": "甲公司", "contact": "0912-345-678", "via": "cs"}}
+        s = tickets.chat_block(d, "g/p1")
+        self.assertIn("類型：問題・保修", s)
+        self.assertIn("外部提出人（PM 代填）：王大明（甲公司，客服轉來）", s)
+        self.assertNotIn("0912", s)
+
+
+class FormsGitLabTest(TicketsBase):
+    """建立、看板、詳細、編輯、設定的子類與外部提出人（設計 13.23）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def mk(self, kind="bug", form=None, role="pm"):
+        form = form or {"subtype": "warranty", "fields": {"symptom": "錯位", "occurred_at": "2026-12-17T14:30"},
+                        "requester": {"name": "王大明", "org": "甲公司", "contact": "0912", "via": "cs"}, "confidential": True}
+        return tickets.create(self.base, self.tok, self.pid, kind, "報表錯位", "會被忽略", [], role, "1.0", form)
+
+    def test_create_proxy(self):
+        r = self.mk()
+        it = self.fake.issues[0]
+        self.assertTrue(r["confidential"])
+        self.assertTrue(it["confidential"])
+        self.assertEqual(it["labels"], ["adf::ticket", "adf-type::bug", "adf-status::new", "adf-from::cs"])
+        self.assertNotIn("會被忽略", it["description"])
+        self.assertEqual(tickets._block_of(it["description"])["from"], "cs")
+
+    def test_create_missing_external_label(self):
+        self.fake.labels = [x for x in self.fake.labels if x["name"] != "adf-from::sales"]
+        self.mk(form={"subtype": "general", "fields": {"need": "x"}, "requester": {"name": "王", "via": "sales"}}, kind="feature")
+        self.assertIn("adf-from::sales", [x["name"] for x in self.fake.labels])
+        self.assertFalse(self.fake.issues[0].get("confidential"))
+
+    def test_create_no_proxy_and_bad_form(self):
+        self.mk(kind="other", form={"subtype": "inquiry", "fields": {"detail": "查訂單"}}, role="sa")
+        self.assertIn("adf-from::sa", self.fake.issues[0]["labels"])
+        with self.assertRaises(ValueError):
+            self.mk(form={"subtype": "general", "fields": {"symptom": "x"}, "requester": {"name": "王", "via": "cs"}}, role="sa")
+        with self.assertRaises(ValueError):
+            self.mk(form={"subtype": "general", "fields": {}})
+        self.assertEqual(len(self.fake.issues), 1)
+
+    def test_board_and_detail(self):
+        self.mk()
+        self.mk(kind="feature", form={"subtype": "general", "fields": {"need": "x", "due": "2026-12-31"}}, role="sa")
+        cards = {c["iid"]: c for col in tickets.board(self.base, self.tok, self.pid)["columns"] for c in col["cards"]}
+        self.assertEqual((cards[1]["subtype_name"], cards[1]["requester"]["org"], cards[1]["due"]), ("保修", "甲公司", ""))
+        self.assertEqual((cards[2]["subtype_name"], cards[2]["requester"], cards[2]["due"]), ("一般", None, "2026-12-31"))
+        d = tickets.detail(self.base, self.tok, self.pid, 1)
+        self.assertEqual(d["requester"]["contact"], "0912")
+        self.assertEqual(d["form_fields"], [{"id": "occurred_at", "label": "發生時間", "value": "2026-12-17 14:30"}])
+        self.assertTrue(d["description"].startswith("**提出人**：王大明"))
+        d["notes"] = [{"author": "PM", "body": "已電話聯絡 0912，客戶說明天再試", "created_at": "t"}]
+        s = tickets.chat_block(d, "g/p1")
+        self.assertNotIn("0912", s)
+        self.assertIn("外部提出人（PM 代填）：王大明（甲公司，客服轉來）\n", s)
+        self.assertIn("## 說明\n**提出人**：王大明（甲公司，客服轉來）\n**子類**：保修", s)
+        self.assertIn("已電話聯絡 " + tickets.CONTACT_HIDDEN, s)
+
+    def test_edit_type_clears_subtype_keeps_others(self):
+        self.mk()
+        it = self.fake.issues[0]
+        r = tickets.edit(self.base, self.tok, self.pid, 1, "報表錯位", "bug", "改說明", it["updated_at"], "9")
+        self.assertFalse(r["subtype_cleared"])
+        self.assertEqual(tickets._block_of(it["description"])["subtype"], "warranty")
+        r = tickets.edit(self.base, self.tok, self.pid, 1, "報表錯位", "feature", "改說明", it["updated_at"], "9")
+        self.assertTrue(r["subtype_cleared"])
+        meta = tickets._block_of(it["description"])
+        self.assertNotIn("subtype", meta)
+        self.assertEqual((meta["requester"]["name"], meta["fields"], meta["type"]),
+                         ("王大明", {"occurred_at": "2026-12-17T14:30"}, "feature"))
+
+    def test_config_subtype_days(self):
+        text = tickets.config_body(tickets.check_config({"due_days_subtype": {"warranty": 1, "legacy": 7}}))
+        self.make_issue(50, [tickets.CONFIG_LABEL], description=text, title=tickets.CONFIG_TITLE)
+        r = tickets.read_config(self.base, self.tok, self.pid)
+        out = tickets.save_config(self.base, self.tok, self.pid, {"due_days": {}, "due_days_subtype": {"inquiry": 2}},
+                                  r["iid"], r["updated_at"])
+        self.assertEqual(out["config"]["due_days_subtype"], {"legacy": 7, "inquiry": 2})  # 表單的子類以畫面為準，其他沿用
+        r = tickets.read_config(self.base, self.tok, self.pid)
+        with self.assertRaises(gitlab.GitLabError) as e:
+            tickets.save_config(self.base, self.tok, self.pid, {"due_days_subtype": {"inquiry": 0}}, r["iid"], r["updated_at"])
+        self.assertEqual(e.exception.kind, "invalid")
+        self.assertIn("general", tickets.form_subtypes())
+        self.assertEqual(len(tickets.form_subtypes()["general"]), 2)
+
+
+class ApiFormsTest(_ApiMixin, TicketsBase):
+    """Api.ticket_create 的表單與代填（設計 13.23）。"""
+
+    def setUp(self):
+        super().setUp()
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.proj = str(Path(td.name) / "repo")
+        subprocess.run(["git", "init", "-q", self.proj], check=True)
+        subprocess.run(["git", "-C", self.proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        self.api = self.make_api()
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+
+    def test_context_has_forms(self):
+        r = self.api.ticket_context(self.proj)
+        self.assertEqual(r["forms"], tickets.FORMS)
+        self.assertEqual(r["external"], {"customer": "客戶", "sales": "業務", "cs": "客服"})
+
+    def test_only_pm_can_proxy(self):
+        form = {"subtype": "general", "fields": {"need": "x"}, "requester": {"name": "王", "via": "customer"}}
+        before = len(self.fake.requests)
+        r = self.api.ticket_create(self.proj, "feature", "t", "", [], form)
+        self.assertEqual((r["kind"], r["error"]), ("invalid", tickets.PROXY_ROLE_MSG))
+        self.assertEqual(len(self.fake.requests), before)  # 驗證失敗不呼叫 GitLab
+        self.api._store.update_settings({"role": "pm"})
+        r = self.api.ticket_create(self.proj, "feature", "t", "", [], form)
+        self.assertTrue(r["ok"], r)
+        self.assertIn("adf-from::customer", self.fake.issues[0]["labels"])
+        self.assertNotIn("adf-from::pm", self.fake.issues[0]["labels"])
+
+    def test_bad_form(self):
+        for form in ("x", {"subtype": "nope", "fields": {"need": "x"}}, {"subtype": "general", "fields": {}}):
+            with self.subTest(form=form):
+                self.assertEqual(self.api.ticket_create(self.proj, "feature", "t", "", [], form)["kind"], "invalid")
+        self.assertEqual(self.fake.issues, [])
