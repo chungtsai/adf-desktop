@@ -407,7 +407,8 @@ def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
                      and f["form_text"] == "已推送 main 的 2 個提交：abc1234、def5678" and f["no_write"])
 
 
-def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | None = None, follow: dict | None = None) -> dict:
+def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | None = None, follow: dict | None = None,
+                  stats: dict | None = None) -> dict:
     """安裝畫面與議題單（設計 13.11）。對假 GitLab（token glpat-good）與 origin 指向它的暫存專案；
     不執行安裝、不開系統檔案視窗；結束時移除暫存專案並中斷連線。"""
     from . import gitlab
@@ -726,6 +727,13 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         js("document.getElementById('tkbCancel').click(); document.getElementById('tkxClose').click()")
         notes_m, _ = gitlab.api(gbase, gitlab.get_token(gbase), "GET", f"/projects/g%2Fp1/issues/{miid}/notes")
         r["cross_comment_gitlab"] = any(n.get("body") == "自測批次留言" for n in notes_m or [])
+        # ── 議題統計（設計 13.25，steps.ticket_stats）──
+        if stats is not None:
+            try:
+                _stats_flow(api, w, stats)
+            except Exception as e:  # noqa: BLE001
+                stats["error"] = f"{type(e).__name__}: {e}"
+                stats["pass"] = False
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -794,7 +802,7 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         r["error"] = f"{type(e).__name__}: {e}"
     finally:
         try:
-            js("['updDlg', 'tkNewDlg', 'tkDetailDlg', 'tkCfgDlg', 'tkBatchDlg', 'tkCrossDlg', 'gitlabDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
+            js("['updDlg', 'tkNewDlg', 'tkDetailDlg', 'tkCfgDlg', 'tkBatchDlg', 'tkCrossDlg', 'tkStatsDlg', 'gitlabDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); })")
             if path:
                 js(f"(()=>{{S.projects = S.projects.filter(x => x.path !== {json.dumps(path)}); current = null; tkReset(); renderProjects();"
                    " $('title').innerText = '請選擇或加入專案'; document.querySelector('[data-tab=status]').click();})()")
@@ -811,6 +819,78 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         r["keyring_cleaned"] = bool(base) and gitlab.get_token(base) is None
         r["project_removed"] = not proj.exists() and not any(p["path"] == path for p in api._store.projects)
     return r
+
+
+def _stats_flow(api, w, s: dict) -> None:
+    """議題統計（設計 13.25）：進度與取消、數字與跨專案看板一致、切換期間、點數字開看板、匯出 CSV（不開存檔視窗）。"""
+    from . import tickets
+    s.pop("skipped", None)
+    js = w.evaluate_js
+    slow = tickets.label_events
+    out = Path(tempfile.mkdtemp(prefix="adf-selftest-stats-"))
+    try:
+        def lag(*a, **kw):
+            time.sleep(1.0)
+            return slow(*a, **kw)
+        tickets.label_events = lag  # 讀處理紀錄變慢，才看得到進度、來得及取消
+        api._stats_cache.clear()
+        js("TS.data = null; TS.projs = null; document.getElementById('tsDays').value = '90'; document.getElementById('btnStats').click()")
+        s["progress"] = _wait(w, "(()=>{const t=document.getElementById('tsProgText').textContent; return !document.getElementById('tsProg').hidden && t.startsWith('讀取處理紀錄') ? t : ''})()", 60)
+        js("document.getElementById('tsCancel').click()")
+        s["cancelled"] = _wait(w, "document.getElementById('tsProg').hidden && document.getElementById('tsBody').innerText.includes('已取消統計')", 30)
+        tickets.label_events = slow
+        js("document.getElementById('tsRe').click()")
+        s["loaded"] = _wait(w, "!!document.getElementById('tsTotal') && !TS.busy", 60)
+        s["projects"] = js("document.querySelectorAll('#tsProjs input').length")
+        s["total"] = js("+document.querySelector('#tsTotal b').textContent")
+        s["late"] = js("+document.querySelector('#tsLate b').textContent")
+        js("window.__tsx = null; api().ticket_cross_board().then(r => { window.__tsx = r; })")
+        _wait(w, "!!window.__tsx", 60)
+        s["board_total"] = js("window.__tsx.columns.reduce((n, c) => n + c.cards.length, 0)")
+        s["board_late"] = js("window.__tsx.columns.reduce((n, c) => n + c.cards.filter(k => tkLate(k, c.key, undefined,"
+                             " {config: (window.__tsx.projects.find(p => p.path === k.project_path) || {}).config || {}})).length, 0)")
+        s["trend_rows"] = js("document.querySelectorAll('#tsTrendTbl tbody tr').length")
+        s["chart_bars"] = js("document.querySelectorAll('.ts-chart path.s1').length")
+        s["phase_rows"] = js("[...document.querySelectorAll('#tsPhaseTbl tbody tr')].map(r => r.cells[0].textContent).join(',')")
+        s["dwell_rows"] = js("document.querySelectorAll('#tsDwellTbl tbody tr').length")
+        s["events"] = js("JSON.stringify(TS.data.events)")
+        # 切換期間：重新統計（處理紀錄用記憶體中的快取）
+        js("const d=document.getElementById('tsDays'); d.value='30'; d.onchange()")
+        s["period_30"] = _wait(w, "!TS.busy && TS.data && TS.data.days === 30 && document.getElementById('tsTime').textContent.startsWith('30 天')", 60)
+        s["cache_used"] = js("TS.data.events.cached > 0 && TS.data.events.read === 0")
+        # 匯出：自測不開存檔視窗
+        target = out / "stats.csv"
+        api._stats_save_path = lambda name: str(target)
+        js("document.getElementById('tsExport').click()")
+        s["exported"] = _wait(w, "(()=>{const e=document.querySelector('#tsNote .ts-exported'); return e ? e.textContent : ''})()", 20)
+        summary = out / "stats_彙總.csv"
+        s["export_files"] = target.exists() and summary.exists() and target.read_bytes().startswith(b"\xef\xbb\xbf")
+        s["export_rows"] = len(target.read_bytes().decode("utf-8-sig").strip().split("\r\n")) - 1 if target.exists() else -1
+        s["rows"] = js("TS.data.rows.length")
+        # 點數字開看板：逾期 → 只看逾期；負責人 → 搜尋文字
+        js("document.getElementById('tsLate').click()")
+        s["late_board"] = _wait(w, "!document.getElementById('tkStatsDlg').open && document.getElementById('tkCrossDlg').open && !TKX.loading && TKX.data"
+                                   " && document.getElementById('tkxLate').checked && document.querySelectorAll('#tkxBoard .tk-card').length", 60)
+        js("document.getElementById('tkxClose').click(); document.getElementById('btnStats').click()")
+        _wait(w, "!!document.getElementById('tsTotal') && !TS.busy", 60)
+        s["assignee_count"] = js("(()=>{const r=document.querySelector('[data-dim=\"負責人\"] tr[data-key=\"李大華\"]'); return r ? +r.cells[1].textContent : 0})()")
+        js("document.querySelector('[data-dim=\"負責人\"] tr[data-key=\"李大華\"] .ts-num').click()")
+        s["assignee_board"] = _wait(w, "document.getElementById('tkCrossDlg').open && !TKX.loading && TKX.data && document.getElementById('tkxQ').value === '李大華'"
+                                       " && !document.getElementById('tkxLate').checked && document.querySelectorAll('#tkxBoard .tk-card').length", 60)
+        js("const q=document.getElementById('tkxQ'); q.value=''; q.oninput(); document.getElementById('tkxClose').click()")
+        s["pass"] = bool(
+            s["progress"] and s["cancelled"] and s["loaded"] and s["projects"] == 1
+            and s["total"] == s["board_total"] and s["total"] > 0 and s["late"] == s["board_late"]
+            and s["trend_rows"] >= 13 and s["chart_bars"] >= 1 and s["phase_rows"] == "確認時間,開工時間,處理時間,驗收時間" and s["dwell_rows"] == 6
+            and s["period_30"] and s["cache_used"] and (s["exported"] or "").startswith("已匯出：")
+            and s["export_files"] and s["export_rows"] == s["rows"] and s["late_board"]
+            and s["assignee_count"] > 0 and s["assignee_board"] == s["assignee_count"])
+    finally:
+        tickets.label_events = slow
+        api.__dict__.pop("_stats_save_path", None)
+        js("['tkStatsDlg', 'tkCrossDlg'].forEach(i => { const d = document.getElementById(i); if (d.open) d.close(); });"
+           " TKX.projs = null; TKX.type = ''; TKX.late = false; TKX.q = ''; document.getElementById('tkxLate').checked = false; document.getElementById('tkxQ').value = ''")
+        shutil.rmtree(out, ignore_errors=True)
 
 
 def _edit_flow(api, w) -> dict:
@@ -925,7 +1005,8 @@ def run(api, out: str) -> None:
             result["steps"]["ticket_actions"] = actions = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
             result["steps"]["my_todos"] = todo = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
             result["steps"]["push_followup"] = follow = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
-            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions, todo, follow)
+            result["steps"]["ticket_stats"] = stats = {"pass": False, "skipped": "tickets 步驟尚未跑完"}
+            result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions, todo, follow, stats)
             if not api._store.projects:
                 raise _NoProject
         result["steps"]["projects"] = _wait(w, "document.querySelectorAll('.proj').length")

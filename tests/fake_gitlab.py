@@ -29,7 +29,7 @@ class FakeGitLab:
         self.redirect_to: str | None = None  # 設定後 /api/v4/user 回 302 到此網址
         # 議題單用的狀態
         self.labels: list[dict] = []        # {id, name, color}
-        self.issues: list[dict] = []        # iid、title、description、labels(list)、state、author、assignees、web_url、created_at、updated_at
+        self.issues: list[dict] = []        # iid、title、description、labels(list)、state、author、assignees、web_url、created_at、updated_at、closed_at
         self.notes: dict[int, list[dict]] = {}  # iid -> [{id, body, system, author, created_at}]
         self.label_events: dict[int, list[dict]] = {}  # iid -> resource_label_events（建立、PUT 改標籤時記錄）
         self.events_forbidden = False       # True 時讀 resource_label_events 回 403
@@ -163,6 +163,10 @@ class FakeGitLab:
                             issue["assignees"] = [m for m in fake.members if m["id"] in b["assignee_ids"]]
                         n = next(fake._tick)
                         issue["updated_at"] = f"2026-12-11T{n // 3600:02d}:{n // 60 % 60:02d}:{n % 60:02d}Z"
+                        if b.get("state_event") == "close":
+                            issue["closed_at"] = issue["updated_at"]
+                        elif b.get("state_event") == "reopen":
+                            issue["closed_at"] = None
                         return self._send(200, issue) or True
                     if len(rest) == 3 and rest[1].isdigit() and rest[2] == "notes" and method == "POST":
                         iid = int(rest[1])
@@ -423,6 +427,7 @@ def seed_tickets(fake: "FakeGitLab", project: str = "g/p1") -> None:
             '<!-- adf-desktop:ticket {"format":1,"type":"feature","from":"pm","app":"0.0.0"} -->',
             "labels": ["adf::ticket", *labels], "state": state, "author": wang,
             "assignees": [who] if who else [], "created_at": ago(days + 1), "updated_at": ago(days),
+            "closed_at": ago(days) if state == "closed" else None,
             "web_url": f"{fake.url}/{project}/-/issues/{i}"})
     fake.issues.append({"id": 2000, "iid": len(rows) + 1, "title": "不是議題單的一般議題", "description": "", "labels": ["bug"],
                         "state": "opened", "author": wang, "assignees": [], "created_at": ago(2), "updated_at": ago(1),

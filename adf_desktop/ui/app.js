@@ -2216,7 +2216,7 @@ function todoRecount() {  // 本機標為已讀後重算（同一張單可能出
   TODO.unread = keys.size;
 }
 function todoPaint() {
-  const b = $('btnTodo'); b.hidden = !TODO.configured; $('btnCross').hidden = !TODO.configured;
+  const b = $('btnTodo'); b.hidden = !TODO.configured; $('btnCross').hidden = !TODO.configured; $('btnStats').hidden = !TODO.configured;
   $('todoN').textContent = String(TODO.unread); $('todoN').hidden = TODO.unread <= 0; b.classList.toggle('stale', TODO.stale);
   b.title = TODO.stale ? '上次查詢失敗，顯示的是先前的結果' : `議題單收件匣：${TODO.count} 張，未讀 ${TODO.unread} 張`;
   if ($('todoDlg').open) todoList();
@@ -2572,7 +2572,7 @@ function tkxMatch(k, col) {
   if (TKX.showOpenClosed && !k.open_closed) return false;
   const q = TKX.q.trim().toLowerCase(); if (!q) return true;
   return [`#${k.iid}`, tkNo(k.iid, TKX.ctxOf(k.project_path)), k.title, k.author, k.assignee, k.project_path, k.subtype_name,
-          k.requester?.name, k.requester?.org, ...(k.modules || [])].some(x => String(x || '').toLowerCase().includes(q));
+          k.requester?.name, k.requester?.org, k.from_name, ...(k.modules || [])].some(x => String(x || '').toLowerCase().includes(q));
 }
 function tkxProjects() {  // 專案多選：預設全部（TKX.projs = null）
   const box = $('tkxProjs'); box.innerHTML = '';
@@ -2628,7 +2628,7 @@ async function tkxLoad() {
   $('tkxTime').textContent = r.fetched_at ? '最後讀取 ' + fmtTime(r.fetched_at) : '';
   const t = $('tkxType'), cur = t.value; t.innerHTML = ''; t.add(new Option('全部類型', ''));
   for (const [k, n] of Object.entries(r.types || TK_TYPES)) t.add(new Option(n, k));
-  t.value = cur;
+  t.value = TKX.type || cur; TKX.type = t.value;  // 議題統計帶入的類型（選項重建後才能選）
   tkxProjects(); tkxRender();
 }
 $('btnCross').onclick = () => { $('tkCrossDlg').showModal(); tkxLoad(); };
@@ -2639,6 +2639,188 @@ $('tkxLate').onchange = () => { TKX.late = $('tkxLate').checked; tkxRender(); };
 $('tkxQ').oninput = () => { TKX.q = $('tkxQ').value; tkxRender(); };
 $('tkxClose').onclick = () => $('tkCrossDlg').close();
 $('tkCrossDlg').addEventListener('close', () => { TKX.selecting = false; TKX.sel.clear(); });
+
+// ---------- 議題統計（設計 13.25）：背景統計，畫面每 400ms 查一次進度；點數字開跨專案看板並帶入篩選 ----------
+const TS = {job: null, timer: null, data: null, all: [], projs: null, deb: null, busy: false};
+const tsNum = (n, fn) => { const b = tkBtn(String(n), n ? fn : () => {}, 'ts-num' + (n ? '' : ' zero')); if (!n) b.disabled = true; return b; };
+const tsDay = v => v === null || v === undefined ? '—' : `${v.toFixed(1)} 天`;
+function tsOpen() { $('tkStatsDlg').showModal(); tsRun(); }
+async function tsStop() {  // 停掉目前的統計（不等結果）
+  clearInterval(TS.timer); TS.timer = null;
+  if (TS.job && TS.busy) { try { await api().ticket_stats_cancel(TS.job); } catch (e) { /* 已結束 */ } }
+  TS.busy = false;
+}
+async function tsRun() {
+  await tsStop();
+  const days = Number($('tsDays').value) || 90;
+  const projects = TS.projs ? [...TS.projs] : null;
+  $('tsExport').disabled = true; $('tsRe').disabled = true;
+  tsProg('準備中…', 0, 0);
+  let r; try { r = await api().ticket_stats_start(days, projects); } catch (e) { r = {error: `統計失敗：${e}`, kind: 'error'}; }
+  if (r.error) { $('tsRe').disabled = false; return tsFail(r); }
+  TS.job = r.job; TS.all = r.all_projects || []; TS.busy = true; tsProjects();
+  const job = r.job;
+  TS.timer = setInterval(async () => {
+    if (TS.job !== job || TS.polling) return; TS.polling = true;
+    let p; try { p = await api().ticket_stats_poll(job); } catch (e) { p = {done: true, error: `統計失敗：${e}`, kind: 'error'}; }
+    finally { TS.polling = false; }
+    if (TS.job !== job) return;
+    if (!p.done) return tsProg(p.phase === 'events' ? `讀取處理紀錄 ${p.n} / ${p.total}` : `讀取議題單：專案 ${p.n} / ${p.total}`, p.n, p.total);
+    clearInterval(TS.timer); TS.timer = null; TS.busy = false; $('tsRe').disabled = false; $('tsProg').hidden = true;
+    if (p.cancelled) { if (!TS.data) { $('tsBody').innerHTML = ''; $('tsBody').append(tkEl('p', 'mute', '已取消統計')); } return; }
+    if (p.error) return tsFail(p);
+    TS.data = p; $('tsExport').disabled = false; tsRender();
+  }, 400);
+}
+function tsProg(text, n, total) {
+  $('tsProg').hidden = false; $('tsProgText').textContent = text;
+  const bar = $('tsProgBar'); if (total) { bar.max = total; bar.value = n; } else bar.removeAttribute('value');
+}
+function tsFail(r) {
+  $('tsProg').hidden = true; TS.data = null; const b = $('tsBody'); b.innerHTML = ''; b.append(tkEl('p', 'gl-err', '⚠ ' + r.error));
+  if (glAuthKind(r.kind)) b.append(tkBtn('連線設定', () => { $('tkStatsDlg').close(); openGitlab(true, r.error); }, 'primary'));
+}
+function tsProjects() {  // 專案多選：預設全部（TS.projs = null）；改選後稍等再重新統計
+  const box = $('tsProjs'); box.innerHTML = '';
+  if (TS.projs) TS.projs = new Set([...TS.projs].filter(p => TS.all.includes(p)));
+  for (const p of TS.all) {
+    const l = tkEl('label', 'toggle'), cb = document.createElement('input'); cb.type = 'checkbox'; cb.dataset.path = p;
+    cb.checked = !TS.projs || TS.projs.has(p);
+    cb.onchange = () => {
+      const on = [...box.querySelectorAll('input')].filter(x => x.checked).map(x => x.dataset.path);
+      TS.projs = on.length === TS.all.length ? null : new Set(on); tsProjSum();
+      clearTimeout(TS.deb); TS.deb = setTimeout(tsRun, 600);
+    };
+    l.title = p; l.append(cb, document.createTextNode(' ' + p.split('/').pop())); box.append(l);
+  }
+  tsProjSum();
+}
+function tsProjSum() { $('tsProjSum').textContent = TS.projs ? `專案（${TS.projs.size} / ${TS.all.length}）` : `專案（全部 ${TS.all.length} 個）`; }
+function tsBoard(f) {  // 開跨專案看板並帶入篩選：{project, type, late, q}
+  const projs = f.project ? new Set([f.project]) : (TS.projs ? new Set(TS.projs) : null);
+  $('tkStatsDlg').close();
+  TKX.projs = projs; TKX.type = f.type || ''; TKX.late = !!f.late; TKX.q = f.q || ''; TKX.showOpenClosed = false;
+  $('tkxLate').checked = TKX.late; $('tkxQ').value = TKX.q; $('tkxType').value = TKX.type;
+  $('tkCrossDlg').showModal(); tkxLoad();
+}
+function tsTable(title, list, filt) {  // 目前狀況的一個維度：名稱｜張數｜逾期（數字可以點）
+  const sec = tkEl('div'), t = tkEl('table', 'ts-tbl'), box = tkEl('div', 'ts-box');
+  sec.dataset.dim = title;
+  const h = t.createTHead().insertRow(); ['', '張數', '逾期'].forEach((x, i) => h.append(tkEl('th', '', i ? x : title)));
+  const body = t.createTBody();
+  for (const x of list) {
+    const tr = body.insertRow(); tr.dataset.key = x.key;
+    tr.insertCell().textContent = x.name;
+    tr.insertCell().append(tsNum(x.count, () => tsBoard(filt(x))));
+    tr.insertCell().append(tsNum(x.late, () => tsBoard({...filt(x), late: true})));
+  }
+  if (!list.length) body.insertRow().insertCell().textContent = '（沒有未關閉的單）';
+  box.append(t); sec.append(box); return sec;
+}
+function tsChart(trend) {  // 每週新增與結案：分組長條圖（一個 y 軸、細長條、頂端圓角），滑過顯示該週數字
+  const W = 720, H = 220, L = 32, R = 8, T = 10, B = 26, pw = W - L - R, ph = H - T - B;
+  const max = Math.max(1, ...trend.flatMap(w => [w.created, w.closed]));
+  const step = Math.max(1, Math.ceil(max / 4)), top = step * Math.ceil(max / step);
+  const ns = 'http://www.w3.org/2000/svg', el = (tag, a) => { const e = document.createElementNS(ns, tag); for (const k in a) e.setAttribute(k, a[k]); return e; };
+  const svg = el('svg', {viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '每週新增與結案張數'});
+  for (let v = 0; v <= top; v += step) {
+    const y = T + ph - ph * v / top;
+    svg.append(el('line', {x1: L, x2: W - R, y1: y, y2: y, class: 'grid'}));
+    const tx = el('text', {x: L - 6, y: y + 4, 'text-anchor': 'end', class: 'axis'}); tx.textContent = String(v); svg.append(tx);
+  }
+  const n = trend.length || 1, slot = pw / n, bw = Math.max(2, Math.min(18, (slot - 6) / 2 - 1));
+  const bar = (x, v, cls) => {
+    if (!v) return;
+    const h = ph * v / top, y = T + ph - h, r = Math.min(4, bw / 2, h);
+    svg.append(el('path', {class: cls, d: `M${x},${T + ph}V${y + r}Q${x},${y} ${x + r},${y}H${x + bw - r}Q${x + bw},${y} ${x + bw},${y + r}V${T + ph}Z`}));
+  };
+  const every = Math.ceil(n / 12), tip = $('tsTip');
+  trend.forEach((w, i) => {
+    const cx = L + slot * i + slot / 2;
+    bar(cx - bw - 1, w.created, 's1'); bar(cx + 1, w.closed, 's2');  // 兩條之間 2px 間隔
+    if (i % every === 0) { const t = el('text', {x: cx, y: H - 8, 'text-anchor': 'middle', class: 'axis'}); const [, m, d] = w.week.split('-'); t.textContent = `${+m}/${+d}`; svg.append(t); }
+    const hit = el('rect', {x: L + slot * i, y: T, width: slot, height: ph, class: 'hit'});
+    hit.onmousemove = ev => { tip.hidden = false; tip.textContent = `${w.week} 起的一週：新增 ${w.created}、結案 ${w.closed}`; tip.style.left = ev.clientX + 12 + 'px'; tip.style.top = ev.clientY + 12 + 'px'; };
+    hit.onmouseleave = () => { tip.hidden = true; };
+    svg.append(hit);
+  });
+  return svg;
+}
+function tsRender() {
+  const d = TS.data, body = $('tsBody'); if (!d) return;
+  body.innerHTML = '';
+  $('tsTime').textContent = `${d.days} 天（${fmtTime(d.start)} 起）・讀取 ${fmtTime(d.fetched_at)}`;
+  const note = $('tsNote'); note.innerHTML = '';
+  for (const l of [...(d.errors || []).map(x => '⚠ ' + x), ...(d.notes || [])]) note.append(tkEl('div', '', l));
+  if (!(d.projects || []).length && !(d.errors || []).length) note.append(tkEl('div', '', '沒有加入 App、而且在這台 GitLab 上的專案'));
+  note.hidden = !note.childElementCount;
+  const cur = d.current;
+  // 目前狀況
+  const s1 = tkEl('section'); s1.append(tkEl('h4', '', '目前狀況（未關閉的單）'));
+  const hero = tkEl('div', 'ts-hero');
+  const tile = (n, label, f, id) => { const b = tkEl('button', 'ts-tile'); b.type = 'button'; b.id = id; b.append(tkEl('b', '', String(n)), tkEl('span', '', label)); b.onclick = () => tsBoard(f); return b; };
+  hero.append(tile(cur.total, '未關閉', {}, 'tsTotal'), tile(cur.late, '逾期', {late: true}, 'tsLate'));
+  s1.append(hero);
+  const grid = tkEl('div', 'ts-grid');
+  grid.append(
+    tsTable('狀態', cur.by_status, () => ({})),
+    tsTable('類型', cur.by_type, x => { const [t, sub] = x.key.split('/'); return {type: t, q: sub ? x.name.split('／').pop() : ''}; }),
+    tsTable('來源', cur.by_from, x => ({q: x.key ? x.name : ''})),
+    tsTable('負責人', cur.by_assignee, x => ({q: x.name})),
+    tsTable('Module', cur.by_module, x => ({q: x.key})),
+    tsTable('專案', cur.by_project, x => ({project: x.key})));
+  s1.append(grid, tkEl('p', 'mute small', '狀態欄位的數字會開啟看板（看板依狀態分欄）；負責人、來源、Module 以搜尋文字帶入看板。'));
+  // 每週趨勢
+  const s2 = tkEl('section'); s2.append(tkEl('h4', '', '每週新增與結案'));
+  const tr = tkEl('div', 'ts-trend'), ch = tkEl('div', 'ts-chart');
+  const lg = tkEl('div', 'ts-legend');
+  for (const [cls, name] of [['--series-1', '新增'], ['--series-2', '結案']]) { const s = tkEl('span'), i = tkEl('i'); i.style.background = `var(${cls})`; s.append(i, document.createTextNode(name)); lg.append(s); }
+  ch.append(lg, tsChart(d.trend));
+  const tb = tkEl('div', 'ts-box'), tt = tkEl('table', 'ts-tbl'); tt.id = 'tsTrendTbl';
+  const th = tt.createTHead().insertRow(); ['週（週一起）', '新增', '結案'].forEach(x => th.append(tkEl('th', '', x)));
+  const tbody = tt.createTBody();
+  for (const w of [...d.trend].reverse()) { const r = tbody.insertRow(); [w.week, w.created, w.closed].forEach(v => { r.insertCell().textContent = String(v); }); }
+  tb.append(tt); tr.append(ch, tb); s2.append(tr);
+  // 處理時間
+  const s3 = tkEl('section'); s3.append(tkEl('h4', '', '處理時間（期間內建立的單，日曆天）'));
+  const pt = tkEl('table', 'ts-tbl'); pt.id = 'tsPhaseTbl';
+  const ph = pt.createTHead().insertRow(); ph.append(tkEl('th', '', '階段'));
+  for (const p of d.phases) ph.append(tkEl('th', '', `${p.type_name}（${p.count} 張）`));
+  const pb = pt.createTBody();
+  (d.phases[0]?.stages || []).forEach((s, i) => {
+    const r = pb.insertRow(); r.insertCell().textContent = s.name;
+    for (const p of d.phases) { const x = p.stages[i]; r.insertCell().textContent = x.count ? `中位 ${tsDay(x.median)}・平均 ${tsDay(x.mean)}（${x.count}）` : '—'; }
+  });
+  const pw = tkEl('div', 'ts-wide'); pw.append(pt); s3.append(pw);
+  const ev = d.events || {}, extra = [];
+  if (ev.failed) extra.push(`${ev.failed} 張讀不到處理紀錄，沒有算進時間`);
+  if (d.rejected) extra.push(`${d.rejected} 張不處理的單沒有算`);
+  s3.append(tkEl('p', 'mute small', ['確認＝建立→第一次確認；開工＝第一次確認→第一次處理中；處理＝第一次處理中→最後一次完成；驗收＝最後一次完成→結案。', ...extra].join(' ')));
+  // 停留時間
+  const s4 = tkEl('section'); s4.append(tkEl('h4', '', '各狀態停留時間'));
+  const dt = tkEl('table', 'ts-tbl'); dt.id = 'tsDwellTbl';
+  const dh = dt.createTHead().insertRow(); ['狀態', '張數', '中位數', '平均'].forEach(x => dh.append(tkEl('th', '', x)));
+  const db = dt.createTBody();
+  for (const x of d.dwell) { const r = db.insertRow(); [x.name, String(x.count), tsDay(x.median), tsDay(x.mean)].forEach(v => { r.insertCell().textContent = v; }); }
+  const dw = tkEl('div', 'ts-wide'); dw.style.maxWidth = '520px'; dw.append(dt); s4.append(dw);
+  body.append(s1, s2, s3, s4);
+}
+async function tsExport() {
+  if (!TS.job) return;
+  $('tsExport').disabled = true;
+  let r; try { r = await api().ticket_stats_export(TS.job); } catch (e) { r = {error: `匯出失敗：${e}`}; }
+  $('tsExport').disabled = false;
+  if (r.cancelled) return;
+  const note = $('tsNote'); note.hidden = false;
+  note.prepend(tkEl('div', r.ok ? 'ts-exported' : 'gl-err', r.ok ? `已匯出：${r.files.join('、')}` : '⚠ ' + r.error));
+}
+$('btnStats').onclick = tsOpen;
+$('tsDays').onchange = () => tsRun();
+$('tsRe').onclick = () => tsRun();
+$('tsCancel').onclick = async () => { if (TS.job) { $('tsProgText').textContent = '取消中…'; try { await api().ticket_stats_cancel(TS.job); } catch (e) { /* 已結束 */ } } };
+$('tsExport').onclick = tsExport;
+$('tsClose').onclick = () => $('tkStatsDlg').close();
+$('tkStatsDlg').addEventListener('close', () => { clearTimeout(TS.deb); tsStop(); $('tsProg').hidden = true; $('tsTip').hidden = true; $('tsRe').disabled = false; });
 
 // 議題單設定（設計 13.16）：設定用 Issue；存檔前重新讀取，被別人改過就重新載入
 const TKC = {path: null, cur: null, seq: 0, saving: false};

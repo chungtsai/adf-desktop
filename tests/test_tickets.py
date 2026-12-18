@@ -2418,3 +2418,255 @@ class CrossBoardTest(_ApiMixin, TicketsBase):
         self.assertEqual(os.path.normcase(card["target"]), os.path.normcase(api._store.projects[0]["path"]))
         gitlab.disconnect(api._store.settings)
         self.assertEqual(api.ticket_cross_board()["kind"], "not_connected")
+
+
+class StatsTimelineTest(unittest.TestCase):
+    """議題統計的純函式（設計 13.25）：各階段時間、停留時間、逾期、分週、CSV。"""
+    S = "adf-status::"
+
+    def issue(self, **kw):
+        d = {"iid": 1, "state": "opened", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-10T00:00:00Z"}
+        d.update(kw)
+        return d
+
+    def ev(self, eid, value, day, action="add", hour=0):
+        return _ev(eid, self.S + value, action, f"2026-12-{day:02d}T{hour:02d}:00:00Z")
+
+    def test_stages(self):
+        from adf_desktop import stats
+        now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+        evs = [self.ev(1, "new", 1), self.ev(2, "new", 2, "remove"), self.ev(3, "need-info", 2),
+               self.ev(4, "need-info", 3, "remove"), self.ev(5, "confirmed", 3),       # 第一次確認：3 日
+               self.ev(6, "confirmed", 4, "remove"), self.ev(7, "need-info", 4),
+               self.ev(8, "need-info", 5, "remove"), self.ev(9, "confirmed", 5),        # 退回再確認：不改第一次
+               self.ev(10, "confirmed", 6, "remove"), self.ev(11, "in-progress", 6),
+               self.ev(12, "in-progress", 8, "remove"), self.ev(13, "done", 8),
+               self.ev(14, "done", 9, "remove"), self.ev(15, "in-progress", 9),        # 退回重做
+               self.ev(16, "in-progress", 10, "remove"), self.ev(17, "done", 10),       # 最後一次 done：10 日
+               self.ev(18, "done", 12, "remove"), self.ev(19, "closed", 12)]
+        tl = stats.timeline(self.issue(state="closed", closed_at="2026-12-12T12:00:00Z"), list(reversed(evs)), "closed", now)  # 順序錯亂也一樣
+        self.assertEqual(tl["stages"], {"confirm": 2.0, "start": 3.0, "work": 4.0, "accept": 2.5})
+        self.assertEqual(tl["dwell"]["confirmed"], 2.0)      # 3→4、5→6
+        self.assertEqual(tl["dwell"]["in-progress"], 3.0)    # 6→8、9→10
+        self.assertEqual(tl["dwell"]["done"], 3.0)           # 8→9、10→12
+        self.assertNotIn("closed", tl["dwell"])
+
+    def test_partial_rejected_and_open(self):
+        from adf_desktop import stats
+        now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+        tl = stats.timeline(self.issue(), [self.ev(1, "new", 1), self.ev(2, "new", 3, "remove"), self.ev(3, "confirmed", 3)], "confirmed", now)
+        self.assertEqual(tl["stages"], {"confirm": 2.0})     # 還沒走到的階段不算
+        self.assertEqual(tl["dwell"], {"new": 2.0, "confirmed": 17.0})  # 目前狀態算到現在
+        tl = stats.timeline(self.issue(state="closed", closed_at="2026-12-05T00:00:00Z"),
+                            [self.ev(1, "new", 1), self.ev(2, "rejected", 2)], "rejected", now)
+        self.assertEqual(tl, {"stages": {}, "dwell": {}})
+        # 已完成但 Issue 還沒關閉：沒有驗收時間；done 之前就有 in-progress 才算處理時間
+        tl = stats.timeline(self.issue(), [self.ev(1, "done", 2), self.ev(2, "in-progress", 4)], "in-progress", now)
+        self.assertNotIn("work", tl["stages"])
+        self.assertNotIn("accept", tl["stages"])
+        # 驗收時間只算狀態是「已結案」、Issue 已關閉的單
+        tl = stats.timeline(self.issue(state="closed", closed_at="2026-12-06T00:00:00Z"),
+                            [self.ev(1, "in-progress", 2), self.ev(2, "done", 4)], "done", now)
+        self.assertNotIn("accept", tl["stages"])
+        self.assertEqual(tl["dwell"]["done"], 2.0)           # 已關閉的單算到關閉時間
+        # 不是 adf-status 的 event、壞掉的 event 都略過
+        tl = stats.timeline(self.issue(), [_ev(1, "adf-type::bug"), {"action": "add"}, "x", self.ev(2, "confirmed", 2)], "confirmed", now)
+        self.assertEqual(tl["stages"], {"confirm": 1.0})
+
+    def test_late_days_same_as_board(self):
+        from datetime import timedelta
+        from adf_desktop import stats
+        tz = timezone(timedelta(hours=8))
+        cfg = {"due_days": {"bug": 3, "feature": 20, "other": 2}, "due_days_subtype": {"warranty": 1}}
+        now = datetime(2026, 12, 10, 16, 0, tzinfo=timezone.utc)  # 台北 12/11 00:00
+        due = {"type": "feature", "due": "2026-12-10", "created_at": "2026-01-01T00:00:00Z"}
+        self.assertEqual(stats.late_days(due, "new", cfg, now - timedelta(seconds=1), tz), 0)  # 期望完成日當天不算逾期
+        self.assertEqual(stats.late_days(due, "new", cfg, now, tz), 1)
+        self.assertEqual(stats.late_days(due, "done", cfg, now, tz), 0)                       # 待驗收以後不算
+        self.assertEqual(stats.late_days({**due, "anomaly": True}, "new", cfg, now, tz), 0)
+        bug = {"type": "bug", "created_at": "2026-12-05T16:00:00Z"}
+        self.assertEqual(stats.late_days(bug, "confirmed", cfg, now, tz), 2)                  # 5 天 > 3 天
+        self.assertEqual(stats.late_days({**bug, "subtype": "warranty"}, "confirmed", cfg, now, tz), 4)
+        self.assertEqual(stats.late_days({**bug, "subtype": "inquiry"}, "confirmed", cfg, now, tz), 2)  # 子類沒設定 → 類型天數
+        self.assertEqual(stats.late_days({"type": "", "created_at": "2026-01-01T00:00:00Z"}, "new", cfg, now, tz), 0)
+
+    def test_weeks_and_summary(self):
+        from datetime import timedelta
+        from adf_desktop import stats
+        tz = timezone(timedelta(hours=8))
+        self.assertEqual(stats.week_start(datetime(2026, 12, 13, 16, 30, tzinfo=timezone.utc), tz), "2026-12-14")  # 台北週一 00:30
+        self.assertEqual(stats.week_start(datetime(2026, 12, 13, 15, 30, tzinfo=timezone.utc), tz), "2026-12-07")
+        row = {"project": "g/p1", "project_name": "p1", "iid": 1, "no": "#1", "title": "t", "type": "bug", "type_name": "問題",
+               "subtype": "", "subtype_name": "", "from": "cs", "from_name": "客服", "col": "new", "status_name": "待確認",
+               "state": "opened", "assignee": "未指派", "modules": [], "created_at": "2026-12-15T00:00:00Z", "closed_at": "",
+               "late": 2, "timed": True, "stages": {"confirm": 1.0}, "dwell": {"new": 1.0}, "rejected": False, "web_url": ""}
+        rows = [row, {**row, "iid": 2, "type": "feature", "type_name": "需求", "subtype": "general", "subtype_name": "一般", "late": 0,
+                      "modules": ["a", "b"], "stages": {"confirm": 3.0, "start": 1.0}},
+                {**row, "iid": 3, "state": "closed", "col": "closed", "closed_at": "2026-12-16T00:00:00Z", "stages": {"confirm": 9.0}},
+                {**row, "iid": 4, "state": "closed", "col": "rejected", "rejected": True, "stages": {}, "closed_at": "2026-12-01T00:00:00Z"}]
+        now = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        s = stats.summarize(rows, now - timedelta(days=30), now, tz)
+        cur = s["current"]
+        self.assertEqual((cur["total"], cur["late"]), (2, 1))
+        self.assertEqual([(x["name"], x["count"], x["late"]) for x in cur["by_type"]], [("問題", 1, 1), ("需求／一般", 1, 0)])
+        self.assertEqual([(x["name"], x["count"]) for x in cur["by_module"]], [("a", 1), ("b", 1), ("未指定", 1)])
+        self.assertEqual(cur["by_from"][0]["name"], "客服")
+        self.assertEqual(s["trend"][-1], {"week": "2026-12-14", "created": 4, "closed": 1})
+        self.assertEqual(sum(w["closed"] for w in s["trend"]), 2)
+        allp = s["phases"][0]
+        self.assertEqual(allp["count"], 3)                                  # rejected 不算
+        self.assertEqual(allp["stages"][0], {"key": "confirm", "name": "確認時間", "count": 3, "median": 3.0, "mean": 4.3})
+        self.assertEqual(allp["stages"][1]["count"], 1)
+        self.assertEqual(allp["stages"][3], {"key": "accept", "name": "驗收時間", "count": 0, "median": None, "mean": None})
+        self.assertEqual(s["rejected"], 1)
+
+    def test_csv(self):
+        from adf_desktop import stats
+        r = {"days": 90, "fetched_at": "x", "rows": [{
+            "project": "g/p1", "no": "REQ-1", "title": "=HYPERLINK(\"x\")", "type_name": "問題", "subtype_name": "", "from_name": "客服",
+            "status_name": "待確認", "state": "opened", "assignee": "王", "modules": ["a", "b"], "created_at": "2026-12-01T00:00:00Z",
+            "closed_at": "", "stages": {"confirm": 1.25}, "late": 3, "web_url": "http://x/1"}],
+            "current": {"total": 1, "late": 1, "by_status": [{"name": "待確認", "count": 1, "late": 1}]},
+            "trend": [{"week": "2026-11-30", "created": 1, "closed": 0}], "phases": [], "dwell": [], "notes": ["n1"], "errors": []}
+        d = stats.detail_csv(r, timezone.utc)
+        self.assertTrue(d.startswith("\ufeff專案,單號,標題"))
+        line = d.split("\r\n")[1]
+        self.assertIn("'=HYPERLINK", line)                                  # 公式開頭的文字不讓 Excel 執行
+        self.assertIn("a、b,2026-12-01 00:00,,1.2,,,,3,http://x/1", line)
+        sm = stats.summary_csv(r)
+        self.assertTrue(sm.startswith("\ufeff議題統計,最近 90 天"))
+        self.assertIn("待確認,1,1", sm)
+        self.assertIn("2026-11-30,1,0", sm)
+        self.assertTrue(sm.rstrip().endswith("n1"))
+
+
+class StatsTest(_ApiMixin, TicketsBase):
+    """議題統計讀 GitLab（設計 13.25）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.fake.per_project = True
+        self.add_labels([x["name"] for x in tickets.all_labels()])
+        self.now = datetime(2026, 12, 18, tzinfo=timezone.utc)
+
+    def add(self, iid, labels, created, state="opened", project_id=1, events=(), **kw):
+        self.make_issue(iid, ["adf::ticket", *labels], state, updated=created, created_at=created, project_id=project_id, **kw)
+        for name, action, at in events:
+            self.fake.label_event(iid, name, action, at)
+
+    def collect(self, pids=("g/p1",), **kw):
+        from adf_desktop import stats
+        return stats.collect(self.base, self.tok, list(pids), kw.pop("days", 90), now=self.now, tz=timezone.utc, **kw)
+
+    def test_collect(self):
+        S = "adf-status::"
+        self.add(1, [S + "in-progress", "adf-type::bug", "adf-from::cs"], "2026-12-01T00:00:00Z",
+                 events=[(S + "new", "add", "2026-12-01T00:00:00Z"), (S + "new", "remove", "2026-12-02T00:00:00Z"),
+                         (S + "confirmed", "add", "2026-12-02T00:00:00Z"), (S + "confirmed", "remove", "2026-12-04T00:00:00Z"),
+                         (S + "in-progress", "add", "2026-12-04T00:00:00Z")])
+        self.add(2, [S + "closed", "adf-type::feature"], "2026-12-03T00:00:00Z", "closed", closed_at="2026-12-15T00:00:00Z",
+                 updated_at="2026-12-15T00:00:00Z")
+        self.add(3, [S + "done", "adf-type::feature"], "2025-01-01T00:00:00Z", "closed", closed_at="2025-02-01T00:00:00Z")  # 期間外：不讀
+        self.add(4, [S + "new", "adf-type::feature"], "2026-01-01T00:00:00Z")  # 期間外建立、仍未關閉：算目前狀況，不讀 event
+        self.add(5, [S + "new", "adf-type::bug"], "2026-12-10T00:00:00Z", project_id=2)
+        r = self.collect(["g/p1", "G/P1", "g/p2", "g/nope"])
+        self.assertEqual([p["path"] for p in r["projects"]], ["g/p1", "g/p2"])
+        self.assertEqual(len(r["errors"]), 1)
+        self.assertEqual(sorted((x["project"], x["iid"]) for x in r["rows"]), [("g/p1", 1), ("g/p1", 2), ("g/p1", 4), ("g/p2", 5)])
+        rows = {x["iid"]: x for x in r["rows"]}
+        self.assertEqual(rows[1]["stages"], {"confirm": 1.0, "start": 2.0})
+        self.assertEqual((rows[1]["from_name"], rows[1]["late"]), ("客服", 14))   # 17 天 > 問題 3 天
+        self.assertFalse(rows[4]["timed"])
+        self.assertEqual(rows[2]["closed_at"], "2026-12-15T00:00:00Z")
+        self.assertEqual(r["current"]["total"], 3)
+        self.assertEqual({x["key"]: x["count"] for x in r["current"]["by_status"]}, {"new": 2, "in-progress": 1})
+        self.assertEqual(sum(w["closed"] for w in r["trend"]), 1)
+        self.assertEqual(sum(w["created"] for w in r["trend"]), 3)
+        self.assertEqual(r["events"], {"limit": 300, "candidates": 3, "read": 3, "cached": 0, "failed": 0})
+        ev_gets = [x for x in self.fake.requests if x.path.endswith("/resource_label_events")]
+        self.assertEqual(len(ev_gets), 3)
+        gets = [x.query for x in self.fake.requests if x.path.endswith("/issues") and "state=closed" in x.query]
+        self.assertTrue(all("updated_after=2026-09-19T00%3A00%3A00Z" in q for q in gets), gets)
+
+    def test_limit_cache_and_failed(self):
+        from adf_desktop import stats
+        old = stats.EVENTS_MAX
+        stats.EVENTS_MAX = 2
+        self.addCleanup(setattr, stats, "EVENTS_MAX", old)
+        for i in range(1, 5):
+            self.add(i, ["adf-status::new"], f"2026-12-0{i}T00:00:00Z")
+        cache: dict = {}
+        r = self.collect(cache=cache)
+        self.assertEqual(sorted(x["iid"] for x in r["rows"] if x["timed"]), [3, 4])  # 最近建立的 2 張
+        self.assertIn("處理時間只統計最近建立的 2 張", r["notes"][0])
+        self.assertEqual((r["events"]["read"], r["events"]["cached"]), (2, 0))
+        self.fake.requests.clear()
+        r = self.collect(cache=cache)
+        self.assertEqual((r["events"]["read"], r["events"]["cached"]), (0, 2))  # updated_at 沒變：不重讀
+        self.assertFalse([x for x in self.fake.requests if x.path.endswith("/resource_label_events")])
+        self.fake.issues[3]["updated_at"] = "2026-12-05T00:00:00Z"
+        r = self.collect(cache=cache)
+        self.assertEqual((r["events"]["read"], r["events"]["cached"]), (1, 1))
+        self.fake.events_forbidden = True
+        r = self.collect(cache={})
+        self.assertEqual(r["events"]["failed"], 2)
+        self.assertEqual(r["timed"], 0)                                        # 讀不到的單不算進時間
+
+    def test_progress_cancel_and_401(self):
+        from adf_desktop import stats
+        self.add(1, ["adf-status::new"], "2026-12-01T00:00:00Z")
+        seen = []
+        self.collect(progress=lambda *a: seen.append(a))
+        self.assertIn(("issues", 1, 1), seen)
+        self.assertIn(("events", 1, 1), seen)
+        with self.assertRaises(stats.Cancelled):
+            self.collect(progress=lambda *a: None, cancelled=lambda: True)
+        self.fake.token = "glpat-changed"
+        with self.assertRaises(gitlab.GitLabError) as e:
+            self.collect()
+        self.assertEqual(e.exception.kind, "unauthorized")
+
+    def test_api_job_and_export(self):
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        proj = str(Path(td.name) / "repo")
+        subprocess.run(["git", "init", "-q", proj], check=True)
+        subprocess.run(["git", "-C", proj, "remote", "add", "origin", f"{self.fake.url}/g/p1.git"], check=True)
+        api = self.make_api()
+        api._store.add_project(proj)
+        self.add(1, ["adf-status::new", "adf-type::bug"], datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(api.ticket_stats_export("nope")["error"], "沒有可以匯出的統計結果，請重新統計")
+        s = api.ticket_stats_start(30)
+        self.assertEqual((s["all_projects"], s["days"]), (["g/p1"], 30))
+        for _ in range(100):
+            r = api.ticket_stats_poll(s["job"])
+            if r["done"]:
+                break
+            time.sleep(0.1)
+        self.assertTrue(r.get("ok"), r)
+        self.assertEqual((r["days"], r["current"]["total"], r["all_projects"]), (30, 1, ["g/p1"]))
+        self.assertEqual(api.ticket_stats_start(7)["days"], 90)                  # 不支援的期間用預設
+        target = str(Path(td.name) / "out")
+        api._stats_save_path = lambda name: target
+        e = api.ticket_stats_export(s["job"])
+        self.assertTrue(e["ok"], e)
+        detail, summary = (Path(x) for x in e["files"])
+        self.assertEqual((detail.name, summary.name), ("out.csv", "out_彙總.csv"))
+        self.assertTrue(detail.read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertIn("#1", detail.read_text("utf-8-sig"))
+        api._stats_save_path = lambda name: None
+        self.assertTrue(api.ticket_stats_export(s["job"])["cancelled"])
+        s2 = api.ticket_stats_start(90, ["g/other"])                           # 選了不存在的專案：沒有資料
+        for _ in range(100):
+            r = api.ticket_stats_poll(s2["job"])
+            if r["done"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(r["projects"], [])
+        self.assertEqual(api.ticket_stats_poll("nope")["kind"], "error")
+        gitlab.disconnect(api._store.settings)
+        self.assertEqual(api.ticket_stats_start(90)["kind"], "not_connected")

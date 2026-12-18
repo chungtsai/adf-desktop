@@ -579,3 +579,44 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .tk-bres li { overflow-wrap:anywhere; }
 .tk-bres li.ok { color:#166534; } .tk-bres li.bad { color:var(--bad); } .tk-bres li.skip { color:#9a3412; } .tk-bres li.wait { color:var(--mute); }
 .tk-filter label.toggle { display:flex; align-items:center; gap:3px; font-size:12px; white-space:nowrap; } .tk-filter label.toggle input { flex:none; padding:0; }
+/* 議題統計（設計 13.25） */
+#tkStatsDlg { width:min(1180px,96vw); }
+#tkStatsDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:8px; max-height:90vh; overflow-y:auto; position:relative;
+  --series-1:#257de0; --series-2:#f47230; }
+.ts-top { align-items:center; flex-wrap:wrap; }
+.ts-top select { max-width:none; }
+.ts-top button { font-size:12px; }
+.ts-top .mute { font-size:12px; }
+.ts-prog { display:flex; gap:8px; align-items:center; font-size:12px; }
+.ts-prog[hidden] { display:none; }
+.ts-prog progress { flex:1; max-width:260px; }
+.ts-body { display:flex; flex-direction:column; gap:14px; min-width:0; }
+.ts-body h4 { margin:0 0 6px; font-size:14px; }
+.ts-body .mute.small { font-size:12px; margin:4px 0 0; }
+.ts-hero { display:flex; gap:10px; flex-wrap:wrap; }
+.ts-tile { border:1px solid var(--line); border-radius:8px; padding:8px 14px; min-width:120px; background:#fff; text-align:left; cursor:pointer; font:inherit; color:inherit; }
+.ts-tile:hover { border-color:var(--accent); }
+.ts-tile b { display:block; font-size:24px; font-weight:600; }
+.ts-tile span { font-size:12px; color:var(--mute); }
+.ts-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:10px; }
+.ts-tbl { border-collapse:collapse; font-size:12px; width:100%; }
+.ts-tbl th, .ts-tbl td { padding:3px 6px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+.ts-tbl th:first-child, .ts-tbl td:first-child { text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.ts-tbl th { color:var(--mute); font-weight:500; }
+.ts-box { max-height:240px; overflow-y:auto; border:1px solid var(--line); border-radius:8px; padding:4px 6px; }
+.ts-num { background:none; border:none; padding:0; color:var(--accent); cursor:pointer; font:inherit; text-decoration:underline; text-decoration-color:transparent; }
+.ts-num:hover { text-decoration-color:currentColor; }
+.ts-num.zero { color:var(--mute); cursor:default; }
+.ts-trend { display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap; }
+.ts-chart { flex:1 1 520px; min-width:0; }
+.ts-chart svg { width:100%; height:auto; display:block; }
+.ts-chart .grid { stroke:#e3e6eb; stroke-width:1; }
+.ts-chart .axis { fill:var(--mute); font-size:11px; }
+.ts-chart .s1 { fill:var(--series-1); } .ts-chart .s2 { fill:var(--series-2); }
+.ts-chart .hit { fill:transparent; } .ts-chart .hit:hover { fill:rgba(47,111,237,.06); }
+.ts-legend { display:flex; gap:12px; font-size:12px; margin-bottom:4px; }
+.ts-legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+.ts-trend .ts-box { flex:0 0 220px; max-height:260px; }
+.ts-tip { position:fixed; z-index:20; background:#1d2430; color:#fff; font-size:12px; padding:5px 8px; border-radius:6px; pointer-events:none; white-space:nowrap; }
+.ts-tip[hidden] { display:none; }
+.ts-wide { overflow-x:auto; }

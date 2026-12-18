@@ -22,7 +22,7 @@ from pathlib import Path
 
 import webview
 
-from . import auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, tickets, tools, updater, versions
+from . import auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, stats, tickets, tools, updater, versions
 from .agents import AgentRunner, make_agent
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from . import config
@@ -54,6 +54,8 @@ class Api:
         self._git_cache: dict[tuple, dict] = {}
         self._updating: dict[str, str] = {}  # 專案路徑 → 更新工作 id（更新期間停用送出）
         self._tools_busy = False  # 正在下載安裝 Git／Node.js（同時只允許一個）
+        self._stats_jobs: dict[str, dict] = {}  # 議題統計的背景工作（設計 13.25）
+        self._stats_cache: dict = {}  # 議題統計的 label event：(專案, 單號, updated_at) → event，只在記憶體
         self._ticket_picked: set[str] = set()  # ticket_pick_files 選過的檔案（正規化路徑）；建立成功後清空
 
     def _emit(self, event: dict) -> None:
@@ -985,16 +987,7 @@ class Api:
             return {"error": self._redact_obj(e.message), "kind": "not_connected"}
         except Exception as e:  # noqa: BLE001
             return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
-        local: dict[str, str] = {}
-        pids: list[str] = []
-        for p in self._store.projects:
-            try:
-                pid = gitlab.project_path(base, gitops.remote_url(p["path"]))
-            except Exception:  # noqa: BLE001  單一專案讀不到 origin 就略過
-                pid = None
-            if pid:
-                pids.append(pid)
-                local.setdefault(pid.lower(), p["path"])
+        pids, local = self._gl_pids(base)
         try:
             r = tickets.cross_board(base, token, pids)
         except gitlab.GitLabError as e:
@@ -1008,6 +1001,111 @@ class Api:
             for k in col["cards"]:
                 k["target"] = local.get(k["project_path"].lower()) or (f"gitlab:{int(k['project_id'])}" if k.get("project_id") is not None else "")
         return self._redact_obj({"ok": True, "types": dict(tickets.TYPES), "role": self._ticket_role(), **r})
+
+    def _gl_pids(self, base: str) -> tuple[list[str], dict[str, str]]:
+        """加入 App、origin 在這台 GitLab 的專案 → (GitLab 專案路徑, {小寫路徑: 本機路徑})。"""
+        local: dict[str, str] = {}
+        pids: list[str] = []
+        for p in self._store.projects:
+            try:
+                pid = gitlab.project_path(base, gitops.remote_url(p["path"]))
+            except Exception:  # noqa: BLE001  單一專案讀不到 origin 就略過
+                pid = None
+            if pid:
+                pids.append(pid)
+                local.setdefault(pid.lower(), p["path"])
+        return pids, local
+
+    # ---- 議題統計（設計 13.25）：背景執行，畫面以 ticket_stats_poll 查進度 ----
+    def ticket_stats_start(self, days: int = stats.DEFAULT_PERIOD, projects: list | None = None) -> dict:
+        """開始統計。projects：要統計的 GitLab 專案路徑（None 表示全部）；回 {job, all_projects}。"""
+        try:
+            base, token = gitlab.connected(self._store.settings)
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                return {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+            return {"error": self._redact_obj(e.message), "kind": "not_connected"}
+        except Exception as e:  # noqa: BLE001
+            return {"error": self._redact_obj(str(e)) or type(e).__name__, "kind": "error"}
+        pids, _local = self._gl_pids(base)
+        seen: set = set()
+        all_p = [p for p in pids if not (p.lower() in seen or seen.add(p.lower()))]
+        want = {x.lower() for x in projects if isinstance(x, str)} if isinstance(projects, list) else None
+        chosen = [p for p in all_p if want is None or p.lower() in want]
+        days = days if days in stats.PERIODS else stats.DEFAULT_PERIOD
+        job = uuid.uuid4().hex
+        st = {"done": False, "phase": "issues", "n": 0, "total": 0, "cancel": False, "result": None,
+              "all_projects": all_p, "base": base}
+        with self._lock:
+            for k in [k for k, v in self._stats_jobs.items() if v["done"]][:-4]:  # 只留最近幾次的結果（匯出用）
+                del self._stats_jobs[k]
+            self._stats_jobs[job] = st
+        threading.Thread(target=self._stats_run, args=(st, base, token, chosen, days), daemon=True).start()
+        return {"job": job, "all_projects": all_p, "days": days}
+
+    def _stats_run(self, st: dict, base: str, token: str, pids: list[str], days: int) -> None:
+        def prog(phase, n, total):
+            st.update(phase=phase, n=n, total=total)
+        try:
+            r = stats.collect(base, token, pids, days, cache=self._stats_cache, progress=prog, cancelled=lambda: st["cancel"])
+            r = {"ok": True, "types": dict(tickets.TYPES), **r}
+        except stats.Cancelled:
+            r = {"cancelled": True}
+        except gitlab.GitLabError as e:
+            if e.kind == "unauthorized":
+                gitlab.mark_invalid(base)
+                r = {"error": gitlab.INVALID_MSG, "kind": "unauthorized"}
+            else:
+                r = {"error": e.message, "kind": e.kind}
+        except Exception as e:  # noqa: BLE001
+            r = {"error": str(e) or type(e).__name__, "kind": "error"}
+        st.update(result=r, done=True)
+
+    def ticket_stats_poll(self, job: str) -> dict:
+        st = self._stats_jobs.get(job)
+        if st is None:
+            return {"done": True, "error": "找不到這次統計，請重新統計", "kind": "error"}
+        if not st["done"]:
+            return {"done": False, "phase": st["phase"], "n": st["n"], "total": st["total"]}
+        r = st["result"] or {}
+        return self._redact_obj({"done": True, "all_projects": st["all_projects"], **r})
+
+    def ticket_stats_cancel(self, job: str) -> dict:
+        st = self._stats_jobs.get(job)
+        if st is not None:
+            st["cancel"] = True
+        return {"ok": True}
+
+    def _stats_save_path(self, default_name: str) -> str | None:
+        """存檔視窗（自測時換成固定路徑）。"""
+        if not self._window:
+            return None
+        r = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=default_name,
+                                            file_types=("CSV (*.csv)",))
+        if isinstance(r, (list, tuple)):
+            r = r[0] if r else None
+        return r or None
+
+    def ticket_stats_export(self, job: str) -> dict:
+        """匯出明細與彙總兩個 CSV（UTF-8 BOM）：明細存到選的位置，彙總存在同一個資料夾、檔名加「_彙總」。"""
+        st = self._stats_jobs.get(job)
+        r = (st or {}).get("result") or {}
+        if not r.get("ok"):
+            return {"error": "沒有可以匯出的統計結果，請重新統計"}
+        stamp = datetime.now().strftime("%Y%m%d")
+        target = self._stats_save_path(f"議題統計_{r['days']}天_{stamp}.csv")
+        if not target:
+            return {"cancelled": True}
+        p = Path(target)
+        if p.suffix.lower() != ".csv":
+            p = p.with_name(p.name + ".csv")
+        summary = p.with_name(p.stem + "_彙總.csv")
+        try:
+            p.write_text(self._redact_obj(stats.detail_csv(r)), encoding="utf-8", newline="")
+            summary.write_text(self._redact_obj(stats.summary_csv(r)), encoding="utf-8", newline="")
+        except OSError as e:
+            return {"error": f"無法寫入檔案：{e}"}
+        return {"ok": True, "files": [str(p), str(summary)]}
 
     def inbox(self) -> dict:
         """收件匣：依角色的分組與未讀數；沒有 GitLab 設定時 configured=False。"""

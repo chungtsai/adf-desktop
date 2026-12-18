@@ -19,6 +19,7 @@ STATUSES = [("new", "待確認"), ("need-info", "退回補充"), ("confirmed", "
 FROM_ROLES = ("pm", "sa", "qa", "dev")
 EXTERNAL_FROM = {"customer": "客戶", "sales": "業務", "cs": "客服"}  # PM 代外部人員提出時的來源（設計 13.23）
 ALL_FROM = FROM_ROLES + tuple(EXTERNAL_FROM)
+FROM_NAMES = {"pm": "PM", "sa": "SA", "qa": "QA", "dev": "工程師", **EXTERNAL_FROM}  # 看板搜尋、統計用的來源名稱
 MAX_FILES = 10
 MAX_BYTES = 10 * 1024 * 1024
 MAX_CARDS = 500
@@ -537,10 +538,13 @@ def columns(issues: list[dict], events: dict | None = None, skipped=()) -> list[
             key = status
         kinds = [x[len("adf-type::"):] for x in labels if x.startswith("adf-type::")]
         kind = kinds[0] if len(kinds) == 1 and kinds[0] in TYPES else ""
+        froms = [x[len("adf-from::"):] for x in labels if x.startswith("adf-from::")]
+        frm = froms[0] if len(froms) == 1 and froms[0] in ALL_FROM else ""
         assignees = it.get("assignees") or []
         by[key]["cards"].append({**form_info(kind, _block_of(it.get("description") or "")), "modules": modules_of(labels),
             "iid": it.get("iid"), "title": it.get("title", ""), "type": kind,
-            "type_name": TYPES.get(kind, "未標示"), "author": _person(it.get("author")),
+            "type_name": TYPES.get(kind, "未標示"), "from": frm, "from_name": FROM_NAMES.get(frm, ""),
+            "author": _person(it.get("author")),
             "assignee": _person(assignees[0]) if assignees else "未指派",
             "updated_at": it.get("updated_at", ""), "created_at": it.get("created_at", ""),
             "web_url": it.get("web_url", ""), "anomaly": anomaly, "open_closed": open_closed,

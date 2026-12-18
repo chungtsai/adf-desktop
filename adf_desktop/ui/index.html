@@ -16,6 +16,7 @@
   </div>
   <button type="button" id="btnTodo" class="todo" hidden title="議題單收件匣">收件匣 <span id="todoN" class="todo-n" hidden></span></button>
   <button type="button" id="btnCross" class="todo" hidden title="加入 App 的所有 GitLab 專案的未關閉議題單">所有專案議題單</button>
+  <button type="button" id="btnStats" class="todo" hidden title="各專案議題單的狀況、趨勢與處理時間">議題統計</button>
   <div id="projects"></div>
   <div class="profile">
     <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
@@ -259,6 +260,24 @@
     <div id="tkxBatch" class="tk-batch" hidden></div>
     <div id="tkxBoard" class="tk-board"></div>
     <div class="actions"><button type="button" class="primary" id="tkxClose">關閉</button></div>
+  </div>
+</dialog>
+
+<dialog id="tkStatsDlg">
+  <div class="dlg">
+    <h3>議題統計</h3>
+    <div class="tk-filter ts-top">
+      <select id="tsDays" title="統計期間"><option value="30">最近 30 天</option><option value="90" selected>最近 90 天</option><option value="180">最近 180 天</option></select>
+      <details id="tsProjBox" class="tk-projs"><summary id="tsProjSum">專案（全部）</summary><div id="tsProjs"></div></details>
+      <button type="button" id="tsRe">重新統計</button>
+      <button type="button" id="tsExport" disabled title="匯出明細與彙總兩個 CSV 檔">匯出 CSV</button>
+      <span id="tsTime" class="mute"></span>
+    </div>
+    <div id="tsProg" class="ts-prog" hidden><span id="tsProgText"></span><progress id="tsProgBar" max="1" value="0"></progress><button type="button" id="tsCancel">取消</button></div>
+    <div id="tsNote" class="tk-note" hidden></div>
+    <div id="tsBody" class="ts-body"></div>
+    <div id="tsTip" class="ts-tip" hidden></div>
+    <div class="actions"><button type="button" class="primary" id="tsClose">關閉</button></div>
   </div>
 </dialog>
 
