@@ -150,6 +150,8 @@ ADF_DESKTOP_SELFTEST=selftest.json .venv/bin/python -m adf_desktop <專案目錄
 
 加上 `ADF_DESKTOP_SELFTEST_CHANGES=1` 會測試本次異動（提醒列、Git 分頁變更清單、差異、請 AI 說明、只寫檔名的連結、刪除的檔案）：會暫時修改、刪除、新增專案中的檔案再還原，**只對暫存 clone 使用**。
 
+加上 `ADF_DESKTOP_SELFTEST_OFFSCREEN=1` 會把視窗移到螢幕外執行，不擋畫面。自測期間視窗不能最小化，否則對話框與版面不會更新，會誤判失敗；結果的 `hidden_count` 不是 0 表示視窗曾經看不見。
+
 加上 `ADF_DESKTOP_SELFTEST_UPDATE=1` 會測試 ADF 版本列與一鍵更新，**只在 `ADF_FRAMEWORK_REPO` 指向假的 repo 時執行**（不連網、不跑官方腳本）。假 repo 的更新腳本只改專案的 `skills-lock.json`，自測結束時還原。專案必須通過 `project.mjs VERIFY` 且 `skills-lock.json` 沒有未提交修改（sample 的 clone 需要先處理，見 `docs/design.md` 12.8.3）：
 
 ```bash

@@ -793,7 +793,7 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and r["form_fields"] == "symptom:textarea,occurred_at:datetime-local" and r["form_required_disabled"]
             and r["form_cfg_subdays"] == "general,warranty,inquiry,chore"
             and r["requester_box"] and r["requester_name_required"] and not r["requester_conf_before"] and r["requester_conf_default"]
-            and r["requester_submitted"] and riid and r["requester_card"] == "問題・保修,代：甲公司"
+            and r["requester_submitted"] and riid and re.fullmatch(r"問題・保修,代：甲公司(,逾期 \d+ 天)?", r["requester_card"] or "")  # 發生時間是固定日期，過了期限會多出逾期
             and (r["form_due_card"] or "").startswith("需求・一般,期望 1/1,逾期 ")
             and r["requester_detail"] == "外部提出人：王大明（甲公司）・來源：客服・聯絡方式：0912-345-678\n發生時間：2026-12-17 14:30"
             and r["requester_detail_sub"] == "子類：保修" and r["requester_gitlab"] == {"confidential": True, "from": ["adf-from::cs"]}
@@ -957,12 +957,9 @@ def _assist_flow(api, w, path: str, gbase: str, s: dict) -> None:
         s["detail_buttons"] = _wait(w, "!!document.getElementById('tkdAdfBtn') && !!document.getElementById('tkdReplyBtn')", 20)
         js("document.getElementById('tkdAdfBtn').click()")
         s["detail_ready"] = _wait(w, "!!document.querySelector('#tkdForm #tkAdfSummary') && !document.getElementById('tkdSend').disabled", 30)
-        s["detail_dbg"] = js("JSON.stringify({n: document.querySelectorAll('#tkAdfSummary').length, inNew: !!document.querySelector('#tkNewDlg #tkAdfSummary'),"
-                             " send: document.getElementById('tkdSend').disabled, busy: TK.adfBusy})")
         js("const w3=document.getElementById('tkAdfWork'); w3.value='CHANGE/BUGFIX'; w3.onchange();"
-           "const m=document.querySelector('#tkdForm #tkAdfSummary'); m.value='自測第二次整理'; m.oninput(); window.__adfSent=document.querySelector('#tkdForm #tkAdfSummary').value;"
+           "const m=document.querySelector('#tkdForm #tkAdfSummary'); m.value='自測第二次整理'; m.oninput();"
            "document.getElementById('tkdSend').click()")
-        s["detail_typed"] = js("window.__adfSent")
         s["detail_applied"] = _wait(w, "(()=>{const e=document.getElementById('tkdMsg'); return !e.hidden && e.textContent === '已完成'})()", 30)
         it, _ = gitlab.api(gbase, tok, "GET", f"/projects/g%2Fp1/issues/{iid}")
         desc = it.get("description") or ""
@@ -1132,7 +1129,11 @@ def run(api, out: str) -> None:
                   "(()=>{const ce=console.error;console.error=(...a)=>{__errs.push(a.map(String).join(' '));ce(...a)}})();"
                   # alert／confirm 會擋住 evaluate_js：自測時只記錄，confirm 一律回答「取消」
                   "window.__dialogs=[];window.alert=m=>__dialogs.push('alert: '+m);"
-                  "window.confirm=m=>(__dialogs.push('confirm: '+m),false)")
+                  "window.confirm=m=>(__dialogs.push('confirm: '+m),false);"
+                  # 視窗最小化時 WebView2 停止重繪：對話框的 close 事件與版面都不更新，後面的步驟會誤判失敗
+                  "window.__hidden=document.hidden?1:0;document.addEventListener('visibilitychange',()=>{if(document.hidden)__hidden++})")
+    if os.environ.get("ADF_DESKTOP_SELFTEST_OFFSCREEN") == "1":  # 移到螢幕外：不擋使用者的畫面，也不會被順手最小化
+        w.move(-6000, 100)
     try:
         w.evaluate_js(_HOOKS)
         gl_url = os.environ.get("ADF_DESKTOP_SELFTEST_GITLAB")
@@ -1146,6 +1147,8 @@ def run(api, out: str) -> None:
             result["steps"]["tickets"] = _tickets_flow(api, w, gl_url, actions, todo, follow, stats, assist)
             if not api._store.projects:
                 raise _NoProject
+            # 議題單流程清理時會取消選取（current = null），App 不會自己選回來：重新選取命令列指定的專案，後面的步驟才有進度畫面
+            w.evaluate_js("if (!current && S.projects.length) selectProject(S.projects[0].path)")
         result["steps"]["projects"] = _wait(w, "document.querySelectorAll('.proj').length")
         result["steps"]["modules"] = _wait(w, "document.querySelectorAll('.mod').length", 120)
         result["steps"]["issues"] = w.evaluate_js("document.querySelectorAll('.issue').length")
@@ -1236,6 +1239,7 @@ def run(api, out: str) -> None:
     try:
         result["console_errors"] = w.evaluate_js("window.__errs || []")
         result["dialogs"] = w.evaluate_js("window.__dialogs || []")
+        result["hidden_count"] = w.evaluate_js("window.__hidden")  # 不是 0：視窗曾經看不見，失敗的步驟要重跑才算數
     except Exception as e:  # noqa: BLE001
         result["console_errors"] = [f"無法讀取：{e}"]
     shot = os.environ.get("ADF_DESKTOP_SHOT")

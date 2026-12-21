@@ -2536,3 +2536,10 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
   - 再整理一次失敗或取消時，保留上一次的結果。
   - 給外部的回覆：選項改了、但回覆已被手動改過或 AI 改寫過時，不自動覆蓋，改提示按「重新產生範本」。回覆內容一改，「我看過標示的內容」就取消勾選，要重新確認。
   - 規則檢查不會誤判：單號（`#12`、`PRJ-12`）、日期（`12/31`、`2026-12-31`）、時間、金額、中文的「A 公司/B 部門」。
+- **測試**（2026-12-21）：
+  - `tests.test_tickets`＋`tests.test_assist` 208 項全部通過（`test_assist` 20 項）。
+  - 完整畫面自測（`--agent mock`、假 GitLab、`ADF_DESKTOP_SELFTEST_CHANGES=1`、`ADF_DESKTOP_SELFTEST_OFFSCREEN=1`）：有 `pass` 的 9 個步驟（含 `ticket_assist`）全部通過，補充詞流程完整走完；沒有最上層 `error`，`console_errors` 為空，`hidden_count` 為 0。`dialogs` 有 3 筆「關閉全部文件？」，是自測關閉文件檢視器時的正常確認。範例專案沒有安裝 `adf-tech`，所以 `glossary_terms` 是空的。
+- **畫面自測的修正**（都在 `selftest.py`，App 本身沒有改）：
+  - 議題單流程清理時會取消選取專案，之後沒有選回來，主流程等不到 Module。13.25 的版本也有這個問題。現在會重新選取第一個專案。
+  - 代外部建立的單，發生時間是固定日期，過了期限卡片會多出「逾期 N 天」；檢查改為允許這段文字。
+  - 視窗最小化時 WebView2 停止重繪，對話框的 `close` 事件不會送出、版面也不更新，補充詞、面板與開始處理預選會誤判失敗。新增 `ADF_DESKTOP_SELFTEST_OFFSCREEN=1`（視窗移到螢幕外）與結果中的 `hidden_count`；不是 0 時，失敗的步驟要重跑才算數。
