@@ -317,7 +317,7 @@ class UpdaterTest(HomeMixin, unittest.TestCase):
         r = api.adf_update(p, "v5.9.0")
         self.assertTrue(r["ok"], r)
         self.assertEqual(api.adf_update(p, "v5.9.0")["reasons"][0]["code"], "updating")  # 同一專案不能重複
-        self.assertIn("正在更新", api.send(p, "hi")["error"])                         # 更新期間停用送出
+        self.assertIn("正在安裝或更新", api.send(p, "hi")["error"])                         # 更新期間停用送出
         end = self.end_event(r["job"])
         self.assertTrue(end["ok"], end)
         self.assertEqual((end["outcome"], end["code"]), ("ok", 0))
@@ -665,7 +665,7 @@ class InstallTest(HomeMixin, unittest.TestCase):
         fake = {"state": "not_installed", "path": p}
         with mock.patch.object(updater.proj, "detect", lambda path: fake), \
                 mock.patch.object(updater.subprocess, "Popen") as po:
-            po.return_value.__enter__.return_value.stdout = iter(["done\n"])
+            po.return_value.__enter__.return_value.stdout = iter([b"done\n"])
             po.return_value.__enter__.return_value.wait.return_value = 0
             with mock.patch.object(updater, "download_script", return_value=Path(p) / "i.sh"):
                 r = updater.run(fake, "v5.9.0", lambda e: None, mode="install")

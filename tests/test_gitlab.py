@@ -576,6 +576,7 @@ class HooksTest(GitLabBase):
         h = Path(repo) / ".git" / "hooks" / name
         h.parent.mkdir(exist_ok=True)
         h.write_bytes(f'#!/bin/sh\nenv > "{Path(out).as_posix()}"\n'.encode())
+        h.chmod(0o755)  # macOS／Linux 的 git 只執行有執行權限的 hook（Windows 不看這個）
 
     def setUp(self):
         super().setUp()
@@ -905,7 +906,7 @@ class ApiGitLabTest(GitLabBase):
         self.assertEqual(gitops.remote_url(str(gone)), "")
         r = self.api.gitlab_projects()
         self.assertNotIn("error", r)
-        self.assertEqual(r["items"][0]["local_path"], str(self.work / "here"))
+        self.assertEqual(Path(r["items"][0]["local_path"]).resolve(), (self.work / "here").resolve())  # macOS 的暫存路徑有 /private 符號連結
 
     def test_cert_errors_classified(self):
         for t in ("fatal: unable to access: SSL certificate problem: self-signed certificate",

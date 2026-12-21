@@ -5,6 +5,7 @@ App 不另抄規則，ADF 升版時跟著專案的版本走。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import queue
 import re
@@ -265,6 +266,15 @@ def issues(data: dict, module_root: str | None = ".") -> list[dict]:
                             "kind": "finding", "level": f["level"], "code": f.get("code"),
                             "title": f.get("message", ""), "detail": [where] if where else [], "file": where,
                             "base": base})
+    count: dict[str, int] = {}
+    for x in out:
+        count[x["key"]] = count.get(x["key"], 0) + 1
+    seen: dict[str, int] = {}
+    for x in out:  # 同一位置有多筆發現（例如同一行引用了多個不存在的 TC）：只替撞名的加上訊息雜湊，回應紀錄才對得上
+        if count[x["key"]] > 1:
+            base_key = x["key"] + ":" + hashlib.sha1(str(x.get("title")).encode("utf-8")).hexdigest()[:6]
+            seen[base_key] = seen.get(base_key, 0) + 1
+            x["key"] = base_key + (f"#{seen[base_key]}" if seen[base_key] > 1 else "")
     order = {"BLOCKED": 0, "ERROR": 1, "HUMAN": 2, "WARN": 3}
     out.sort(key=lambda x: order.get(x["level"], 9))
     return out

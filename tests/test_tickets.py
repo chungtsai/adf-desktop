@@ -1746,8 +1746,8 @@ class InboxTest(_ApiMixin, TicketsBase):
         r = self.api.inbox()
         items = [x for g in r["groups"] for x in g["items"]]
         self.assertTrue(items)
-        self.assertTrue(all(x["local_path"] == self.proj for x in items if x["project_path"].lower() == "g/p1"), items)
-        self.api._store.remove_project(self.proj)
+        self.assertTrue(all(os.path.realpath(x["local_path"]) == os.path.realpath(self.proj) for x in items if x["project_path"].lower() == "g/p1"), items)
+        self.api._store.remove_project(os.path.realpath(self.proj))  # 專案清單存的是解析過的路徑
         r = self.api.inbox()
         self.assertTrue(all(x["local_path"] is None for g in r["groups"] for x in g["items"]))
 

@@ -106,12 +106,13 @@ class ToolsTest(ServerBase):
         self.assertTrue((self.root / "node").is_dir())
         node_bin = str(self.root / "node" / tools.TOOLS["node"]["bin"][0])
         self.assertIn(node_bin, tools.own_paths())
-        env = {"PATH": os.pathsep.join(["C:\\a", "C:\\b"])}
+        others = [str(self.root / "other-a"), str(self.root / "other-b")]  # 不寫死 C:\，POSIX 的 PATH 以 : 分隔
+        env = {"PATH": os.pathsep.join(others)}
         tools.apply_env(env)
         self.assertEqual(env["PATH"].split(os.pathsep)[0], node_bin)
         tools.apply_env(env)
         self.assertEqual(env["PATH"].split(os.pathsep).count(node_bin), 1)
-        self.assertEqual(env["PATH"].split(os.pathsep)[1:], ["C:\\a", "C:\\b"])
+        self.assertEqual(env["PATH"].split(os.pathsep)[1:], others)
 
     def test_install_tar_bz2_git_env(self):
         self.serve("git", "/git.tar.bz2", self.good_git())
@@ -432,7 +433,7 @@ class ApiToolsTest(ServerBase):
 
     def test_install_error_event(self):
         self.serve("node", "/node.zip", ServerBase.good_node(self), sha256="0" * 64)
-        with mock.patch.object(tools, "missing", return_value=["node"]):
+        with mock.patch.object(tools, "missing", return_value=["node"]), mock.patch("adf_desktop.app._is_windows", return_value=True):
             self.api.tools_install(["node"])
             end = self.wait_end()
         self.assertFalse(end["ok"])
