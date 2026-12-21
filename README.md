@@ -117,7 +117,7 @@ pwsh packaging\build_win.ps1
 - 內嵌 Python：python.org 官方的 Windows embeddable `python-3.12.10-embed-amd64.zip`（3.12 最後一個有 Windows 二進位檔的版本），以固定的 SHA256 核對，快取在 `packaging\.cache\`；`python312._pth` 加入 `Lib\site-packages` 與 `import site`。
 - 套件：`pip install -r requirements.txt --target … --platform win_amd64 --python-version 3.12 --only-binary=:all:` 取得 3.12／win_amd64 的 wheel，不從 `.venv` 複製；只有 sdist 的純 Python 套件（目前是 `proxy-tools`）先用 pip 建成 wheel。不含 pip、setuptools。
 - App 資料夾根目錄的 `adf-desktop.bundled` 是內嵌模式標記（`tools.is_bundled()`）：工作列身分、記錄寫到 `~\.adf-desktop\logs\app.log`、啟動時檢查 Git／Node.js。
-- 安裝程式只裝給目前使用者（`%LOCALAPPDATA%\Programs\ADF Desktop`，不需要管理員權限），捷徑執行 `python\pythonw.exe -s -m adf_desktop`。Inno Setup 沒有內建繁體中文語系檔，安裝精靈是英文。
+- 安裝程式只裝給目前使用者（`%LOCALAPPDATA%\Programs\ADF Desktop`，不需要管理員權限），捷徑執行 `python\pythonw.exe -s -m adf_desktop`。安裝精靈是繁體中文；語系檔 `packaging/languages/ChineseTraditional.isl` 取自 Inno Setup 官方原始碼，需要 Inno Setup 6.5.0 以上。
 - **未簽章**：第一次執行會出現 SmartScreen；正式發佈需要公司的程式碼簽章憑證。
 - 安裝後的 App 也能跑畫面自測：`$env:ADF_DESKTOP_SELFTEST='st.json'; & "$env:LOCALAPPDATA\Programs\ADF Desktop\python\python.exe" -s -m adf_desktop --agent mock`。
 

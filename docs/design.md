@@ -1607,7 +1607,11 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
   5. 安裝後的 python 跑畫面自測（`--agent mock`、不給專案、`ADF_DESKTOP_HOME` 指向暫存）：`console_errors` 與 `dialogs` 都是空的；沒有專案所以專案相關步驟在 `project_last` 停止（預期）。
   6. 實際下載安裝 Node.js 與 Git（`ADF_DESKTOP_TOOLS_DIR` 指向暫存）：`node.exe --version` → v26.15.0、`git.exe --version` → 2.56.1.windows.2、`bash.exe --version` → GNU bash 5.3.20。過程中找到並修正兩個問題：真正的 Git 封存檔含 5 個指向 `/proc` 的 MSYS 符號連結（`dev/fd`、`dev/std*`、`etc/mtab`，改為只略過這 5 個）；解壓後改名被防毒短暫鎖住（`WinError 5`，改為重試最多 30 秒）。這一步用 repo 內修正後的 `tools.py` 搭配安裝後的內嵌 Python 執行。
   7. 解除安裝（`unins000.exe /VERYSILENT /SUPPRESSMSGBOXES`）：結束碼 0；開始功能表捷徑與「應用程式」登錄項目移除，`~\.adf-desktop\` 仍在，沒有動到 `%LOCALAPPDATA%\ADF Desktop\tools\`。App 資料夾只剩 `unins000.exe` 一個檔（解除安裝程式自我刪除沒有成功，可能是防毒短暫鎖住；事後可以直接刪除），手動刪除。
-- **尚未驗證**：含上述兩個修正的安裝程式重新建置後的完整安裝、啟動（建置時記憶體不足被中止，需要重跑 `build_win.ps1`）；從開始功能表實際點捷徑（以相同指令代替）；工作列顯示的身分與圖示；在只有 App 自己裝的 Git 的環境跑 AI 對話；以及上面「沒有驗證、留給之後」各項。
+- **重新打包（2026-12-21）**：
+  - 內容到 13.26，安裝精靈改為繁體中文（語系檔取自 Inno Setup 官方原始碼 commit 6ef3219）。App 資料夾約 395 MB，安裝程式 143.8 MB（150,734,084 bytes）。
+  - 打包後的內嵌 Python 跑畫面自測（範例專案、不含假 GitLab 的議題單流程）：沒有 `error` 與 `console_errors`，`panel`、`bring_to_chat`、`layout` 通過。電腦忙碌時原本的等待上限不夠，這次放寬 4 倍才跑完。
+  - 靜默安裝結束碼 0（這台電腦忙碌，約 8 分鐘）；開始功能表捷徑正確；以捷徑的目標與參數啟動正常。繁中精靈的畫面沒有人工看過。
+- **尚未驗證**：從開始功能表實際點捷徑（以相同指令代替）；工作列顯示的身分與圖示；在只有 App 自己裝的 Git 的環境跑 AI 對話；以及上面「沒有驗證、留給之後」各項。
 
 
 ### 13.14 測試回饋：可更新的報表、大面板、Git 帶入對話、我的待辦與結案、呼叫 ADF Skill（2026-12-16，DRAFT）

@@ -2,7 +2,8 @@
 ;   ISCC.exe /DAppVersion=0.1.0 /DSourceDir=<dist\win\ADF Desktop> /DOutputDir=<dist> packaging\adf-desktop.iss
 ; 只裝給目前使用者（不需要管理員權限、不改系統 PATH）。解除安裝不刪 ~\.adf-desktop\、鑰匙圈與
 ; %LOCALAPPDATA%\ADF Desktop\tools\。
-; 介面語言：Inno Setup 6 沒有內建繁體中文語系檔，安裝精靈用英文；捷徑與選項文字用中文。
+; 介面語言：繁體中文。語系檔 packaging\languages\ChineseTraditional.isl 取自 Inno Setup 官方原始碼
+;   （github.com/jrsoftware/issrc，Files/Languages/ChineseTraditional.isl，commit 6ef3219，適用 6.5.0 以上），加上 UTF-8 BOM。
 ; 本檔需以 UTF-8（含 BOM）儲存。
 
 #ifndef AppVersion
@@ -36,10 +37,11 @@ UninstallDisplayName=ADF Desktop
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+ShowLanguageDialog=no
 CloseApplications=yes
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "zh_TW"; MessagesFile: "languages\ChineseTraditional.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "建立桌面捷徑"; Flags: unchecked
