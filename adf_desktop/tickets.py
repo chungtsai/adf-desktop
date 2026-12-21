@@ -73,6 +73,7 @@ _TYPE_COLORS = {"feature": "#1f78d1", "bug": "#cc3333", "other": "#7f8c8d"}
 _ROLE_COLORS = {"pm": "#8e44ad", "sa": "#16a085", "qa": "#e67e22", "dev": "#2c3e50",
                 "customer": "#c0392b", "sales": "#d35400", "cs": "#b7950b"}
 _BLOCK = re.compile(r"^<!-- adf-desktop:ticket \{.*\} -->$")
+EVENT_RE = re.compile(r"<!-- adf-desktop:event (\{.*\}) -->\s*$")  # 自動回填的留言最後一行（設計 13.21）
 
 
 def _pid(pid: str) -> str:
@@ -779,9 +780,15 @@ def detail(base: str, token: str, pid: str, iid: int) -> dict:
             "author": _person(issue.get("author")), "updated_at": issue.get("updated_at", ""),
             "anomaly": anomaly, "open_closed": state != "closed" and status in ("closed", "rejected"),
             "actions": [{"id": a, "name": ACTIONS[a]["name"], "comment": ACTIONS[a]["comment"]} for a in acts],
-            "notes": [{"author": _person(n.get("author")), "body": n.get("body", ""),
+            "notes": [{"author": _person(n.get("author")), "body": EVENT_RE.sub("", n.get("body", "")).rstrip(),
                        "created_at": n.get("created_at", "")}
-                      for n in notes if isinstance(n, dict) and not n.get("system")]}
+                      for n in notes if isinstance(n, dict) and not n.get("system")],
+            "last_sync": _last_sync([n for n in notes if isinstance(n, dict) and not n.get("system")])}
+
+
+def _last_sync(notes: list[dict]) -> dict | None:
+    from . import ticket_sync  # 延後匯入：ticket_sync 也匯入本模組
+    return ticket_sync.last_sync(notes)
 
 
 

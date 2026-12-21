@@ -22,7 +22,7 @@ from pathlib import Path
 
 import webview
 
-from . import assist, auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, stats, tickets, tools, updater, versions
+from . import assist, auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, stats, ticket_sync, tickets, tools, updater, versions
 from .agents import AgentRunner, make_agent, oneshot
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from . import config
@@ -51,6 +51,7 @@ class Api:
         self._lock = threading.Lock()
         self._auth: dict[str, dict] = {}
         self._reports: dict[str, dict] = {}
+        self._sync_fetched: dict[str, float] = {}  # 路徑 -> 上次為了回填進度 git fetch 的時間（設計 13.21）
         self._git_cache: dict[tuple, dict] = {}
         self._updating: dict[str, str] = {}  # 專案路徑 → 更新工作 id（更新期間停用送出）
         self._tools_busy = False  # 正在下載安裝 Git／Node.js（同時只允許一個）
@@ -959,6 +960,114 @@ class Api:
         if not isinstance(seen_updated_at, str):
             return self._ticket_bad("參數不正確")
         return self._ticket_item(path, lambda b, t, p: tickets.clean_labels(b, t, p, n, seen_updated_at))
+
+    # ---- 議題單自動回填進度（設計 13.21）----
+    SYNC_FETCH_SECS = 300
+
+    def _sync_file(self) -> Path:
+        return config.app_dir() / "ticket-sync.json"
+
+    def _sync_skipped(self, base: str, pid: str) -> list[str]:
+        d = config.load_json(self._sync_file(), {})
+        v = d.get(f"{base}|{pid}") if isinstance(d, dict) else None
+        return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+    def _sync_gate(self, path: str) -> str | None:
+        """能不能回填：本機要與 GitLab 同步（目前分支有上游、不落後；fetch 5 分鐘內最多一次）。不能時回原因。"""
+        if not gitops.is_repo(path):
+            return ticket_sync.NOT_SYNCED_MSG
+        last = self._sync_fetched.get(path)
+        if last is None or time.monotonic() - last > self.SYNC_FETCH_SECS:
+            if not self._git_call(path, gitops.fetch).get("ok"):
+                return ticket_sync.NOT_SYNCED_MSG
+            self._sync_fetched[path] = time.monotonic()
+        st = gitops.status(path)
+        if st.get("error") or st.get("detached") or not st.get("upstream") or st.get("behind"):
+            return ticket_sync.NOT_SYNCED_MSG
+        return None
+
+    def _sync_entries(self, path: str, base: str, token: str, pid: str, fresh: bool) -> tuple[dict, str | None]:
+        mods, problem = self._local_modules(path, fresh)
+        if not mods:
+            return {}, problem
+        prefix = ""
+        if tickets.wi_needs_prefix(mods):
+            try:
+                prefix = tickets.read_config(base, token, pid)["config"].get("ticket_prefix") or ""
+            except gitlab.GitLabError as e:
+                if e.kind == "unauthorized":
+                    raise
+        return ticket_sync.entries_by_ticket(mods, prefix), None
+
+    @staticmethod
+    def _sync_view(p: dict) -> dict:
+        return {"iid": p["iid"], "title": p.get("title", ""), "updated_at": p["updated_at"],
+                "events": [{"id": e["id"], "kind": e["kind"], "text": e["text"], "note": e["write_note"]} for e in p["events"]],
+                "status": ({"id": p["status"]["id"], "text": p["status"]["text"]} if p["status"] else None)}
+
+    def ticket_sync_check(self, path: str, fresh: bool = False) -> dict:
+        """依本機 ADF 報告算出可回填的進度；模式 preview 回清單，auto 直接寫入（設計 13.21）。"""
+        mode = self._store.settings.get("ticket_sync")
+        mode = mode if mode in ticket_sync.MODES else ticket_sync.DEFAULT_MODE
+        if mode == "off" or not isinstance(path, str) or path.startswith("gitlab:"):
+            return {"ok": True, "state": "off", "mode": mode}
+
+        def run(base, token, pid):
+            by_iid, problem = self._sync_entries(path, base, token, pid, fresh is True)
+            if not by_iid:
+                return {"ok": True, "state": "none", "mode": mode, "reason": problem}
+            why = self._sync_gate(path)
+            if why:
+                return {"ok": True, "state": "blocked", "mode": mode, "reason": why}
+            plans, errors = ticket_sync.collect(base, token, pid, by_iid, APP_VERSION, self._sync_skipped(base, pid))
+            if mode == "preview" or not plans:
+                return {"ok": True, "state": "preview" if plans else "none", "mode": mode,
+                        "items": [self._sync_view(p) for p in plans], "errors": errors}
+            applied, failed = [], list(errors)
+            for p in plans:
+                r = ticket_sync.write(base, token, pid, p["iid"], by_iid[p["iid"]], None, p["updated_at"], APP_VERSION)
+                (applied if r.get("ok") else failed).append(
+                    {**self._sync_view(p), "error": r.get("error")} if not r.get("ok") else self._sync_view(p))
+            return {"ok": True, "state": "applied", "mode": mode, "items": applied, "errors": [
+                {"iid": f["iid"], "error": f.get("error") or "回填失敗"} for f in failed]}
+        return self._ticket(path, run)
+
+    def ticket_sync_apply(self, path: str, items) -> dict:
+        """items：[{iid, ids, seen_updated_at}]；只寫勾選的事件。"""
+        if not isinstance(items, list) or not all(isinstance(i, dict) and self._ticket_iid(i.get("iid")) is not None
+                                                  and isinstance(i.get("ids"), list) and isinstance(i.get("seen_updated_at"), str)
+                                                  for i in items):
+            return self._ticket_bad("參數不正確")
+
+        def run(base, token, pid):
+            by_iid, _problem = self._sync_entries(path, base, token, pid, False)
+            results = []
+            for i in items:
+                iid = self._ticket_iid(i["iid"])
+                if iid not in by_iid:
+                    results.append({"iid": iid, "ok": False, "error": "本機已經沒有這張單對應的 Work Item", "written": []})
+                    continue
+                r = ticket_sync.write(base, token, pid, iid, by_iid[iid], [x for x in i["ids"] if isinstance(x, str)],
+                                      i["seen_updated_at"], APP_VERSION)
+                results.append({"iid": iid, **r})
+            return {"ok": True, "results": results}
+        return self._ticket(path, run)
+
+    def ticket_sync_skip(self, path: str, ids) -> dict:
+        """「這次略過」：事件 id 記在本機，之後不再提示（有新的事件才會再出現）。"""
+        if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+            return self._ticket_bad("參數不正確")
+
+        def run(base, token, pid):
+            f = self._sync_file()
+            d = config.load_json(f, {})
+            d = d if isinstance(d, dict) else {}
+            key = f"{base}|{pid}"
+            cur = [x for x in d.get(key, []) if isinstance(x, str)] if isinstance(d.get(key), list) else []
+            d[key] = (cur + [x for x in ids if x not in cur])[-500:]
+            config.save_json(f, d)
+            return {"ok": True}
+        return self._ticket(path, run)
 
     def ticket_members(self, path: str, query: str = "") -> dict:
         if not isinstance(query, str):

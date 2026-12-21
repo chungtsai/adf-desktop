@@ -181,6 +181,10 @@ def summarize(data: dict) -> dict:
             "verdict": gate.get("verdict"), "verdict_text": VERDICT_TEXT.get(gate.get("verdict"), gate.get("verdict")),
             "next": (m.get("next") or {}).get("skill"), "next_reason": (m.get("next") or {}).get("reason"),
             "summary": m.get("summary") or {},
+            # 給議題單回填進度用（設計 13.21）：需要人處理或被阻擋的 Gate、Blocker
+            "gates": [{"id": g.get("id"), "name": g.get("name", ""), "state": g.get("state")}
+                      for g in gate.get("gates") or [] if isinstance(g, dict) and g.get("state") in ("HUMAN", "BLOCKED")],
+            "blockers": [b if isinstance(b, str) else json.dumps(b, ensure_ascii=False) for b in m.get("blockers") or []],
         })
     return {"totals": data.get("totals", {}), "generated_at": data.get("generated_at"), "modules": modules}
 

@@ -161,6 +161,7 @@ DEFAULT_SETTINGS = {
     "workspace": str(Path.home() / "ADF-projects"),
     "show_prerelease": False,  # ADF 版本檢查是否列入測試版（-beta／-rc）
     "gitlab_url": "",  # GitLab 位址（環境變數 ADF_DESKTOP_GITLAB_URL 優先），見 gitlab.py
+    "ticket_sync": "preview",  # 議題單進度回填：preview（每次先給我看）／auto／off，見 ticket_sync.py
     "panel_width": 390,  # 右側面板寬度（像素），存入時限制在 PANEL_W_MIN～PANEL_W_MAX
 }
 PANEL_W_MIN, PANEL_W_MAX = 320, 2000
@@ -195,6 +196,8 @@ class Store:
                         v = max(PANEL_W_MIN, min(PANEL_W_MAX, int(v)))
                     except (TypeError, ValueError):
                         continue
+                if k == "ticket_sync" and v not in ("preview", "auto", "off"):
+                    continue
                 if k in DEFAULT_SETTINGS:
                     self.settings[k] = v
             save_json(self.dir / "settings.json", self.settings)

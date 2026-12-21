@@ -23,6 +23,7 @@
     <label>我的角色<select id="role"></select></label>
     <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交、安裝套件、送資料到網路、讀帳密等）一律會問；git push、刪除整個資料夾等一律拒絕。">AI 操作授權<select id="approval"></select></label>
     <div class="mute small" id="approvalHint"></div>
+    <label title="本機 ADF 的進度（對應的 Work Item、階段推進、等待、完成）要不要寫回 GitLab 的議題單。只在開議題單看板、重新整理、進度頁更新後檢查；留言與狀態都用固定範本，不經 AI。">議題單進度回填<select id="tkSyncMode"><option value="preview">每次先給我看</option><option value="auto">自動回填</option><option value="off">關閉</option></select></label>
     <div class="gl-side" id="glSide" hidden></div>
     <div class="env" id="env"></div>
   </div>

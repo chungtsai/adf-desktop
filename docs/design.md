@@ -1947,7 +1947,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 - **測試**：`tests.test_tickets` 新增 `StartTest` 10、`ApiStartTest` 3、`InboxTest.test_local_path_for_items`；`tests.test_core` 的 `test_acp_skill_text` 加議題單接在說明後的轉換；畫面自測 `steps.ticket_actions` 的 `ai_*`（預選、忙碌提示、衝突帶回、輸入框說明、資料區塊在說明之後、看板移到處理中、GitLab 上的標籤與留言）與 `steps.my_todos.local_open` 通過，五個步驟全部 pass，`console_errors`、`dialogs` 為空。
 - **沒有驗證**：內網 GitLab 實機；真實 `adf-develop` 收到說明與資料區塊後的行為（是否照 `#n` 開頭命名、glossary 確認流程）。
 
-### 13.21 議題單：自動回填進度（2026-12-18，DRAFT，暫緩：使用者決定先跳過）
+### 13.21 議題單：自動回填進度（2026-12-18，已確認 2026-12-22）
 
 **目的**：13.7.4「自動回填」的實作（盤點清單第 3 項）：App 依本機 ADF 報告看到的 Work Item 對應與階段進度，用範本寫回 GitLab（結構區塊、留言、狀態標籤），讓 PM、提出人不必問工程師就知道單走到哪。13.19 只「看出」對應、13.20 只在按「開始處理」時寫一次，這一段補上之後的進度。
 
@@ -1957,7 +1957,9 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 2. **個人設定三選一**：「自動回填」／「每次先給我看」／「關閉」，本版就做「每次先給我看」。
 3. **clone 同步檢查**：`git fetch` 每個專案 5 分鐘內最多一次，之後比對目前分支是否落後上游；fetch 失敗就不回填。
 
-**與 13.7.4 的差異（需確認）**：
+**差異確認（2026-12-22，使用者逐項回答）**：差異 1～5 全部照草案採用（預設「每次先給我看」、只寫留言與結構區塊 `work_items`、事件 `id` 含 Module、符合結案條件就改「待驗收」、`confirmed` 自動推到處理中）。
+
+**與 13.7.4 的差異**：
 
 1. **個人設定預設「每次先給我看」**（13.7.4 沒寫預設）：內網 GitLab 尚未實機驗證，先讓人看過再寫；確認穩定後再考慮預設改「自動回填」。
 2. **不更新說明中的進度表**：進度只寫在留言（GitLab 會通知訂閱者，也留下時間），說明只改結構區塊的 `work_items`。避免 App 頻繁改說明、和人在網頁上編輯說明互相衝突。
@@ -1997,6 +1999,21 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 **本段不做**：背景定時檢查；說明中的進度表；`adf-loop::` 與 heartbeat（第 6 項）；提出人的「確認完成」按鈕之外的驗收流程（沿用 13.12）；跨專案（只看本機開啟的專案）；逐筆列出 commit（GitLab 的 `Refs #128` 已處理）。
 
 **測試**：`tests.test_tickets` 加 `SyncPlanTest`（對應、階段推進與跨多階段、只往前、等待／阻擋／恢復、多個 Module 全部完成才 `done`、`new`／`done` 等狀態不回填、`confirmed` 推到處理中、舊 `work_item` 字串轉換、範本不含路徑）、`SyncWriteTest`（已有事件不寫、寫後重複時刪除自己那則、衝突略過、403 略過、結構區塊只改 `work_items`）、`SyncGateTest`（fetch 5 分鐘節流、落後／沒有上游／fetch 失敗不回填、設定關閉不呼叫 GitLab）；畫面自測 `steps.tickets` 加 `sync_*`（預覽列出、取消勾選、回填後 GitLab 上的留言與標籤、略過後不再提示、最後同步）。
+
+#### 13.21.1 實作狀態（2026-12-22）
+
+- **已實作**：
+  - `adf_desktop/ticket_sync.py`（新）：`entries_by_ticket`（本機報告 → 每張單對應的 Module）、`plan`（純函式，算出該寫的事件與狀態變更）、`parse_events`、`work_items_of`（舊 `work_item` 字串轉換）、`note_text`、`collect`、`write`（結構區塊只改 `work_items`、一次 `PUT`、留言、寫後去重）、`last_sync`。
+  - `project.summarize` 的 Module 多 `gates`（HUMAN／BLOCKED 的 Gate）與 `blockers`。
+  - `app.py`：`ticket_sync_check`（`preview` 回清單、`auto` 直接寫入）、`ticket_sync_apply`（只寫勾選的事件）、`ticket_sync_skip`（事件 id 記在 `~/.adf-desktop/ticket-sync.json`，依 GitLab 主機與專案）；同步檢查 `_sync_gate`（fetch 5 分鐘內最多一次、有上游、不落後）。設定 `ticket_sync`（`preview` 預設／`auto`／`off`）。
+  - UI：左側設定「議題單進度回填」、看板上方的回填提示（查看、勾選、回填、這次略過）、進度頁的提示、詳細視窗的「最後同步」，留言顯示時不帶事件標記。
+- **實作時補的細節**：
+  - 事件標記的 JSON 多一個 `stage`（記錄當時的階段），「只往前」以它為準；同一個 Work Item 的紀錄用完整比對（`WI-1` 不影響 `WI-10`）。
+  - 所有階段完成時不另寫階段推進，由「完成」「等待 Human」事件表達。
+  - 狀態變更也是可勾選的一項；全部取消勾選就什麼都不寫。
+  - 回填前再讀一次單與留言重算，`updated_at` 與預覽時不同就回 `conflict`、不寫。
+- **測試**：`tests/test_ticket_sync.py` 42 項全部通過（`entries_by_ticket`、`plan` 各事件與不回填的狀態、事件標記解析與偽造、`write`、重複事件只留最小、衝突、403、401、API 預覽／套用／略過／自動／關閉）。假 GitLab 補上 `DELETE` 留言。其餘測試與開工前相同：8 項失敗都是這台 macOS 上本來就有的（路徑 `/private`、Windows 專用等），與本段無關。
+- **尚未做**：畫面自測的 `sync_*` 步驟（需要 Windows＋WebView2 才能跑）；實機（內網 GitLab、Reporter 權限）驗證。
 
 ### 13.22 議題單：互斥標籤自動清理（2026-12-18，已確認）
 

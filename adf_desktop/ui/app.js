@@ -12,7 +12,7 @@ async function init() {
   S = await api().init_state();
   showEnv();
   for (const [k, v] of Object.entries(S.roles)) $('role').add(new Option(v, k));
-  fillApproval(); applyPanelWidth(S.settings.panel_width);
+  fillApproval(); applyPanelWidth(S.settings.panel_width); $('tkSyncMode').value = S.settings.ticket_sync || 'preview';
   $('role').value = S.settings.role; $('userName').value = S.settings.user_name || '';
   markNeedName();
   fillAgents();
@@ -530,6 +530,7 @@ async function loadStatus(quiet) {
     <div class="sum"><div><b>${t.percent ?? '—'}%</b><small>整體完成</small></div><div><b>${t.modules}</b><small>Module</small></div>
       <div><b style="color:var(--bad)">${v.BLOCKED || 0}</b><small>被阻擋</small></div><div><b style="color:var(--warn)">${v.HUMAN_REQUIRED || 0}</b><small>待人確認</small></div><div><b style="color:var(--ok)">${v.READY || 0}</b><small>可結案</small></div></div>
     <div id="projLast" class="last mute"></div>
+    <div id="syncHint" class="tk-sync" hidden></div>
     <div class="btnrow"><button id="rpIn">開啟完整報表</button><button id="rpOut">用瀏覽器開啟</button><button id="rpRe">重新整理</button></div>
     <div class="query">
       <input id="qText" placeholder="搜尋 Module ID、名稱或工作標題" value="${esc(f.q)}">
@@ -547,7 +548,18 @@ async function loadStatus(quiet) {
   const bind = (id, k, ev = 'onchange') => { $(id)[ev] = () => { f[k] = $(id).value; renderMods(); }; };
   bind('qText', 'q', 'oninput'); bind('qCur', 'cur'); bind('qDone', 'done'); bind('qVerdict', 'verdict'); bind('qSort', 'sort');
   $('rpIn').onclick = () => openReport(false); $('rpOut').onclick = () => openReport(true); $('rpRe').onclick = () => loadStatus();
-  renderMods(); renderIssues(); loadActivity(path); renderVersion(path); loadVersion(path);
+  renderMods(); renderIssues(); loadActivity(path); renderVersion(path); loadVersion(path); syncHint(path);
+}
+async function syncHint(path) {  // 進度更新後也檢查一次可回填的議題單進度（設計 13.21）
+  let r; try { r = await api().ticket_sync_check(path, false); } catch (e) { return; }
+  const box = $('syncHint'); if (path !== current || !box || r.error) return;
+  const n = (r.items || []).reduce((a, it) => a + it.events.length + (it.status ? 1 : 0), 0);
+  if (r.state === 'applied' && n) { box.hidden = false; box.textContent = `已回填 ${n} 項進度到 GitLab 議題單`; }
+  else if (r.state === 'preview' && n) {
+    box.hidden = false; box.textContent = `有 ${n} 項進度可回填 GitLab 議題單`;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'link'; b.textContent = '到議題單查看';
+    b.onclick = () => { showTab('tickets'); if (TK.ctx && TK.path === current) tkSyncCheck(false); }; box.append(b);
+  } else box.hidden = true;
 }
 
 async function loadActivity(path) {
@@ -1910,6 +1922,10 @@ document.addEventListener('click', ev => { const t = ev.target.closest('.term');
 $('gSearch').oninput = renderGlossary;
 $('form').onsubmit = ev => { ev.preventDefault(); const v = $('input').value; if (v.trim() && !chats[current]?.busy) { $('input').value = ''; send(v); } };
 $('input').onkeydown = ev => { if (skillKey(ev)) return; if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); $('form').requestSubmit(); } };
+$('tkSyncMode').onchange = async () => {
+  await saveSettings({ticket_sync: $('tkSyncMode').value});
+  if (TK.ctx && TK.path === current) tkSyncCheck(false); else $('tkSyncMode').value = S.settings.ticket_sync || 'preview';
+};
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
 $('role').onchange = async () => {
   await saveSettings({role: $('role').value}); fillStyles(); fillApproval();
@@ -2342,6 +2358,7 @@ function tkShell(box) {
   const q = tkEl('input'); q.id = 'tkQ'; q.placeholder = '搜尋單號、標題、提出人'; q.value = TK.q; q.oninput = () => { TK.q = q.value; tkRender(); };
   fl.append(sel, q); box.append(fl);
   const note = tkEl('div', 'tk-note'); note.id = 'tkNote'; note.hidden = true; box.append(note);
+  const sync = tkEl('div', 'tk-sync'); sync.id = 'tkSync'; sync.hidden = true; box.append(sync);
   const bar = tkEl('div', 'tk-batch'); bar.id = 'tkBatch'; bar.hidden = true; box.append(bar);
   const b = tkEl('div', 'tk-board'); b.id = 'tkBoard'; box.append(b);
 }
@@ -2353,7 +2370,71 @@ async function tkBoard(seq, fresh) {  // fresh：重新產生本機 ADF 報告�
   if (seq !== TK.seq || path !== TK.path || !$('tkBoard')) return;
   $('tkRe').disabled = false; $('tkRe').textContent = '重新整理';
   if (r.error) { TK.data = null; tkProblem($('tkBoard'), r); return; }
-  TK.data = r; tkRender();
+  TK.data = r; tkRender(); tkSyncCheck(!!fresh);
+}
+// ---- 議題單進度回填（設計 13.21）----
+const TKS = {seq: 0, picked: new Map(), open: false, data: null, errs: [], hold: false};  // errs：回填失敗的訊息，重讀看板後仍顯示一次
+function tkSyncLines(it) {  // 一張單要寫的事件：[{id, text}]（狀態變更放最後）
+  return [...it.events.map(e => ({id: e.id, text: e.text})), ...(it.status ? [{id: it.status.id, text: it.status.text}] : [])];
+}
+async function tkSyncCheck(fresh) {
+  const path = TK.path, seq = ++TKS.seq; if (!path) return;
+  const hold = TKS.hold; TKS.hold = false; if (!hold) TKS.errs = [];
+  let r; try { r = await api().ticket_sync_check(path, !!fresh); } catch (e) { return; }
+  if (seq !== TKS.seq || path !== TK.path || !$('tkSync')) return;  // 檢查失敗不打擾看板（看板自己會顯示連線問題）
+  TKS.data = r.error ? null : r;
+  TKS.picked = new Map(); for (const it of r.items || []) TKS.picked.set(it.iid, new Set(tkSyncLines(it).map(x => x.id)));
+  tkSyncRender();
+}
+function tkSyncRender() {
+  const box = $('tkSync'); if (!box) return; box.innerHTML = ''; box.className = 'tk-sync'; box.hidden = true;
+  const r = TKS.data; if (!r) return;
+  const warn = (text) => { box.className = 'tk-sync warn'; box.hidden = false; box.append(tkEl('div', '', text)); };
+  if (r.state === 'blocked') { if (r.reason) warn(r.reason); return; }
+  const items = r.items || [], errs = r.errors || [];
+  const n = items.reduce((a, it) => a + tkSyncLines(it).length, 0);
+  if (r.state === 'applied') {
+    box.hidden = false; box.append(tkEl('div', '', `已回填 ${n} 項進度`));
+    if (n || errs.length) box.append(tkBtn(TKS.open ? '收起' : '查看', () => { TKS.open = !TKS.open; tkSyncRender(); }, 'link'));
+    if (TKS.open) tkSyncList(box, items, false);
+  } else if (r.state === 'preview' && items.length) {
+    box.hidden = false; box.append(tkEl('div', '', `有 ${n} 項進度可回填 GitLab`));
+    box.append(tkBtn(TKS.open ? '收起' : '查看', () => { TKS.open = !TKS.open; tkSyncRender(); }, 'link'));
+    if (TKS.open) tkSyncList(box, items, true);
+  }
+  for (const e of errs) { box.hidden = false; box.append(tkEl('div', 'err', '⚠ ' + (e.error || `#${e.iid} 回填失敗`))); }
+  for (const m of TKS.errs) { box.hidden = false; box.append(tkEl('div', 'err', '⚠ ' + m)); }
+}
+function tkSyncList(box, items, pickable) {
+  for (const it of items) {
+    box.append(tkEl('div', 'tk-sync-t', `${tkNo(it.iid, TK.ctx)} ${it.title || ''}`));
+    const set = TKS.picked.get(it.iid);
+    for (const x of tkSyncLines(it)) {
+      const l = tkEl('label'); const c = document.createElement('input'); c.type = 'checkbox'; c.checked = !pickable || !!set?.has(x.id); c.disabled = !pickable;
+      c.onchange = () => { c.checked ? set.add(x.id) : set.delete(x.id); tkSyncBtns(); };
+      l.append(c, tkEl('span', '', x.text)); if (pickable) box.append(l); else box.append(tkEl('div', 'mute', '・' + x.text));
+    }
+  }
+  if (!pickable) return;
+  const row = tkEl('div', 'btnrow'); row.id = 'tkSyncRow';
+  const go = tkBtn('回填', tkSyncApply, 'primary'); go.id = 'tkSyncGo';
+  row.append(go, tkBtn('這次略過', tkSyncSkip)); box.append(row); tkSyncBtns();
+}
+function tkSyncBtns() { const g = $('tkSyncGo'); if (g) g.disabled = ![...TKS.picked.values()].some(s => s.size); }
+async function tkSyncApply() {
+  const path = TK.path, items = (TKS.data?.items || []).map(it => ({iid: it.iid, ids: [...(TKS.picked.get(it.iid) || [])], seen_updated_at: it.updated_at})).filter(x => x.ids.length);
+  if (!items.length) return;
+  $('tkSyncGo').disabled = true; $('tkSyncGo').textContent = '回填中…';
+  let r; try { r = await api().ticket_sync_apply(path, items); } catch (e) { r = {error: `${e}`}; }
+  if (path !== TK.path) return;
+  const bad = r.error ? [r.error] : (r.results || []).filter(x => !x.ok).map(x => x.error || `#${x.iid} 回填失敗`);
+  TKS.errs = bad; TKS.hold = true;
+  await tkBoard(null, false);  // 重讀看板並再檢查一次；失敗訊息保留顯示
+}
+async function tkSyncSkip() {
+  const path = TK.path, ids = (TKS.data?.items || []).flatMap(it => tkSyncLines(it).map(x => x.id));
+  try { await api().ticket_sync_skip(path, ids); } catch (e) { /* 略過失敗只是下次再提示 */ }
+  TKS.data = null; tkSyncRender();
 }
 function tkNote(lines, link) {  // 頁面上方的訊息列：每項一行；link = {text, fn}
   const n = $('tkNote'); if (!n) return;
@@ -3121,6 +3202,7 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   tkMarkdown($('tkdBody'), r.description, web);
   if (!r.description) $('tkdBody').append(tkEl('p', 'mute', '（沒有說明）'));
   const notes = $('tkdNotes'); notes.append(tkEl('h4', '', `留言（${(r.notes || []).length}）`));
+  if (r.last_sync) notes.append(tkEl('div', 'mute', `最後同步：${fmtTime(r.last_sync.at)}，${r.last_sync.author || '未知'}的 App`));
   for (const n of r.notes || []) {
     const d = tkEl('div', 'tk-note-i'); d.append(tkEl('div', 'mute', `${n.author || '未知'}・${fmtTime(n.created_at)}`));
     const b = tkEl('div', 'tk-nb'); tkMarkdown(b, n.body, web); d.append(b); notes.append(d);

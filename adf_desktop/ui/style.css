@@ -639,3 +639,11 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .ts-tip { position:fixed; z-index:20; background:#1d2430; color:#fff; font-size:12px; padding:5px 8px; border-radius:6px; pointer-events:none; white-space:nowrap; }
 .ts-tip[hidden] { display:none; }
 .ts-wide { overflow-x:auto; }
+
+.tk-sync { font-size:12px; background:#f3faf3; border:1px solid #b5dbb5; border-radius:8px; padding:6px 10px; margin-bottom:8px; overflow-wrap:anywhere; }
+.tk-sync[hidden] { display:none; }
+.tk-sync.warn { background:#fff8e6; border-color:#e8d08a; }
+.tk-sync-t { margin:6px 0 2px; font-weight:600; }
+.tk-sync label { display:flex; gap:6px; align-items:flex-start; margin:2px 0; }
+.tk-sync .btnrow { margin-top:6px; }
+.tk-sync .err { color:var(--bad); }

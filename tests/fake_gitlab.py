@@ -308,6 +308,22 @@ class FakeGitLab:
                     body = {}
                 self._project_api("PUT", u, q, body, tok)
 
+            def do_DELETE(self):
+                u = urlparse(self.path)
+                tok = self.headers.get("PRIVATE-TOKEN")
+                fake.requests.append(Request("DELETE", u.path, u.query, tok, self.headers.get("Authorization")))
+                if tok != fake.token:
+                    return self._send(401, {"message": "401 Unauthorized"})
+                m = re.fullmatch(r"/api/v4/projects/([^/]+)/issues/(\d+)/notes/(\d+)", u.path)
+                if not m:
+                    return self._send(404, {"message": "404 Not Found"})
+                notes = fake.notes.get(int(m.group(2)), [])
+                for n in notes:
+                    if n["id"] == int(m.group(3)):
+                        notes.remove(n)
+                        return self._send(204, None)
+                return self._send(404, {"message": "404 Not found"})
+
             def do_GET(self):
                 u = urlparse(self.path)
                 q = parse_qs(u.query)
