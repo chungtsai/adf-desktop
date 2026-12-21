@@ -1626,5 +1626,6 @@ def _layout(w) -> dict:
         w.evaluate_js("document.getElementById('updDlg').close(); loadVersion(current)")
         time.sleep(0.3)
         out[str(width)] = {"inner_width": res[0]["width"], "overflow": sorted({b for x in res for b in x["bad"]})}
+    out["pass"] = not any(v["overflow"] for v in out.values())
     w.resize(1360, 860)
     return out

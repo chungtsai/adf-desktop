@@ -136,7 +136,7 @@ section#panel { background:var(--panel); display:flex; flex-direction:column; }
 .tag { font-size:11px; padding:1px 7px; border-radius:4px; color:#fff; white-space:nowrap; }
 .tag.gray { background:#8a93a2; }
 .BLOCKED, .ERROR { background:var(--bad); } .READY { background:var(--ok); } .HUMAN_REQUIRED, .HUMAN { background:var(--warn); } .FATAL { background:#555; } .WARN { background:#b7791f; }
-.issue { border:1px solid var(--line); border-radius:9px; padding:9px 11px; margin-bottom:9px; }
+.issue { border:1px solid var(--line); border-radius:9px; padding:9px 11px; margin-bottom:9px; overflow-wrap:anywhere; }
 .issue .meta { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:12px; color:var(--mute); }
 .issue .t { font-weight:600; margin:3px 0; }
 .issue ul { margin:2px 0 6px; padding-left:1.2em; font-size:12px; color:#3b4352; }
