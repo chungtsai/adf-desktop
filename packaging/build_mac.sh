@@ -32,12 +32,12 @@ fail() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = "Darwin" ] || fail "只能在 macOS 上打包"
 [ "$(uname -m)" = "arm64" ] || fail "目前只支援 Apple Silicon（arm64）"
 SITE_SRC="$VENV/lib/python$PY_VER/site-packages"
-[ -d "$SITE_SRC" ] || fail "找不到 $SITE_SRC；請先建立 .venv 並安裝 requirements.txt"
+[ -d "$SITE_SRC" ] || fail "找不到 ${SITE_SRC}；請先建立 .venv 並安裝 requirements.txt"
 for pkg in webview claude_agent_sdk objc keyring; do
-  [ -d "$SITE_SRC/$pkg" ] || fail ".venv 中沒有 $pkg；請先執行 .venv/bin/pip install -r requirements.txt"
+  [ -d "$SITE_SRC/$pkg" ] || fail ".venv 中沒有 ${pkg}；請先執行 .venv/bin/pip install -r requirements.txt"
 done
 
-say "取得內嵌用的 Python（$PY_TAR）"
+say "取得內嵌用的 Python（${PY_TAR}）"
 mkdir -p "$CACHE"
 if [ ! -f "$CACHE/$PY_TAR" ]; then
   curl -fSL --retry 2 -o "$CACHE/$PY_TAR.part" "$PY_URL"
@@ -59,7 +59,7 @@ rm -rf "$PY/include" "$PY/share" "$PY/lib/pkgconfig" \
 rm -f "$PY/bin/"{2to3*,idle3*,pip*,pydoc3*,python3*-config}
 rm -rf "$PY/lib/"libtcl* "$PY/lib/"libtk* "$PY/lib/"tcl* "$PY/lib/"tk* "$PY/lib/"itcl* "$PY/lib/"thread*
 
-say "複製套件（來源：$SITE_SRC）"
+say "複製套件（來源：${SITE_SRC}）"
 SITE="$PY/lib/python$PY_VER/site-packages"
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude 'pip/' --exclude 'pip-*.dist-info/' \
   --exclude 'setuptools/' --exclude 'setuptools-*.dist-info/' --exclude '_distutils_hack/' --exclude 'distutils-precedence.pth' \
@@ -70,7 +70,7 @@ rsync -a --exclude '__pycache__' --exclude '*.pyc' "$ROOT/adf_desktop" "$SITE/"
 cp "$PY/bin/python$PY_VER" "$APP/Contents/MacOS/adf-desktop-python"
 
 VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
-say "寫入 Info.plist 與啟動器（版本 $VERSION）"
+say "寫入 Info.plist 與啟動器（版本 ${VERSION}）"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -143,7 +143,7 @@ if [ "$INSTALL" = 1 ]; then
   fi
   ditto "$APP" "$DEST"
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST" || true
-  echo "  完成。可以從 Launchpad、Spotlight 或 Finder 的「應用程式」開啟 $APP_NAME。"
+  echo "  完成。可以從 Launchpad、Spotlight 或 Finder 的「應用程式」開啟 ${APP_NAME}。"
 fi
 echo
 echo "完成：$APP"
