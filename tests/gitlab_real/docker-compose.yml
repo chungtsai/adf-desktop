@@ -1,0 +1,37 @@
+# 本機實機驗證用的 GitLab（與內網相同版本 19.5.8 CE）。只綁 127.0.0.1，不對外。
+name: adf-gitlab
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:19.5.8-ce.0
+    container_name: adf-gitlab
+    hostname: localhost
+    restart: "no"
+    shm_size: 256m
+    mem_limit: 3g          # 超過時只影響這個容器，不拖累同一台 Docker 的其他容器
+    memswap_limit: 3584m
+    ports:
+      - "127.0.0.1:8443:8443"
+    environment:
+      GITLAB_ROOT_PASSWORD: ${GITLAB_ROOT_PASSWORD:?請先執行 up.sh}
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'https://localhost:8443'
+        letsencrypt['enable'] = false
+        nginx['ssl_certificate'] = '/etc/adf-ssl/server.crt'
+        nginx['ssl_certificate_key'] = '/etc/adf-ssl/server.key'
+        puma['worker_processes'] = 0
+        sidekiq['concurrency'] = 5
+        postgresql['shared_buffers'] = '128MB'
+        prometheus_monitoring['enable'] = false
+        gitlab_kas['enable'] = false
+        registry['enable'] = false
+        gitlab_rails['usage_ping_enabled'] = false
+        gitlab_rails['env'] = { 'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000' }
+    volumes:
+      - config:/etc/gitlab
+      - logs:/var/log/gitlab
+      - data:/var/opt/gitlab
+      - ./.local/ssl:/etc/adf-ssl:ro
+volumes:
+  config:
+  logs:
+  data:

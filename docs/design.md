@@ -1175,9 +1175,9 @@ PoC 期間的發現：
 **實作前驗證**（在公司內網 GitLab 實際操作確認，結果寫回本節）：
 
 1. ~~GitLab 版本，以及 `GET /personal_access_tokens/self` 是否可用~~ **已確認（2026-12-10）**：內網 GitLab 19.5.8，`enterprise: false`（免費版，與第 8 項的決定一致）；`/personal_access_tokens/self`（15.5 起）可用，不需要 `GET /user` 的備用路線。
-2. 建立專案標籤所需的最低角色。
-3. 修改別人建立的 Issue 說明（設定用 Issue、補充內容）所需的最低角色；PM、SA 的帳號是否足夠。
-4. 機密 Issue 對各角色的實際可見範圍。
+2. ~~建立專案標籤所需的最低角色~~ **已確認（2026-12-22，本機容器）**：Reporter 可以，Guest 不行。
+3. ~~修改別人建立的 Issue 說明（設定用 Issue、補充內容）所需的最低角色；PM、SA 的帳號是否足夠~~ **已確認（同上）**：Reporter 足夠。
+4. ~~機密 Issue 對各角色的實際可見範圍~~ **已確認（同上）**：Reporter 以上看得到別人的機密單；Guest 看不到。
 5. 公司 CA 檔的取得方式，以及 IT 能否在啟動器或系統環境設定 `ADF_DESKTOP_*` 參數。
 6. 內網 GitLab 是否支援 token 建立頁的預填網址（13.10.1）：版本 19.5.8 應已支援；19 版的「Generate token」有傳統與細部權限兩種，實測時確認預填網址開的是傳統 token 表單，且預填了 `api`。
 7. PM、SA 電腦上的 git 版本是否 2.31 以上，以及 Windows 的 Git（schannel）能否直接驗證內網憑證（13.10.3）。
@@ -1187,7 +1187,16 @@ PoC 期間的發現：
 - 通過：補建標籤（16 個都已存在）；`POST uploads` 回應含 `markdown`、`full_path`、`url`、`alt`、`id`；建立含附件的議題單；`members/all`；狀態流程 `need_info → resubmit → confirm（同時指派）→ start → wait → resume → finish → accept（關閉）→ reopen → reject（關閉）`，每步標籤與開關狀態正確；取消指派送 `assignee_ids: []` 有效；「開始處理」在沒有負責人時指派給自己；舊 `updated_at` 回 `conflict` 不寫入；留言；`resource_label_events` 可讀（13.7.5 統計可用）；全站 `assigned_to_me` 的「我的待辦」；「ADF 議題單」看板已存在時只補清單（無缺少）。
 - 免費版**允許同一專案有多個看板**（該專案同時有 Development 與 ADF 議題單）。
 - GitLab 19 回傳的 Issue `web_url` 是 `/-/work_items/<iid>`，不是 `/-/issues/<iid>`；`_project_path_of` 的備用解析已改為兩者都接受。
-- **仍未驗證**：以上全部是 Maintainer 權限，Reporter（PM、SA 的設計權限）能否建立標籤、上傳、改別人 Issue 的標籤、指派、關閉／重開、讀 `members/all`、建立看板，需要 Reporter 帳號另測（上方第 2–4 項、13.11.6、13.12.4）。
+- **仍未驗證**：以上全部是 Maintainer 權限，Reporter（PM、SA 的設計權限）能否建立標籤、上傳、改別人 Issue 的標籤、指派、關閉／重開、讀 `members/all`、建立看板，需要 Reporter 帳號另測（上方第 2–4 項、13.11.6、13.12.4）。→ 已於 2026-12-22 以本機容器驗證，見下。
+
+**本機容器驗證結果（2026-12-22，GitLab CE 19.5.8 容器，預設權限設定）**：環境與腳本在 `tests/gitlab_real/`（`up.sh` 啟動、`seed.py` 建帳號與專案；密碼、token、憑證在 `.local/`，不進 git）。macOS 執行，用 https 與自簽 CA。
+
+- **角色權限**（`verify_roles.py`，23 項）：Reporter、Developer、Maintainer 全部可用：建標籤與看板、提出（含附件）、讀 `members/all` 與 label event、編輯別人的單、加 Module 標籤、各處理動作、指派、關閉與重開、留言、看別人的機密單、建立與修改設定單、收件匣。Guest 只能提出、讀、留言。**PM、SA 至少要 Reporter**。
+- **git**（`verify_flow.py`）：clone、取消 clone（macOS `killpg`，未完成的資料夾有清除）、拉取、推送新分支與 `main`、受保護分支的說明都正確；專案 hooks 沒有執行，token 沒有寫進 `.git/config`。Guest 不能 clone 私有專案；Reporter 可以 clone 與拉取，不能推送（說明已補，見 13.10.4）。
+- **自動回填**：見 13.21.1。
+- **速度**（`verify_speed.py`，3 個專案各 100 張單）：看板 0.7 秒、跨專案看板 1.7 秒、收件匣（PM）3.7 秒、統計 34 秒（逐張讀 label event，共 309 次請求）。本機數字，內網會不同。
+- **ADF 安裝與更新**（`verify_install.py`，macOS，連 GitHub）：暫存專案實際安裝 v5.14.0、由 v5.13.1-beta.1 更新到 v5.14.0，都成功。
+- **仍未驗證**：內網 GitLab 若調整過權限設定，要用真的 Reporter 帳號抽測；公司 CA 與代理；token 預填網址；Windows。
 
 ### 13.10 從 GitLab 取得專案（2026-12-10，DRAFT）
 
@@ -1280,6 +1289,7 @@ PoC 期間的發現：
 - **只做一般推送**：目前分支推到 `origin` 的同名分支（`git push origin HEAD:refs/heads/<分支>`）；upstream 的遠端不是 `origin`、或 upstream 的分支名稱和本機分支不同時（例如 `git switch -c feat origin/main`）不推，說明「這個分支追蹤的是〈遠端/分支〉，和目前分支不同，請工程師處理」；沒有 upstream 時 `git push -u origin <目前分支>`，對話框註明「第一次推送這個分支」。不提供強制推送、不推其他分支、不推 tag、不刪遠端分支。detached HEAD 時不提供按鈕。
 - **推送前檢查**：先 `fetch`；遠端有本機沒有的提交時（本機也有要推的提交，就是分歧）不推，說明「GitLab 上有別人的新提交，和你的提交需要合併，請工程師協助」；不自動 rebase 或 merge（`pull --ff-only` 在分歧時本來就會失敗）。工作區有未提交的變更不影響推送，對話框註明「未提交的變更不會推送」。
 - **受保護分支**：GitLab 拒絕（`pre-receive hook declined`、`protected branch`）時，說明「這個分支只有 Maintainer 能推送，請改用 Merge Request 或請工程師處理」，原始訊息放在「詳細」。本版不自動建立 MR。
+- **沒有推送權限**（2026-12-22 補）：Reporter 推送時 GitLab 回 `You are not allowed to push code to this project`（HTTP 403），分類為 `forbidden`，說明「你在這個 GitLab 專案沒有推送權限（需要 Developer 以上），請專案的 Maintainer 調整權限，或請工程師協助推送」；token 不標成失效。
 - **結果**：成功後通知「已推送 N 個提交到 GitLab」，提醒列消失；失敗依 13.10.2 的錯誤分類。每次推送嘗試寫一行到 App 記錄 `logs/git-push.log`（時間、專案路徑、分支、目標、結果或原因；token 已遮掉）。
 - **AI 端**：情境說明中，GitLab 專案要推送時，AI 不自己執行 `git push`，改說「請按提醒列的『推送到 GitLab』」。`runner.gate` 的推送規則不變（仍是危險操作，每次詢問）；AI 真的執行了也只會因為沒有登入而失敗，不會洩漏 token。
 
@@ -2013,7 +2023,8 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
   - 狀態變更也是可勾選的一項；全部取消勾選就什麼都不寫。
   - 回填前再讀一次單與留言重算，`updated_at` 與預覽時不同就回 `conflict`、不寫。
 - **測試**：`tests/test_ticket_sync.py` 42 項全部通過（`entries_by_ticket`、`plan` 各事件與不回填的狀態、事件標記解析與偽造、`write`、重複事件只留最小、衝突、403、401、API 預覽／套用／略過／自動／關閉）。假 GitLab 補上 `DELETE` 留言。全部測試（含 pywebview 實際安裝的 macOS 環境）457 項通過。原本在 macOS 失敗的 8 項已處理：多為測試只考慮 Windows（路徑 `/private` 符號連結、PATH 寫死 `C:\\`、hook 沒有執行權限、工具缺少檢查只在 Windows），改為跨平台；兩項是過時的測試（更新中的訊息、安裝輸出改為 bytes）；一項是程式問題：`project.issues` 同一位置有多筆發現時 key 撞名，回應紀錄會對錯筆，現在只替撞名的事項在 key 後加訊息雜湊（這幾筆以前寫過的回應會對不上）。
-- **尚未做**：畫面自測的 `sync_*` 步驟（需要 Windows＋WebView2 才能跑）；實機（內網 GitLab、Reporter 權限）驗證；回填的畫面（JS）只做過語法檢查，沒有實際開過。
+- **實機與畫面驗證（2026-12-22，本機容器 GitLab 19.5.8、macOS WebKit）**：`tests/gitlab_real/verify_flow.py`（Reporter、Developer、Maintainer）與 `verify_ui.py`（真正的視窗）通過：進度頁與看板的提示、展開與勾選、全部取消時停用「回填」、只寫勾選的單、「最後同步」、留言不顯示事件標記、略過後不再提示、別人改過時不寫、自動模式、403 顯示「沒有權限回填 #n」且單沒有被改；沒有 JS 錯誤。
+- **尚未做**：`selftest.py` 的 `sync_*` 步驟；Windows（WebView2）的畫面。
 
 ### 13.22 議題單：互斥標籤自動清理（2026-12-18，已確認）
 
@@ -2573,7 +2584,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 | 範圍 | 節 | 狀態 |
 |---|---|---|
 | 基礎：Git、進度、待確認、詞彙、角色說法、AI 切換、權限、登入引導 | 11、12 | 完成 |
-| 角色、Skill 對照、個人補充包、快捷、遠端快捷 | 13.1–13.6 | 完成 |
+| 角色、Skill 對照、個人補充包、快捷、遠端快捷 | 13.1–13.6 | **尚未實作**（2026-12-22 更正，先前誤記為完成）；列入本版待辦第 9–12 項。跨專案的**議題單**看板已完成（13.24） |
 | GitLab 連線、clone、推送、安裝 ADF | 13.10、13.11 | 完成（實機驗證見下） |
 | 議題單：看板、提出需求、處理動作、討論、設定單、編輯、收件匣、Module 與 Work Item、開始處理、互斥標籤、代外部建立與子類、跨專案看板與批次、統計、整理成 ADF 說法與給外部的回覆 | 13.11–13.20、13.22–13.26 | 完成 |
 | 議題單自動回填進度 | 13.21 | 完成（2026-12-22；預設「每次先給我看」） |
@@ -2582,13 +2593,17 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 
 **待辦**（依優先順序）：
 
-1. **內網 GitLab 實機驗證（Reporter 帳號）**：目前都用 Maintainer 測。要驗證 Reporter 能否建標籤、上傳、改別人 Issue 的標籤、指派、關閉與重開、讀 `members/all`、建立看板（13.9 第 2–4 項、13.11.6、13.12.4）；以及 13.21 回填時被 403 的顯示。
-2. **13.21 的實機與畫面驗證**：回填預覽、勾選、略過、自動模式、「最後同步」；補畫面自測 `steps.tickets` 的 `sync_*`（Windows＋WebView2）。
-3. **內網 GitLab 的 git 操作**：clone、拉取、推送、hooks（13.10 的「沒有驗證」清單）；Windows Git（schannel）以公司 CA 驗證內網憑證；token 預填網址在 GitLab 19.5.8 開的是不是傳統 token 表單且已預填 `api`。
-4. **Windows 安裝程式**：從開始功能表實際點捷徑、工作列身分與圖示、只有 App 自帶 Git 時跑 AI 對話、繁中精靈畫面人工檢視。
-5. **macOS**：打包版的 keyring、取消 clone 的 `killpg` 路徑、`build_mac.sh` 的打包驗證。
+1. **內網 GitLab 抽測**：Reporter 權限、13.21 回填與 git 操作已用本機容器（同版本 19.5.8）驗證（2026-12-22，見 13.9）。剩下要在內網做的：真的 Reporter 帳號抽測「建標籤」「改別人的單」；公司 CA 與代理；Windows Git（schannel）驗證內網憑證；token 預填網址開的是不是傳統 token 表單且已預填 `api`；多專案時的實際速度。
+2. **13.21 的 Windows 畫面**：補 `selftest.py` 的 `sync_*` 步驟，在 WebView2 跑一次（macOS 已驗證）。
+3. **議題統計的速度**：300 張單要 34 秒（逐張讀 label event）；評估平行讀取或縮小範圍。
+4. **Windows 安裝程式**：從開始功能表實際點捷徑、工作列身分與圖示、只有 App 自帶 Git 時跑 AI 對話、繁中精靈畫面人工檢視；Windows 上實際安裝與更新 ADF。
+5. **macOS**：`build_mac.sh` 打包、簽章檢查與內嵌 Python 的鑰匙圈讀寫已驗證（2026-12-22；同時修正 UTF-8 語系下變數緊接全形標點而中斷的問題）。剩下：實際開啟打包後的 App、議題單的完整畫面自測。
 6. **PoC 遺留**：實際觸發 adf-ask、Claude 權限回呼與 `AskUserQuestion` 攔截（原本因額度用完未驗證；後續是否補過文件沒記）。
 7. **待確認事項 key 變更的影響**：撞名事項的 key 加了訊息雜湊（2026-12-22），這幾筆以前寫過的回應會對不上；若有人已寫過，需要確認是否要遷移。
 8. **待決**（§10）：是否支援 Codex、規則表是否提交 git、腳本來源是否需要內網鏡像。
+9. **角色 → Skill 對照**（13.2、13.3；2026-12-22 決定列回本版）：`roles.json` 與單元測試、Claude 的 `skills` 名單（目前是 `"all"`）、`runner.gate` 檢查、情境說明「你的分工」；`pm` 名稱改為「專案經理／主管（PM）」。
+10. **角色快捷、常用文字、跨專案總覽**（13.5；列回本版）：PM、SA 的按鈕（目前是固定 5 個 `prompts.QUICK`）、`quick.json` 與個人調整、`snippets.json`、各專案的 Module／Gate 彙總。
+11. **快捷內容遠端更新**（13.6；列回本版）：`remote_quick.py`、`__version__`、設定畫面與檢查工具。`build_mac.sh` 已會傳 `ADF_DESKTOP_QUICK_URL`，但 App 還沒有讀取。依賴第 10 項的 `quick.json` 格式。
+12. **個人 Skill 補充包**（13.4；列回本版）：匯入檢查、啟用設定、「我的 Skill」分頁、匯出。依賴第 9 項的 Skill 名單。
 
 **後續版本，本版不做**：業務、客服、QA 角色與其快捷、補充包與工程師快捷（13.1、13.5）；背景自動執行 AI 工作循環（13.9 第 11 項）；13.21 的背景定時檢查、說明中的進度表、`adf-loop::` 與 heartbeat。
