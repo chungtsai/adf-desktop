@@ -137,11 +137,24 @@ du -sh "$APP" | sed 's/^/  大小：/'
 if [ "$INSTALL" = 1 ]; then
   DEST="$HOME/Applications/$APP_NAME.app"
   say "安裝到 $DEST"
-  mkdir -p "$HOME/Applications"
+  # 不透過 Finder（AppleScript）搬移：Finder 沒有回應或未授權控制時會逾時中斷
+  pgrep -f "$DEST/Contents/MacOS/adf-desktop-python" >/dev/null && fail "$APP_NAME 正在執行，請先結束再安裝（新版已在 ${APP}）"
+  mkdir -p "$HOME/Applications" "$HOME/.Trash"
+  # 先把新版完整複製到旁邊，再換上；中途失敗時舊版仍在原處
+  STAGE="$(mktemp -d "$HOME/Applications/.adf-desktop-install.XXXXXX")"
+  trap 'rm -rf "$STAGE"' EXIT
+  ditto "$APP" "$STAGE/$APP_NAME.app"
+  OLD=""
   if [ -e "$DEST" ]; then
-    osascript -e "tell application \"Finder\" to delete POSIX file \"$DEST\"" >/dev/null   # 舊版移到垃圾桶
+    OLD="$HOME/.Trash/$APP_NAME $(date +%Y%m%d-%H%M%S).app"
+    [ ! -e "$OLD" ] || fail "垃圾桶已有同名項目：${OLD}"
+    mv "$DEST" "$OLD" || fail "無法把舊版移到垃圾桶，舊版未更動"
+    echo "  舊版已移到垃圾桶：$(basename "$OLD")"
   fi
-  ditto "$APP" "$DEST"
+  if ! mv "$STAGE/$APP_NAME.app" "$DEST"; then
+    [ -z "$OLD" ] || mv "$OLD" "$DEST"
+    fail "無法放入新版，已還原舊版"
+  fi
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST" || true
   echo "  完成。可以從 Launchpad、Spotlight 或 Finder 的「應用程式」開啟 ${APP_NAME}。"
 fi
