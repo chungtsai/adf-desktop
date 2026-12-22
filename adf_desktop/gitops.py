@@ -298,6 +298,7 @@ def pull(path: str, env: dict | None = None) -> dict:
 # ---- 推送（設計 13.10.4）：只做一般推送，不強制、不推 tag、不刪遠端分支 ----
 PUSH_LIST_MAX = 50
 PROTECTED_MSG = "這個分支只有 Maintainer 能推送，請改用 Merge Request 或請工程師處理"
+NO_PUSH_MSG = "你在這個 GitLab 專案沒有推送權限（需要 Developer 以上），請專案的 Maintainer 調整權限，或請工程師協助推送"
 DIVERGED_MSG = "GitLab 上有別人的新提交，和你的提交需要合併，請工程師協助"
 AUTH_MSG = "GitLab 登入失敗，請到設定重新連線（token 可能已過期或權限不足）"
 
@@ -321,10 +322,12 @@ def is_cert_error(text: str) -> bool:
 
 
 def _push_error(stderr: str) -> dict:
-    """把 git push 的錯誤分類成 protected／auth／diverged／other，error 為白話說明，detail 為原始訊息。"""
+    """把 git push 的錯誤分類成 protected／forbidden／auth／diverged／other，error 為白話說明，detail 為原始訊息。"""
     raw = (stderr or "").strip()
     if "pre-receive hook declined" in raw or "protected branch" in raw:
         reason, msg = "protected", PROTECTED_MSG
+    elif "not allowed to push code to this project" in raw:  # Reporter 等沒有推送權限的成員；token 本身有效
+        reason, msg = "forbidden", NO_PUSH_MSG
     elif is_auth_error(raw):
         reason, msg = "auth", AUTH_MSG
     elif ("non-fast-forward" in raw or "fetch first" in raw

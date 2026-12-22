@@ -533,6 +533,15 @@ class PushTest(unittest.TestCase):
         self.assertEqual(e("! [rejected] main -> main (fetch first)")["reason"], "diverged")
         self.assertEqual(e("! [rejected] main -> main (stale info)")["reason"], "diverged")
 
+    def test_no_push_permission(self):
+        """Reporter 推送：GitLab 19.5.8 實際回的訊息；要說明沒有權限，不是登入失敗，也不是受保護分支。"""
+        raw = ("remote: You are not allowed to push code to this project.\n"
+               "fatal: unable to access 'https://g/a/b.git/': The requested URL returned error: 403")
+        r = gitops._push_error(raw)
+        self.assertEqual((r["ok"], r["reason"], r["error"]), (False, "forbidden", gitops.NO_PUSH_MSG))
+        self.assertIn("沒有推送權限", r["error"])
+        self.assertEqual(r["detail"], raw)
+
     def test_upstream_other_branch_refused(self):
         gitops._git(["switch", "-c", "feat", "origin/main"], cwd=self.a)
         self.assertEqual(gitops._git(["rev-parse", "--abbrev-ref", "@{u}"], cwd=self.a).stdout.strip(), "origin/main")
@@ -921,6 +930,9 @@ class ApiGitLabTest(GitLabBase):
         self.assertFalse(self.api.gitlab_status()["invalid"])
         g = self.api._guard(f"{self.fake.url}/g/p1.git", {"ok": False, "reason": "other", "error": "x", "detail": "schannel: bad"})
         self.assertEqual((g["kind"], g["reason"]), ("cert", "other"))
+        f = self.api._guard(f"{self.fake.url}/g/p1.git", gitops._push_error("remote: You are not allowed to push code to this project."))
+        self.assertEqual((f["reason"], f["error"]), ("forbidden", gitops.NO_PUSH_MSG))
+        self.assertNotIn(self.fake.url, gitlab._invalid)  # 沒有權限不是 token 失效
         o = self.api._guard("https://github.com/x/y.git", {"ok": False, "error": "SSL certificate problem: x"})
         self.assertNotIn("kind", o)
 
