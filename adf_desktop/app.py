@@ -22,7 +22,7 @@ from pathlib import Path
 
 import webview
 
-from . import assist, auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, roles, stats, ticket_sync, tickets, tools, updater, versions
+from . import assist, auth, clips, files, gitlab, gitops, inbox, packs, project as proj, prompts, responses, roles, stats, ticket_sync, tickets, tools, updater, versions
 from .agents import AgentRunner, make_agent, oneshot
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from . import config
@@ -54,6 +54,7 @@ class Api:
         self._sync_fetched: dict[str, float] = {}  # 路徑 -> 上次為了回填進度 git fetch 的時間（設計 13.21）
         self._git_cache: dict[tuple, dict] = {}
         self._updating: dict[str, str] = {}  # 專案路徑 → 更新工作 id（更新期間停用送出）
+        self._pack_src: str | None = None  # 等待確認覆蓋的補充包來源（設計 13.4）
         self._tools_busy = False  # 正在下載安裝 Git／Node.js（同時只允許一個）
         self._stats_jobs: dict[str, dict] = {}  # 議題統計的背景工作（設計 13.25）
         self._stats_cache: dict = {}  # 議題統計的 label event：(專案, 單號, updated_at) → event，只在記憶體
@@ -241,13 +242,91 @@ class Api:
         return self._gloss(path)
 
     def skills(self, path: str) -> dict:
-        """專案的 ADF Skill 清單（給對話框的 / 選單）；沒有 ADF 時回空清單。"""
+        """專案的 ADF Skill 與目前啟用的個人 Skill（給對話框的 / 選單）；沒有時回空清單。"""
         try:
             skills = proj.list_skills(self._project(path))
-            return {"skills": skills, "unassigned": roles.unassigned(s["name"] for s in skills),
+            personal = [{"name": f"{p['id']}:{s['name']}", "description": s["description"], "personal": True}
+                        for p in packs.active(self._store.settings, path) for s in p["skills"]]
+            return {"skills": skills, "personal": personal, "unassigned": roles.unassigned(s["name"] for s in skills),
                     "roles_adf_version": roles.DATA["adf_version"]}
         except Exception:  # noqa: BLE001
-            return {"skills": [], "unassigned": []}
+            return {"skills": [], "personal": [], "unassigned": []}
+
+    # ---- 我的 Skill：個人補充包（設計 13.4）----
+    def packs_list(self, path: str | None = None) -> dict:
+        """已安裝的補充包、檢查結果與啟用設定；why 是目前的角色／專案不使用的原因。"""
+        s, out = self._store.settings, []
+        for pack_id in packs.installed():
+            info, conf = packs.load(pack_id), packs.config_of(s, pack_id)
+            why = "檢查沒有通過，不會載入" if info["problems"] else packs.off_reason(conf, s.get("role"), path)
+            out.append({**info, **conf, "why": why})
+        return {"packs": out}
+
+    def _pack_dialog(self, kind: str, default_name: str = "") -> str | None:
+        """選擇來源或存檔位置（自測時換成固定路徑）。"""
+        if not self._window:
+            return None
+        if kind == "folder":
+            r = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        elif kind == "zip":
+            r = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("ZIP (*.zip)",))
+        else:
+            r = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=default_name,
+                                                file_types=("ZIP (*.zip)",))
+        if isinstance(r, (list, tuple)):
+            r = r[0] if r else None
+        return r or None
+
+    def _pack_added(self, r: dict) -> dict:
+        if r.get("ok") and not r["replaced"]:  # 覆蓋時沿用原本的啟用設定
+            conf = {"enabled": True, "roles": r["roles"], "projects": "all"}
+            self._store.update_settings({"packs": packs.with_config(self._store.settings, r["id"], conf)})
+        return r
+
+    def pack_import(self, kind: str) -> dict:
+        """選擇 zip 或資料夾匯入。已有同名的包時回 exists，由 pack_import_replace 確認覆蓋。"""
+        src = self._pack_dialog("folder" if kind == "folder" else "zip")
+        if not src:
+            return {"cancelled": True}
+        r = packs.import_from(src)
+        self._pack_src = src if r.get("exists") else None
+        return self._pack_added(r)
+
+    def pack_import_replace(self) -> dict:
+        """覆蓋同名的包：只用剛才選過的來源。"""
+        src, self._pack_src = self._pack_src, None
+        return self._pack_added(packs.import_from(src, replace=True)) if src else {"error": "請重新選擇要匯入的補充包"}
+
+    def pack_create(self, pack_id: str, description: str, skill: str, skill_desc: str, steps: str) -> dict:
+        return self._pack_added(packs.create(pack_id, description, skill, skill_desc, steps))
+
+    def pack_set(self, pack_id: str, changes: dict) -> dict:
+        if pack_id not in packs.installed():
+            return {"error": "找不到這個補充包"}
+        self._store.update_settings({"packs": packs.with_config(self._store.settings, pack_id, changes)})
+        return {"ok": True}
+
+    def pack_delete(self, pack_id: str) -> dict:
+        r = packs.remove(pack_id)
+        if r.get("ok"):
+            self._store.update_settings({"packs": packs.with_config(self._store.settings, pack_id, None)})
+        return r
+
+    def pack_export(self, pack_id: str) -> dict:
+        info = packs.load(pack_id)
+        if info["problems"]:
+            return {"error": "檢查沒有通過，不能匯出"}
+        target = self._pack_dialog("save", f"{pack_id}.zip")
+        if not target:
+            return {"cancelled": True}
+        return packs.export(pack_id, target if target.lower().endswith(".zip") else target + ".zip")
+
+    def pack_reveal(self, pack_id: str) -> dict:
+        """在 Finder／檔案總管中顯示這一包（給使用者自己修改 SKILL.md）。"""
+        if pack_id not in packs.installed():
+            return {"error": "找不到這個補充包"}
+        files._reveal(str(packs.packs_dir() / pack_id))
+        return {"ok": True}
 
     # ---- ADF 版本與更新（設計 12.1）----
     def adf_version(self, path: str, refresh: bool = False) -> dict:
@@ -1739,6 +1818,7 @@ class Api:
         info = dict(self._info.get(path) or self._project(path))
         info["gitlab_push"] = self._gitlab_push(path, settings)
         info["gitlab_remote"] = bool(self._gitlab_base_of(gitops.remote_url(path)))
+        info["packs"] = packs.active(settings, path)
         return prompts.context(info, settings, self._gloss(path), kind)
 
     def send(self, path: str, text: str) -> dict:
@@ -1748,9 +1828,13 @@ class Api:
         reason = roles.deny_reason(self._store.settings.get("role"), called.group(1)) if called else ""
         if reason:  # 直接輸入 /adf-xxx 不經 Skill 工具的檢查，送出前先說明（設計 13.3）
             return {"error": reason + "如果這是你的工作，請先在左側調整「我的角色」。", "kind": "role"}
+        mine = re.match(r"/([a-z0-9-]+):([a-z0-9_-]+)(?=\s|$)", text.strip())
+        if mine and mine.group(1) in packs.installed():  # 沒有啟用的個人 Skill：AI 不認得，送出前先說明（設計 13.4）
+            if not packs.skill_path(packs.active(self._store.settings, path), mine.group(0)[1:]):
+                return {"error": f"個人 Skill「{mine.group(0)[1:]}」目前沒有啟用。請到左側「我的 Skill」檢查啟用狀態、適用的角色與專案。", "kind": "role"}
         agent_id = self._store.settings.get("agent")
         if next((a for a in agents() if a["id"] == agent_id), {}).get("kind") == "acp":
-            text = prompts.skill_for_acp(text)  # ACP 代理不認得 /<name>，改成明確的請求；Claude 代理維持原樣
+            text = prompts.skill_for_acp(text, packs.active(self._store.settings, path))  # ACP 代理不認得 /<name>，改成明確的請求；Claude 代理維持原樣
         if (self._auth.get(agent_id) or {}).get("status") == "logged_out":
             return {"error": "目前選的 AI 尚未登入", "auth": agent_id}
         try:

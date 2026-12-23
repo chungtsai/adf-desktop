@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 from .. import project as proj, prompts
@@ -23,7 +24,8 @@ class MockAgent(BaseAgent):
         await asyncio.sleep(0.3)
         info = proj.detect(self.project)
         emit({"type": "state", "state": "working"})
-        emit({"type": "tool", "name": "Skill", "summary": "adf-ask"})
+        called = re.match(r"/([a-z0-9-]+:[a-z0-9_-]+)(?=\s|$)", text)  # 個人 Skill（設計 13.4）
+        emit({"type": "tool", "name": "Skill", "summary": called.group(1) if called else "adf-ask"})
         cmd = f"node {info.get('skills_dir')}/{ADF_SCRIPT}report.mjs {info.get('module_root')} --json --no-git"
         ok, _, _ = await runner.gate(self.project, "Bash", {"command": cmd}, settings)
         emit({"type": "tool", "name": "Bash", "summary": cmd + ("（自動允許：ADF 唯讀工具）" if ok else "（已拒絕）")})

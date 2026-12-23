@@ -1,10 +1,11 @@
 """Claude Code（Claude Agent SDK）。沿用使用者自己的 Claude Code 登入；有 ANTHROPIC_API_KEY 時走金鑰計費。"""
 from __future__ import annotations
 
+import asyncio
 import warnings
 from typing import Callable
 
-from .. import roles
+from .. import packs, roles
 from .runner import AgentRunner, BaseAgent, summarize
 
 # Read／Glob／Grep／Skill 是唯讀工具，本來就要自動允許、不經 can_use_tool
@@ -31,9 +32,12 @@ class ClaudeSdkAgent(BaseAgent):
             ok, updated, reason = await runner.gate(self.project, tool, data, settings)
             return PermissionResultAllow(updated_input=updated) if ok else PermissionResultDeny(message=reason)
 
+        mine = await asyncio.to_thread(packs.active, settings, self.project)  # 個人 Skill（設計 13.4），每則訊息重新檢查
+        skills = roles.sdk_skills(settings.get("role"), self.project)  # 依角色分工（設計 13.3）
         options = ClaudeAgentOptions(
             cwd=self.project, setting_sources=["project"],
-            skills=roles.sdk_skills(settings.get("role"), self.project),  # 依角色分工（設計 13.3）
+            skills=skills if skills == "all" else skills + packs.skill_names(mine),
+            plugins=[{"type": "local", "path": p["path"]} for p in mine],
             allowed_tools=["Read", "Glob", "Grep"],
             system_prompt={"type": "preset", "preset": "claude_code", "append": self.context(settings)},
             can_use_tool=can_use_tool, max_turns=40, model=self.model, resume=self.session,

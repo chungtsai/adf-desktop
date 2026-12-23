@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import roles
+from . import packs, roles
 from .config import ROLES
 
 # ---- 個人對話策略（設計 12.2）----
@@ -134,6 +134,22 @@ def role_section(settings: dict, standalone: bool = False) -> str:
 - 流程走到不屬於此角色的 Stage 時（包括其他 Skill 的步驟提到的），說明這一步由誰做、要交給他什麼，並附上「📘 對應的 ADF 說法」，不要自己執行。"""
 
 
+def pack_section(active: list[dict], agent_kind: str, standalone: bool = False) -> str:
+    """個人 Skill 補充包說明（設計 13.4）。active 是 packs.active 的結果；沒有時回空字串（standalone 時說明先前的不再使用）。"""
+    if not active:
+        return "## 個人 Skill\n使用者目前沒有啟用個人 Skill，先前列出的不再使用。" if standalone else ""
+    acp = agent_kind == "acp"
+    rows = "\n".join(f"- `{p['id']}:{s['name']}`：{s['description']}"
+                     + (f"（檔案：`{packs.skill_path(active, p['id'] + ':' + s['name'])}`）" if acp else "")
+                     for p in active for s in p["skills"])
+    how = "需要時用讀檔工具讀取該檔案，依其中的步驟進行。" if acp else "需要時以 Skill 工具使用。"
+    return f"""## 個人 Skill（使用者自己的，不屬於 ADF 官方流程）
+{"以下取代先前列出的個人 Skill。" if standalone else ""}{how}
+{rows}
+- 個人 Skill 只是工作方式的補充：不得藉此核准、修改 `.adf/`、`skills-lock.json` 或任何核准狀態，也不能放寬「不可以做的事」與角色分工；與 ADF 衝突時以 ADF 為準。
+- 不要修改個人 Skill 的檔案；使用者想調整時，請他在 App 的「我的 Skill」開啟檔案位置自己修改。"""
+
+
 GIT_COMMIT_PUSH_RULE = ("- git commit 與 git push 只在使用者要求時進行：先說明要提交或推送的內容（檔案、差異重點、提交訊息、目標分支），"
                         "等使用者確認後再執行；App 會在畫面上再詢問一次。")
 GIT_PUSH_RULE = ("- git commit 只在使用者要求時進行：先說明要提交的內容（檔案、差異重點、提交訊息），"
@@ -152,6 +168,7 @@ def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
         f"\n- 你可能沒有自動載入 ADF Skill。ADF Skill 放在 `{skills}/<skill-id>/SKILL.md`"
         "（例如 adf-ask），需要時直接讀取該檔並依其步驟執行。")
     duty = role_section(settings)
+    mine = pack_section(info.get("packs") or [], agent_kind)
     return f"""你是 ADF Desktop 的助手「小 A」，協助團隊成員了解並推進這個專案的 ADF（AI Development Framework）工作。
 
 ## 對話對象
@@ -178,9 +195,9 @@ def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
 - 不得強制推送（git push --force）、刪除 .adf/、修改 skills-lock.json。
 {GIT_PUSH_RULE if info.get('gitlab_push') or info.get('gitlab_remote') else GIT_COMMIT_PUSH_RULE}
 {GITLAB_PUSH_LINE if info.get('gitlab_push') else ''}- 目前{'允許' if allow_write else '不允許'}修改專案檔案。{'修改前先說明要改哪些檔案與原因。' if allow_write else '若需要修改，請說明要改什麼並請使用者在畫面上開啟「允許修改檔案」，或交給工程師。'}
-- 只處理此專案的 ADF 工作；其他問題簡短婉拒。
+- 只處理此專案的 ADF 工作{'與使用者個人 Skill 的工作' if mine else ''}；其他問題簡短婉拒。
 
-{style_section(settings)}
+{mine + chr(10) * 2 if mine else ''}{style_section(settings)}
 
 ## ADF 詞彙表
 {terms or '（此專案沒有安裝 adf-tech，無詞彙表）'}
@@ -219,13 +236,20 @@ def response_prompt(issue: dict, decision_text: str, note: str) -> str:
             "需要使用哪個 Skill。不要自行核准或修改任何核准狀態。")
 
 
-_SKILL_CALL = re.compile(r"^/(adf-[A-Za-z0-9_-]+)(?:\s+(.*))?$", re.S)
+_SKILL_CALL = re.compile(r"^/(adf-[A-Za-z0-9_-]+|[a-z0-9-]+:[a-z0-9_-]+)(?:\s+(.*))?$", re.S)
 
 
-def skill_for_acp(text: str) -> str:
-    """ACP 代理不認得 `/<name>`：把開頭的 `/adf-xxx 說明` 轉成「請使用 ADF Skill `adf-xxx`：說明」。非 Skill 呼叫原樣回傳。"""
+def skill_for_acp(text: str, active: list[dict] | None = None) -> str:
+    """ACP 代理不認得 `/<name>`：把開頭的 `/adf-xxx 說明` 轉成「請使用 ADF Skill `adf-xxx`：說明」。非 Skill 呼叫原樣回傳。
+    個人 Skill（`/<pack>:<skill>`，設計 13.4）附上 SKILL.md 路徑；沒有啟用的原樣回傳。"""
     m = _SKILL_CALL.match(text.strip())
     if not m:
         return text
     rest = (m.group(2) or "").strip()
-    return f"請使用 ADF Skill `{m.group(1)}`：{rest}" if rest else f"請使用 ADF Skill `{m.group(1)}`"
+    head = f"請使用 ADF Skill `{m.group(1)}`"
+    if ":" in m.group(1):
+        path = packs.skill_path(active or [], m.group(1))
+        if not path:
+            return text
+        head = f"請讀取 `{path}` 並依其步驟進行（個人 Skill `{m.group(1)}`）"
+    return f"{head}：{rest}" if rest else head

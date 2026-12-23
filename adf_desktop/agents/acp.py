@@ -12,7 +12,7 @@ import json
 import os
 from typing import Any, Callable
 
-from .. import prompts, roles
+from .. import packs, prompts, roles
 from .runner import AgentRunner, AuthRequired, BaseAgent, WRITE_PATH_DENY, approval_mode, check_command
 
 EDIT_KINDS = {"edit", "delete", "move"}
@@ -72,7 +72,8 @@ class AcpAgent(BaseAgent):
         self.questions: list[dict] = []
         self.streaming = False
         self.sent_context = False
-        self.sent_style: str | None = None  # 已送出的對話方式（prompts.style_key）
+        self.sent_style: str | None = None  # 已送出的對話方式（prompts.style_key）與個人 Skill
+        self.sent_packs = ""
 
     # ---- JSON-RPC ----
     async def _write(self, obj: dict) -> None:
@@ -259,15 +260,18 @@ class AcpAgent(BaseAgent):
                 raise
         await self._ensure_mode()
         prompt = text
+        mine = await asyncio.to_thread(packs.active, settings, self.project)  # 不支援 plugin：提供 SKILL.md 路徑讓它自己讀
+        pack_text = prompts.pack_section(mine, self.kind)
         key = prompts.style_key(settings)
         if not self.sent_context:
             prompt = f"<adf-desktop-context>\n{self.context(settings)}\n</adf-desktop-context>\n\n{text}"
-            self.sent_context, self.sent_style = True, key
-        elif key != self.sent_style:
-            # 情境只在第一則送出；對話中改了對話方式（或角色）時，下一則前面補上新的說明，不用重開對話
-            prompt = (f"<adf-desktop-style>\n{prompts.role_section(settings, standalone=True)}\n\n"
+            self.sent_context, self.sent_style, self.sent_packs = True, key, pack_text
+        elif key != self.sent_style or pack_text != self.sent_packs:
+            # 情境只在第一則送出；對話中改了對話方式、角色或個人 Skill 時，下一則前面補上新的說明，不用重開對話
+            changed = f"{prompts.pack_section(mine, self.kind, standalone=True)}\n\n" if pack_text != self.sent_packs else ""
+            prompt = (f"<adf-desktop-style>\n{prompts.role_section(settings, standalone=True)}\n\n{changed}"
                       f"{prompts.style_section(settings, standalone=True)}\n</adf-desktop-style>\n\n{text}")
-            self.sent_style = key
+            self.sent_style, self.sent_packs = key, pack_text
         res = await self.request("session/prompt", {"sessionId": self.sid,
                                                     "prompt": [{"type": "text", "text": prompt}]}, timeout=None)
         self._end_stream()

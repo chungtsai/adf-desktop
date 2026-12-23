@@ -1240,6 +1240,7 @@ def run(api, out: str) -> None:
                 result["steps"]["update"] = "skip：ADF_FRAMEWORK_REPO 必須是 file:// 的假 repo"
         result["steps"]["approval"] = _approval(api, w)
         result["steps"]["role_skills"] = _role_skills(api, w)
+        result["steps"]["packs"] = _packs(api, w)
         result["steps"]["layout"] = _layout(w)
         result["ui"] = json.loads(w.evaluate_js(
             "JSON.stringify({robot: document.getElementById('robot').getAttribute('class'),"
@@ -1606,6 +1607,71 @@ def _approval(api, w) -> dict:
     finally:
         api._store.update_settings(before)
         js("fillApproval()")
+    return r
+
+
+def _packs(api, w) -> dict:
+    """我的 Skill（設計 13.4）：建立 → 選單與工具列標示 → 改角色條件 → 匯出 → 拒絕不合格的 zip → 覆蓋 → 刪除。
+    會在 ADF_DESKTOP_HOME 建立再刪除 selftest-kit。"""
+    import zipfile
+    from . import packs
+    js, r = w.evaluate_js, {}
+    tmp = Path(tempfile.mkdtemp())
+    good, bad = tmp / "selftest-kit.zip", tmp / "bad.zip"
+    dialog, source = api._pack_dialog, [good]
+    api._pack_dialog = lambda kind, name="": str(source[0])
+    card = "document.querySelector('.pack[data-id=selftest-kit]')"
+    msg = lambda t: _wait(w, f"!document.getElementById('pkMsg').hidden && document.getElementById('pkMsg').textContent.includes({json.dumps(t)})", 15)  # noqa: E731
+    try:
+        js("document.getElementById('btnPacks').click()")
+        r["open"] = _wait(w, "document.getElementById('packDlg').open", 10)
+        js("document.getElementById('pkNew').click()")
+        for k, v in (("pkId", "selftest-kit"), ("pkDesc", "自測"), ("pkSkill", "say-hi"), ("pkWhen", "打招呼時"), ("pkSteps", "1. 說你好")):
+            js(f"document.getElementById('{k}').value={json.dumps(v)}")
+        js("document.getElementById('pkCreate').click()")
+        r["created"] = msg("已加入並啟用")
+        r["card"] = js(f"{card}.innerText")
+        r["menu_first"] = js("roleSkills(current)[0].name")
+        for width in (1360, 1040):
+            w.resize(width, 860)
+            time.sleep(0.8)
+            r[f"overflow_{width}"] = js("(()=>{const d=document.querySelector('#packDlg .dlg');return Math.max(d.scrollWidth-d.clientWidth, document.documentElement.scrollWidth-innerWidth)})()")
+        w.resize(1360, 860)
+        shot = os.environ.get("ADF_DESKTOP_SHOT_PACKS")
+        if shot:
+            r["shot"] = _screenshot(w, shot)
+        other = "sa" if api._store.settings.get("role") != "sa" else "pm"
+        js(f"[...{card}.querySelectorAll('.pick label')].find(l => l.textContent === S.roles[{json.dumps(other)}]).querySelector('input').click()")
+        r["role_off"] = _wait(w, f"{card}?.querySelector('.st').textContent === '目前的角色不使用' && !personalOf[current].length", 10)
+        js(f"[...{card}.querySelectorAll('.btnrow button')].find(b => b.textContent === '匯出 zip').click()")
+        r["exported"] = msg("已匯出") and zipfile.ZipFile(good).namelist()
+        with zipfile.ZipFile(bad, "w") as z:
+            z.writestr(".claude-plugin/plugin.json", '{"name": "x-kit"}')
+            z.writestr("hooks/hooks.json", "{}")
+        source[0] = bad
+        js("document.getElementById('pkZip').click()")
+        r["rejected"] = msg("不接受 hooks")
+        source[0] = good
+        js("window.__confirm = true; document.getElementById('pkZip').click()")
+        r["replaced"] = msg("已更新")
+        r["kept_roles"] = packs.config_of(api._store.settings, "selftest-kit")["roles"] == [other]
+        js(f"[...{card}.querySelectorAll('.pick label')].find(l => l.textContent === S.roles[{json.dumps(other)}]).querySelector('input').click()")
+        _wait(w, "personalOf[current].length", 10)
+        js("document.getElementById('packDlg').close(); send('/selftest-kit:say-hi')")
+        r["chip"] = _wait(w, "[...document.querySelectorAll('.chat.on .tool')].some(t => t.textContent === '🧩 selftest-kit:say-hi')", 20)
+        js("document.getElementById('btnStop').click(); document.getElementById('btnPacks').click()")
+        _wait(w, f"!!{card}", 10)
+        js(f"{card}.querySelector('.danger').click()")
+        r["deleted"] = msg("已刪除") and not packs.installed().count("selftest-kit") and js("!personalOf[current].length")
+    finally:
+        js("window.__confirm = false; document.getElementById('packDlg').close()")
+        _wait(w, "!chatOf(current).busy", 30)
+        api._pack_dialog = dialog
+        if "selftest-kit" in packs.installed():
+            api.pack_delete("selftest-kit")
+        shutil.rmtree(tmp, ignore_errors=True)
+    r["pass"] = bool(all(r.get(k) for k in ("open", "created", "role_off", "exported", "rejected", "replaced", "kept_roles", "chip", "deleted"))
+                     and r["menu_first"] == "selftest-kit:say-hi" and r["overflow_1360"] <= 0 and r["overflow_1040"] <= 0)
     return r
 
 

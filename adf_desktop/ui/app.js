@@ -282,18 +282,21 @@ function welcome(p) {
 
 // ---------- ADF Skill 選單 ----------
 const skillsOf = {};  // 專案路徑 → [{name, description}]
+const personalOf = {};  // 專案路徑 → 目前角色與專案啟用的個人 Skill
 const unassignedOf = {};  // 專案路徑 → {names, version}：角色對照還沒有的 ADF Skill
 const skillAllowed = name => {  // 依角色分工（設計 13.3）；與 roles.allowed 相同
   const r = S.role_skills[S.settings.role]; return !r || !name.startsWith('adf-') || r.primary.includes(name) || r.available.includes(name);
 };
 function roleSkills(path) {  // 選單：這個角色可用的 Skill，主要的排前面
   const r = S.role_skills[S.settings.role], all = (skillsOf[path] || []).filter(s => skillAllowed(s.name));
-  return r ? [...all.filter(s => r.primary.includes(s.name)), ...all.filter(s => !r.primary.includes(s.name))] : all;
+  const adf = r ? [...all.filter(s => r.primary.includes(s.name)), ...all.filter(s => !r.primary.includes(s.name))] : all;
+  return [...(personalOf[path] || []), ...adf];  // 個人 Skill（設計 13.4）是自己啟用的，放最前面
 }
 function refreshRoleHint() {
-  const lines = [], u = unassignedOf[current];
+  const lines = [], u = unassignedOf[current], acp = S.agents.find(a => a.id === $('agent').value)?.kind === 'acp';
+  if (acp && personalOf[current]?.length) lines.push('此 AI 以讀檔方式使用個人 Skill。');
   if (S.role_skills[S.settings.role]) {
-    if (S.agents.find(a => a.id === $('agent').value)?.kind === 'acp') lines.push('此 AI 的角色分工僅為提示。');
+    if (acp) lines.push('此 AI 的角色分工僅為提示。');
     if (u?.names.length) lines.push(`此專案的 ADF 有 ${u.names.length} 支 Skill 尚未分配角色，先視為工程師專用（對照依 ADF ${u.version}）。`);
   }
   $('roleHint').textContent = lines.join(''); $('roleHint').hidden = !lines.length; $('roleHint').title = lines.length && u ? u.names.join('、') : '';
@@ -301,12 +304,12 @@ function refreshRoleHint() {
 let skillSel = 0, skillShown = [];
 async function loadSkills(path) {
   let r; try { r = await api().skills(path); } catch (e) { r = {}; }
-  skillsOf[path] = (r && r.skills) || []; unassignedOf[path] = {names: (r && r.unassigned) || [], version: (r && r.roles_adf_version) || ''};
+  skillsOf[path] = (r && r.skills) || []; personalOf[path] = (r && r.personal) || []; unassignedOf[path] = {names: (r && r.unassigned) || [], version: (r && r.roles_adf_version) || ''};
   if (path === current) { refreshSkillBtn(); refreshRoleHint(); }
 }
 function refreshSkillBtn() {
   const none = !roleSkills(current).length;
-  $('skillBtn').disabled = none; $('skillBtn').title = none ? '這個專案沒有 ADF Skill' : '選擇這個專案的 ADF Skill';
+  $('skillBtn').disabled = none; $('skillBtn').title = none ? '這個專案沒有 ADF Skill' : '選擇這個專案的 ADF Skill 或自己的 Skill';
 }
 let skillBlurTimer = null;
 function skillMenuClose() { $('skillMenu').hidden = true; skillShown = []; }
@@ -320,7 +323,7 @@ function skillMenuOpen(q) {
   skillSel = Math.min(skillSel, skillShown.length - 1);
   skillShown.forEach((s, i) => {
     const d = document.createElement('div'); d.className = 'sk' + (i === skillSel ? ' on' : '');
-    const b = document.createElement('b'); b.textContent = '/' + s.name;
+    const b = document.createElement('b'); b.textContent = (s.personal ? '🧩 /' : '/') + s.name;
     const t = document.createElement('span'); t.textContent = s.description || '';
     d.append(b, t);
     d.onmousedown = ev => { ev.preventDefault(); skillPick(s.name); };
@@ -361,6 +364,76 @@ $('input').addEventListener('blur', () => { clearTimeout(skillBlurTimer); skillB
 $('skillBtn').onmousedown = ev => ev.preventDefault();  // 不讓輸入框失焦
 $('skillMenu').onmousedown = ev => ev.preventDefault();  // 拖曳捲軸也不失焦
 
+// ---------- 我的 Skill：個人補充包（設計 13.4）----------
+let packItems = [];
+function packMsg(text, bad, items) {
+  const m = $('pkMsg'); m.hidden = !text; m.className = 'result' + (bad ? ' bad' : ' ok'); m.textContent = text || '';
+  if (items?.length) { const ul = document.createElement('ul'); items.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); }); m.appendChild(ul); }
+  if (text) m.scrollIntoView({block: 'nearest'});
+}
+async function packLoad() {
+  packItems = (await api().packs_list(current)).packs; const box = $('pkList'); box.textContent = '';
+  if (!packItems.length) { const p = document.createElement('p'); p.className = 'mute'; p.textContent = '還沒有補充包。可以從範本建立一個，或匯入同事給你的 zip。'; box.appendChild(p); }
+  packItems.forEach(p => box.appendChild(packCard(p)));
+}
+async function packChanged() { await packLoad(); if (current) await loadSkills(current); }
+function packCheck(text, on, fn) {
+  const l = document.createElement('label'), c = document.createElement('input'); c.type = 'checkbox'; c.checked = on; c.onchange = () => fn(c.checked); l.append(c, text); return l;
+}
+function packCard(p) {
+  const d = document.createElement('div'); d.className = 'pack'; d.dataset.id = p.id;
+  const set = async ch => { const r = await api().pack_set(p.id, ch); if (r.error) packMsg(r.error, true); await packChanged(); };
+  const row = (cls, ...els) => { const e = document.createElement('div'); e.className = cls; e.append(...els); d.appendChild(e); return e; };
+  const span = (cls, t) => { const e = document.createElement('span'); e.className = cls; e.textContent = t; return e; };
+  const name = document.createElement('b'); name.textContent = `🧩 ${p.id}`;
+  row('top', packCheck('啟用', p.enabled, v => set({enabled: v})), name, span('mute', `v${p.version || '？'}・${p.skills.length} 個 Skill`), span('st' + (p.why ? '' : ' on'), p.why || '使用中'));
+  if (p.description) row('mute', p.description);
+  if (p.problems.length) {
+    row('bad', '檢查沒有通過，不會交給 AI：');
+    const ul = document.createElement('ul'); ul.className = 'bad'; p.problems.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); }); d.appendChild(ul);
+  }
+  const ul = document.createElement('ul'); p.skills.forEach(s => { const li = document.createElement('li'), c = document.createElement('code'); c.textContent = `/${p.id}:${s.name}`; li.append(c, ` ${s.description}`); ul.appendChild(li); }); d.appendChild(ul);
+  row('pick', span('mute', '角色（都不勾＝全部）'), ...Object.entries(S.roles).map(([k, t]) => packCheck(t, p.roles.includes(k), v => set({roles: v ? [...p.roles, k] : p.roles.filter(x => x !== k)}))));
+  const all = p.projects === 'all', sel = document.createElement('select');
+  sel.add(new Option('所有專案', 'all')); sel.add(new Option('只在勾選的專案', 'some')); sel.value = all ? 'all' : 'some';
+  sel.onchange = () => set({projects: sel.value === 'all' ? 'all' : current ? [current] : []});
+  const pick = row('pick', span('mute', '專案'), sel);
+  if (!all) S.projects.forEach(x => { const l = packCheck(x.name, p.projects.includes(x.path), v => set({projects: v ? [...p.projects, x.path] : p.projects.filter(y => y !== x.path)})); l.title = x.path; pick.appendChild(l); });
+  const btn = (t, fn, cls) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.className = cls || ''; b.onclick = fn; return b; };
+  const exp = btn('匯出 zip', async () => { const r = await api().pack_export(p.id); if (!r.cancelled) packMsg(r.error || `已匯出：${r.file}`, !!r.error, r.problems); });
+  exp.disabled = !!p.problems.length;
+  row('btnrow', btn('開啟檔案位置', async () => { const r = await api().pack_reveal(p.id); if (r.error) packMsg(r.error, true); }), exp,
+    btn('刪除', async () => {
+      if (!confirm(`刪除補充包「${p.id}」？\n（最後一份會留在 ~/.adf-desktop/packs-old/，需要時可以找回）`)) return;
+      const r = await api().pack_delete(p.id); packMsg(r.error || `已刪除「${p.id}」`, !!r.error); await packChanged();
+    }, 'danger'));
+  return d;
+}
+async function packAdded(r) {
+  if (r.cancelled) return;
+  if (r.exists) {
+    if (!confirm(`已經有「${r.id}」（v${r.old_version || '？'}），要用匯入的 v${r.version || '？'} 覆蓋嗎？\n（啟用設定會保留；原本那份會留在 ~/.adf-desktop/packs-old/）`)) return;
+    r = await api().pack_import_replace();
+  }
+  if (r.error) { packMsg(r.error, true, r.problems); return; }
+  packMsg(`「${r.id}」已${r.replaced ? '更新' : '加入並啟用'}（${r.skills} 個 Skill），下一則訊息生效。`, false, r.skipped?.length ? [`沒有複製（補充包用不到）：${r.skipped.join('、')}`] : []);
+  $('pkForm').hidden = true; await packChanged();
+}
+$('btnPacks').onclick = async () => {
+  packMsg(''); $('pkForm').hidden = true; $('pkAcp').hidden = S.agents.find(a => a.id === $('agent').value)?.kind !== 'acp';
+  await packLoad(); if (!$('packDlg').open) $('packDlg').showModal();
+};
+$('pkClose').onclick = () => $('packDlg').close();
+$('pkZip').onclick = async () => { packMsg(''); await packAdded(await api().pack_import('zip')); };
+$('pkFolder').onclick = async () => { packMsg(''); await packAdded(await api().pack_import('folder')); };
+$('pkNew').onclick = () => { packMsg(''); $('pkForm').reset(); $('pkForm').hidden = false; $('pkId').focus(); };
+$('pkCancel').onclick = () => { $('pkForm').hidden = true; packMsg(''); };
+$('pkForm').onsubmit = async ev => {
+  ev.preventDefault(); $('pkCreate').disabled = true;
+  try { await packAdded(await api().pack_create(...['pkId', 'pkDesc', 'pkSkill', 'pkWhen', 'pkSteps'].map(k => $(k).value))); }
+  finally { $('pkCreate').disabled = false; }
+};
+
 // ---------- 對話 ----------
 function setState(s) {
   $('robot').setAttribute('class', s); $('status').innerText = STATE_TEXT[s] || s;
@@ -392,7 +465,7 @@ async function send(text) {
   if (!current || !text.trim()) return;
   const c = chatOf(current); if (c.busy) return;
   if (updating[current]) { notice(current, '正在安裝或更新 ADF，完成後才能送出訊息。'); return; }
-  const isSkill = /^\/adf-[A-Za-z0-9_-]+(\s|$)/.test(text.trim());
+  const isSkill = /^\/(adf-[A-Za-z0-9_-]+|[a-z0-9-]+:[a-z0-9_-]+)(\s|$)/.test(text.trim());
   const bg = isSkill ? null : c.background;  // 呼叫 Skill 時 / 要在最前面，不併入背景補充詞
   const tk = c.ticket;                       // 議題單內容（設計 13.15）；Skill 訊息時接在說明之後（設計 13.20）
   addUser(current, text, bg, tk, isSkill); c.botMsg = null;
@@ -433,7 +506,7 @@ window.onAgentEvent = e => {
       if (c.botMsg) { c.botMsg.innerHTML = md(c.botMsg.dataset.raw); markTerms(c.botMsg); linkify(c.botMsg, path); clipControls(c.botMsg, path); c.log.push({who: 'AI', text: c.botMsg.dataset.raw}); }
       c.botMsg = null; break;
     case 'text': c.botMsg = null; addBot(path, e.text); break;
-    case 'tool': if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path}); addEl(path, 'tool', `⚙ ${e.name}：${e.summary}`); break;
+    case 'tool': if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path}); addEl(path, 'tool', e.name === 'Skill' && /^\/?[a-z0-9-]+:/.test(e.summary) ? `🧩 ${e.summary.replace(/^\//, '')}` : `⚙ ${e.name}：${e.summary}`); break;
     case 'notice': if (c.botMsg) window.onAgentEvent({type: 'text_end', project: path}); notice(path, e.text); break;
     case 'permission': permissionCard(path, e); break;
     case 'question': questionCard(path, e); break;
@@ -1944,7 +2017,7 @@ $('tkSyncMode').onchange = async () => {
 };
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
 $('role').onchange = async () => {
-  await saveSettings({role: $('role').value}); fillStyles(); fillApproval(); refreshRoleHint(); if (current) refreshSkillBtn(); skillMenuClose();
+  await saveSettings({role: $('role').value}); fillStyles(); fillApproval(); refreshRoleHint(); if (current) { refreshSkillBtn(); await loadSkills(current); } skillMenuClose();
   for (const k in versionCache) if (versionCache[k]) { const dev = S.settings.role === 'dev'; versionCache[k].can_run = dev; versionCache[k].can_install = dev && !!versionCache[k].install_target; }  // 畫面提示；後端仍會檢查角色
   if (current) loadVersion(current);
   if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);

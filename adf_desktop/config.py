@@ -7,6 +7,7 @@
   cache/         匯出的報表網頁、ADF 版本清單（versions.json）、下載的更新腳本（<tag>/）
   logs/          ADF 更新記錄（adf-update-*.log，保留最近 50 份）
   clips/         個人的補充詞，每個專案一個檔（clips.py）
+  packs/         個人 Skill 補充包（packs.py）；packs-old/ 是刪除或覆蓋前的最後一份
 """
 from __future__ import annotations
 
@@ -158,6 +159,7 @@ DEFAULT_SETTINGS = {
     "approval_mode": "role",  # AI 操作授權：role（依角色）／ask（每次詢問）／auto（非危險操作自動通過），見 agents/runner.py
     "chat_style": "",       # 個人對話策略 id；空白＝依角色預設（prompts.ROLE_STYLE）
     "chat_styles": [],      # 自訂策略
+    "packs": [],            # 個人 Skill 補充包的啟用設定：[{id, enabled, roles, projects}]，見 packs.py
     "workspace": str(Path.home() / "ADF-projects"),
     "show_prerelease": False,  # ADF 版本檢查是否列入測試版（-beta／-rc）
     "gitlab_url": "",  # GitLab 位址（環境變數 ADF_DESKTOP_GITLAB_URL 優先），見 gitlab.py

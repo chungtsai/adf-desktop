@@ -38,7 +38,8 @@ DENY = (
     (re.compile(r"skills-lock\.json"), "不允許修改 skills-lock.json"),
     (re.compile(r"report\.mjs(?!.*--json)"), "報表網頁請使用者在畫面上按「開啟報表」，AI 只能用 --json"),
 )
-WRITE_PATH_DENY = (".adf/", "skills-lock.json", ".claude/skills/", ".agents/skills/", ".git/")  # .git/：hooks 與設定會在帶 token 的 git 操作中執行
+WRITE_PATH_DENY = (".adf/", "skills-lock.json", ".claude/skills/", ".agents/skills/", ".git/",  # .git/：hooks 與設定會在帶 token 的 git 操作中執行
+                   ".adf-desktop/packs/")  # 個人 Skill 會帶到每個專案，只由使用者自己改
 SAFE_CMDS = {"ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "sort", "uniq", "tree", "stat"}
 SAFE_GIT = {"status", "log", "diff", "show", "branch", "ls-files", "blame", "rev-parse", "remote", "shortlog", "describe"}
 READ_TOOLS = {"Read", "Glob", "Grep", "LS", "Skill", "TodoWrite", "WebSearch", "ToolSearch", "ListMcpResourcesTool"}
@@ -243,7 +244,7 @@ class AgentRunner:
             if not settings.get("allow_write"):
                 return False, None, "目前是唯讀模式：請說明要改什麼，並請使用者在畫面上開啟「允許修改檔案」或交給工程師"
             if any(p in path.replace("\\", "/").lower() for p in WRITE_PATH_DENY):
-                return False, None, "這個路徑由 ADF 工具管理，不允許直接修改"
+                return False, None, "這個路徑由 ADF 工具或使用者自己管理，不允許直接修改"
             if approval_mode(settings) == "auto":
                 return True, None, ""
             return await self._ask_permission(project, tool, path)

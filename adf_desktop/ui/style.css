@@ -209,6 +209,22 @@ button.danger { color:var(--bad); border-color:#f0c4c4; }
 .style-pick { display:flex; gap:4px; align-items:center; font-size:12px; color:var(--mute); margin-left:6px; }
 .style-pick label { display:flex; gap:4px; align-items:center; }
 #style { max-width:140px; font-size:12px; padding:3px 4px; }
+/* 我的 Skill：個人補充包 */
+#btnPacks { background:#2a3342; color:#fff; border-color:#38445a; font-size:12px; }
+#packDlg { width:min(680px,94vw); }
+#packDlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:10px; max-height:88vh; overflow-y:auto; }
+#packDlg form { padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
+#packDlg form[hidden] { display:none; }
+.pack { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-top:8px; font-size:13px; display:flex; flex-direction:column; gap:6px; }
+.pack .top { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.pack .top b { overflow-wrap:anywhere; }
+.pack .top .st { margin-left:auto; font-size:12px; color:var(--mute); }
+.pack .top .st.on { color:var(--ok); }
+.pack ul { margin:0; padding-left:18px; overflow-wrap:anywhere; }
+.pack .bad { color:var(--bad); }
+.pack .pick { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; }
+.pack .pick label, .pack .top label { display:flex; flex-direction:row; align-items:center; gap:4px; }
+.pack .btnrow button { font-size:12px; padding:3px 9px; }
 #agent { max-width:170px; } #model { width:96px; }
 
 /* 連結與文件檢視器 */

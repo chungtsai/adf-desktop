@@ -22,6 +22,7 @@
     <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
     <label>我的角色<select id="role"></select></label>
     <div class="mute small" id="roleHint" hidden></div>
+    <button type="button" id="btnPacks" title="你自己常用的 Skill，可以跨專案使用，不會寫進專案">🧩 我的 Skill</button>
     <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交、安裝套件、送資料到網路、讀帳密等）一律會問；git push、刪除整個資料夾等一律拒絕。">AI 操作授權<select id="approval"></select></label>
     <div class="mute small" id="approvalHint"></div>
     <label title="本機 ADF 的進度（對應的 Work Item、階段推進、等待、完成）要不要寫回 GitLab 的議題單。只在開議題單看板、重新整理、進度頁更新後檢查；留言與狀態都用固定範本，不經 AI。">議題單進度回填<select id="tkSyncMode"><option value="preview">每次先給我看</option><option value="auto">自動回填</option><option value="off">關閉</option></select></label>
@@ -369,6 +370,28 @@
     <details><summary>實際送給 AI 的說明</summary><pre id="stPreview"></pre></details>
     <div class="actions"><button type="button" id="stDelete" class="danger">刪除</button><span style="flex:1"></span><button value="cancel" formnovalidate>取消</button><button type="button" id="stSaveAs">另存新的</button><button type="button" class="primary" id="stSave">儲存並使用</button></div>
   </form>
+</dialog>
+
+<dialog id="packDlg">
+  <div class="dlg">
+    <h3>我的 Skill</h3>
+    <p class="mute" style="margin:0">個人補充包：你自己常用、不屬於 ADF 官方流程的 Skill。只存在這台電腦，可以跨專案使用，不會寫進專案或影響其他人。補充包只提供做事的步驟，不能放寬授權或 ADF 的限制。</p>
+    <p class="mute" id="pkAcp" style="margin:0" hidden>此 AI 以讀檔方式使用個人 Skill。</p>
+    <div class="btnrow"><button type="button" id="pkZip">匯入 zip</button><button type="button" id="pkFolder">匯入資料夾</button><button type="button" id="pkNew">從範本建立</button></div>
+    <form id="pkForm" hidden>
+      <div class="st-fields">
+        <label>補充包名稱（小寫英文、數字、-）<input id="pkId" maxlength="64" placeholder="pm-kit" autocapitalize="off" spellcheck="false"></label>
+        <label>補充包說明<input id="pkDesc" maxlength="200" placeholder="PM 常用工作"></label>
+        <label>Skill 名稱（小寫英文、數字、-）<input id="pkSkill" maxlength="64" placeholder="customer-reply" autocapitalize="off" spellcheck="false"></label>
+        <label>什麼時候用<input id="pkWhen" maxlength="300" placeholder="要寫給客戶的回覆信時"></label>
+      </div>
+      <label>步驟（告訴 AI 怎麼做，之後可以再改）<textarea id="pkSteps" rows="5" placeholder="1. 先問清楚要回覆哪一件事&#10;2. 用客戶看得懂的話說明，不提程式細節&#10;3. 最後附上預計完成時間"></textarea></label>
+      <div class="actions"><button type="button" id="pkCancel">取消</button><button class="primary" id="pkCreate">建立</button></div>
+    </form>
+    <div id="pkMsg" class="result" role="status" hidden></div>
+    <div id="pkList"></div>
+    <div class="actions"><button type="button" id="pkClose">關閉</button></div>
+  </div>
 </dialog>
 
 <dialog id="loginDlg">
