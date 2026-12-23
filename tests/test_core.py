@@ -824,10 +824,6 @@ class AuthTest(unittest.TestCase):
             self.assertFalse(api._runner.busy.get(d), "未登入時不可送出")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ApprovalModeTest(unittest.TestCase):
     """AI 操作授權：依角色／每次詢問／非危險操作自動通過；危險操作一律詢問，禁止事項一律拒絕。"""
 
@@ -1152,3 +1148,7 @@ class SkillListTest(unittest.TestCase):
         out = pr.skill_for_acp(msg)
         self.assertTrue(out.startswith("請使用 ADF Skill `adf-develop`：依議題單 #12 處理\n\n---\n\n"))
         self.assertTrue(out.endswith("</adf-desktop-ticket>"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -53,7 +53,7 @@ def save_json(path: Path, data) -> None:
 
 
 ROLES = {
-    "pm": "專案經理（PM）",
+    "pm": "專案經理／主管（PM）",
     "sa": "系統分析師（SA）",
     "qa": "測試／驗收人員",
     "dev": "工程師",

@@ -293,6 +293,15 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
     try:
         val = lambda i: f"document.getElementById('{i}').value"  # noqa: E731
         hint = "(()=>{const h=document.getElementById('tkdStartHint'); return h.hidden ? '' : h.textContent})()"
+        set_role = lambda v: js(f"document.getElementById('role').value={json.dumps(v)}; document.getElementById('role').onchange()")  # noqa: E731
+        set_role("pm")  # PM 不使用 adf-develop：只有改狀態的表單（設計 13.3）
+        _wait(w, "S.settings.role === 'pm'", 10)
+        a["ai_pm_open"] = open_detail(4, "start")
+        js("document.querySelector('#tkdActs [data-act=start]').click()")
+        a["ai_pm_form"] = js("!document.getElementById('tkdStartMod') && document.getElementById('tkdForm').innerText.includes('由工程師或 SA 進行')")
+        js("document.getElementById('tkdCancel').click(); document.getElementById('tkdClose').click()")
+        set_role("dev")
+        _wait(w, "S.settings.role === 'dev'", 10)
         a["ai_open"] = open_detail(4, "start")
         js("document.querySelector('#tkdActs [data-act=start]').click()")
         a["ai_form"] = _wait(w, "!!document.getElementById('tkdStartMod') && 'ok'", 10)
@@ -342,7 +351,7 @@ def _ticket_actions_flow(api, w, path: str, iid_new: int, a: dict) -> None:
         and a["comment_form"] and a["comment_send_disabled_blank"] and a["comment_notes"] == 1 and a["comment_status_same"] == "待確認"
         and a["fix_open"] and a["fix_buttons"] == "修正狀態｜Module…｜指派…｜留言…" and a["fix_form"] and a["fix_options"] == 9
         and a["fix_send_disabled_nostatus"] and a["fix_send_enabled"] and a["fix_done"] and a["fix_col"]
-        and a["ai_open"] and a["ai_form"] and a["ai_default"] == ",NEW/FEATURE,true"
+        and a["ai_pm_open"] and a["ai_pm_form"] and a["ai_open"] and a["ai_form"] and a["ai_default"] == ",NEW/FEATURE,true"
         and a["ai_busy"] == "CHANGE/FEATURE｜admin-auth 目前的 Work Item 是 WI-003（#5），尚未結案。先完成 #5，或改選別的 Module"
         and a["ai_free"] == "CHANGE/FEATURE｜" and a["ai_conflict"]
         and (a["ai_chat"] or "").startswith("/adf-develop 依議題單 #4 處理：Module survey，建立 CHANGE Work Item（Intent：FEATURE）。")
@@ -994,10 +1003,15 @@ def _assist_flow(api, w, path: str, gbase: str, s: dict) -> None:
         gitlab.api(gbase, tok, "PUT", f"/projects/g%2Fp1/issues/{iid}", body={"add_labels": "adf-status::confirmed", "remove_labels": "adf-status::new"})
         js(f"tkOpenAt(TK.path, {iid}, TK.ctx)")
         _wait(w, "!!document.querySelector('#tkdActs [data-act=start]')", 20)
+        s["no_adf_after_confirm"] = js("!document.getElementById('tkdAdfBtn') && !!document.getElementById('tkdReplyBtn')")
+        js("document.getElementById('tkdClose').click()")
+        set_role("dev")  # PM 不使用 adf-develop（設計 13.3）：開始處理的 ADF 表單用工程師檢查
+        _wait(w, "S.settings.role === 'dev'", 10)
+        js(f"tkOpenAt(TK.path, {iid}, TK.ctx)")
+        _wait(w, "!!document.querySelector('#tkdActs [data-act=start]')", 20)
         js("document.querySelector('#tkdActs [data-act=start]').click()")
         s["start_preselect"] = _wait(w, "(()=>{const k=document.getElementById('tkdStartKind'), h=document.getElementById('tkdStartHint');"
                                         " return k ? document.getElementById('tkdStartMod').value + '|' + k.value + '|' + (h.hidden ? '' : h.textContent) : ''})()", 20)
-        s["no_adf_after_confirm"] = js("!document.getElementById('tkdAdfBtn') && !!document.getElementById('tkdReplyBtn')")
         js("document.getElementById('tkdCancel').click(); document.getElementById('tkdClose').click()")
         # ── 工程師看不到這兩個按鈕 ──
         set_role("dev")
@@ -1225,6 +1239,7 @@ def run(api, out: str) -> None:
             else:
                 result["steps"]["update"] = "skip：ADF_FRAMEWORK_REPO 必須是 file:// 的假 repo"
         result["steps"]["approval"] = _approval(api, w)
+        result["steps"]["role_skills"] = _role_skills(api, w)
         result["steps"]["layout"] = _layout(w)
         result["ui"] = json.loads(w.evaluate_js(
             "JSON.stringify({robot: document.getElementById('robot').getAttribute('class'),"
@@ -1591,6 +1606,34 @@ def _approval(api, w) -> dict:
     finally:
         api._store.update_settings(before)
         js("fillApproval()")
+    return r
+
+
+def _role_skills(api, w) -> dict:
+    """角色 → Skill 對照（設計 13.3）：PM 的 Skill 選單只列可用的、直接輸入 /adf-develop 送出前說明轉交對象並保留文字；
+    工程師的選單不受限；ACP 顯示「僅為提示」。結束時還原角色。"""
+    js = w.evaluate_js
+    before = api._store.settings.get("role")
+    set_role = lambda v: (js(f"document.getElementById('role').value={json.dumps(v)}; document.getElementById('role').onchange()"),  # noqa: E731
+                          _wait(w, f"S.settings.role === {json.dumps(v)}", 10))
+    r: dict = {}
+    try:
+        r["total"] = _wait(w, "(skillsOf[current] || []).length", 20)
+        set_role("pm")
+        r["pm_menu"] = js("roleSkills(current).map(s => s.name).join()")
+        js("document.getElementById('input').value=''; send('/adf-develop 自測')")
+        r["pm_blocked"] = _wait(w, "[...document.querySelectorAll('.chat.on .notice')].some(n => n.textContent.includes('這一步（adf-develop）由SA 或工程師負責'))"
+                                   " && document.getElementById('input').value === '/adf-develop 自測' && !chatOf(current).busy && 'ok'", 10)
+        js("document.getElementById('input').value=''")
+        r["acp_hint"] = js("(()=>{const o=S.agents.find(a => a.id === document.getElementById('agent').value), k=o.kind;"
+                           " o.kind='acp'; refreshRoleHint(); const t=document.getElementById('roleHint').textContent; o.kind=k; refreshRoleHint(); return t})()")
+        set_role("dev")
+        r["dev_total"] = js("roleSkills(current).length")
+        r["dev_hint_hidden"] = js("document.getElementById('roleHint').hidden")
+    finally:
+        set_role(before)
+    r["pass"] = bool(r["total"] and (r["pm_menu"] or "").startswith("adf-acceptance-checklist,adf-ask,") and "adf-develop" not in r["pm_menu"]
+                     and r["pm_blocked"] and "僅為提示" in r["acp_hint"] and r["dev_total"] == r["total"] and r["dev_hint_hidden"])
     return r
 
 

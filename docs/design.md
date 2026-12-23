@@ -744,7 +744,7 @@ PoC 期間的發現：
 
 採用「一包＋模式切換」（評估時的方案 A）。**本節所有功能只改 ADF Desktop，不改 adf-framework**（不需要 ADF 發新版，專案也不必更新 ADF）。
 
-- 專案一律安裝完整的 37 支 ADF Skill，`skills-lock.json`、版本規則與 ADF 流程都不變。**不依角色拆分或部分安裝**：37 支一致是 `project.mjs` 的檢查條件，lock 是團隊共用的，而且 `adf-develop` 的 Stage 與追溯是跨角色串起來的。
+- 專案一律安裝完整的 38 支 ADF Skill，`skills-lock.json`、版本規則與 ADF 流程都不變。**不依角色拆分或部分安裝**：38 支一致是 `project.mjs` 的檢查條件，lock 是團隊共用的，而且 `adf-develop` 的 Stage 與追溯是跨角色串起來的。
 - 同一個專案、同一份 Module，由 App 依「角色模式」決定 AI 主動使用哪些 Skill、顯示哪些快捷按鈕與常用文字。
 - 角色是使用者自己選的分工提示，**不是權限控管**（與 12.1、12.10 相同）。真正的權限由內網 GitLab 管：受保護分支（例如只有 Maintainer 能合併）與 MR 審核慣例，例如需求與 Rule 由 SA 審、程式由工程師審、Gate 核准的 MR 由長官審。GitLab 免費版沒有強制的 `CODEOWNERS` 審核（13.9 第 8 項），`CODEOWNERS` 只當成「該找誰審」的提示。
 - 個人 Skill 補充包放在使用者自己的目錄，**不進專案、不進 `skills-lock.json`、不進 git**，可以跨專案使用（13.4）。
@@ -788,13 +788,13 @@ PoC 期間的發現：
 ```json
 {
   "version": 1,
-  "adf_version": "5.9.0",
-  "adf_skills": ["adf-acceptance-checklist", "adf-ask", "…（ADF 5.9.0 的 37 支，依 skills.json 順序）"],
+  "adf_version": "5.15.0",
+  "adf_skills": ["adf-acceptance-checklist", "adf-ask", "…（ADF 5.15.0 的 38 支，依 skills.json 順序）"],
   "roles": {
     "pm": {
       "primary":   ["adf-ask", "adf-acceptance-checklist", "adf-standard-impact-analysis",
                     "adf-standards-applicability", "adf-traceability-check"],
-      "available": ["adf-report", "adf-tech", "adf-requirement-analysis", "adf-development-complete"],
+      "available": ["adf-report", "adf-tech", "adf-requirement-analysis"],
       "handoff": "需求與規格交給 SA；設計、實作、測試與結案交給工程師；核准由 Human 核准者在 ADF 流程中進行。"
     },
     "sa": {
@@ -815,7 +815,7 @@ PoC 期間的發現：
 - 只有 `roles` 裡有的角色（本版：`pm`、`sa`）才套用對照；`dev`、`qa`、`other` 不套用，Skill 全部可用，與目前相同。
 - `adf_skills` 是這份對照所依據的 ADF 版本 Skill 清單（從 adf-framework 的 `skills.json` 複製，App 升級對照時一起更新）。`dev_only` 列出刻意只給工程師的 Skill。
 - **App 的單元測試**：`adf_skills` 的每一支 Skill，必須出現在至少一個角色的 `primary`／`available`，或列在 `dev_only`（三者擇一，不可重複分類）；`roles` 裡的名稱都必須在 `adf_skills` 中。這樣 ADF 新增 Skill 而對照沒有更新時，測試會失敗。
-- **執行時**：App 讀專案 `skills-lock.json` 的 Skill 清單。對照表有、專案沒有的略過；專案有、`adf_skills` 沒有的（專案的 ADF 比對照新）一律視為 `dev_only`，並在設定畫面提示「此專案的 ADF 有 N 支 Skill 尚未分配角色（對照依 ADF 5.9.0）」。
+- **執行時**：App 讀專案 `skills-lock.json` 的 Skill 清單。對照表有、專案沒有的略過；專案有、`adf_skills` 沒有的（專案的 ADF 比對照新）一律視為 `dev_only`，並在設定畫面提示「此專案的 ADF 有 N 支 Skill 尚未分配角色（對照依 ADF 5.15.0）」。
 
 **後續版本的草案**（本版不實作）：業務 primary `ask`、`acceptance-checklist`、`requirement-analysis`；客服 primary `ask`；QA primary `test-generation`、`new-test`、`acceptance-checklist`、`traceability-check`。
 
@@ -827,6 +827,20 @@ PoC 期間的發現：
 - ACP（agy 等）：Skill 呼叫不一定經過授權詢問，只能靠情境說明，畫面在 AI 選單旁註明「此 AI 的角色分工僅為提示」。
 - 改角色後下一則訊息生效（同 12.2）：SDK 每次 `run()` 重建 options；ACP 以 `style_key` 一併判斷是否補送。
 - 「更新 ADF」與「AI 操作授權」仍依角色本身判斷，與 Skill 對照無關。
+
+#### 13.3.1 實作狀態（2026-12-23）
+
+- **已實作**：`adf_desktop/roles.json`（對照表）、`roles.py`（`allowed`、`deny_reason`、`sdk_skills`、`unassigned`）、`prompts.role_section`（「你的分工」）、`runner.gate` 與 `AcpAgent._decide` 的檢查、`pm` 改名為「專案經理／主管（PM）」並調整 `ROLE_GUIDE`。
+- **與原設計的差異**：
+  - PM 的 `available` 移除 `adf-development-complete`：與 `handoff`「結案交給工程師」矛盾（2026-12-23 使用者確認）。
+  - ADF 5.9.0 與 5.15.0 的 Skill 清單相同，都是 38 支；原文的 37 支是誤記。
+  - 名單與「尚未分配」依專案 `.claude/skills`、`.agents/skills` 實際存在的 Skill，不讀 `skills-lock.json`。專案自己的其他 Skill（不是 `adf-` 開頭）不受角色限制。
+- **補充**：
+  - 直接輸入 `/adf-xxx` 不經 Skill 工具檢查，所以 `Api.send` 送出前先擋下、說明由誰負責，並把文字放回輸入框；Skill 選單只列這個角色可用的，主要的排前面。
+  - PM 的「開始處理」改用只改狀態的表單（13.20 的表單會啟動 `adf-develop`）；SA 與工程師不變。
+  - 對話中途改角色：ACP 在下一則訊息補上新的分工，改成不受限的角色時說明先前的限制不再適用。
+- **驗證**：`tests/test_roles.py` 9 項；以真的 Claude（haiku）在暫存專案要求執行 `adf-develop`，PM 說明轉交工程師而沒有執行，工程師則實際執行；macOS 畫面自測 `steps.role_skills`、`steps.ticket_actions`（`ai_pm_*`）、`steps.ticket_assist` 通過。
+- **沒有驗證**：Windows 畫面；agy 等 ACP 代理是否遵守分工說明；真實專案中 `adf-develop` 走到其他角色的 Stage 時，SA 的 AI 是否會停下來。
 
 ### 13.4 個人 Skill 補充包
 
@@ -2584,7 +2598,8 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 | 範圍 | 節 | 狀態 |
 |---|---|---|
 | 基礎：Git、進度、待確認、詞彙、角色說法、AI 切換、權限、登入引導 | 11、12 | 完成 |
-| 角色、Skill 對照、個人補充包、快捷、遠端快捷 | 13.1–13.6 | **尚未實作**（2026-12-22 更正，先前誤記為完成）；列入本版待辦第 9–12 項。跨專案的**議題單**看板已完成（13.24） |
+| 角色與 Skill 對照 | 13.2、13.3 | 完成（2026-12-23） |
+| 個人補充包、角色快捷、遠端快捷 | 13.4–13.6 | **尚未實作**（2026-12-22 更正，先前誤記為完成）；列入本版待辦第 10–12 項。跨專案的**議題單**看板已完成（13.24） |
 | GitLab 連線、clone、推送、安裝 ADF | 13.10、13.11 | 完成（實機驗證見下） |
 | 議題單：看板、提出需求、處理動作、討論、設定單、編輯、收件匣、Module 與 Work Item、開始處理、互斥標籤、代外部建立與子類、跨專案看板與批次、統計、整理成 ADF 說法與給外部的回覆 | 13.11–13.20、13.22–13.26 | 完成 |
 | 議題單自動回填進度 | 13.21 | 完成（2026-12-22；預設「每次先給我看」） |
@@ -2601,7 +2616,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
 6. **PoC 遺留**：實際觸發 adf-ask、Claude 權限回呼與 `AskUserQuestion` 攔截（原本因額度用完未驗證；後續是否補過文件沒記）。
 7. **待確認事項 key 變更的影響**：撞名事項的 key 加了訊息雜湊（2026-12-22），這幾筆以前寫過的回應會對不上；若有人已寫過，需要確認是否要遷移。
 8. **待決**（§10）：是否支援 Codex、規則表是否提交 git、腳本來源是否需要內網鏡像。
-9. **角色 → Skill 對照**（13.2、13.3；2026-12-22 決定列回本版）：`roles.json` 與單元測試、Claude 的 `skills` 名單（目前是 `"all"`）、`runner.gate` 檢查、情境說明「你的分工」；`pm` 名稱改為「專案經理／主管（PM）」。
+9. ~~**角色 → Skill 對照**（13.2、13.3）~~ **已完成（2026-12-23）**，見 13.3.1；剩下 Windows 畫面與 ACP 代理的實際表現未驗證。
 10. **角色快捷、常用文字、跨專案總覽**（13.5；列回本版）：PM、SA 的按鈕（目前是固定 5 個 `prompts.QUICK`）、`quick.json` 與個人調整、`snippets.json`、各專案的 Module／Gate 彙總。
 11. **快捷內容遠端更新**（13.6；列回本版）：`remote_quick.py`、`__version__`、設定畫面與檢查工具。`build_mac.sh` 已會傳 `ADF_DESKTOP_QUICK_URL`，但 App 還沒有讀取。依賴第 10 項的 `quick.json` 格式。
 12. **個人 Skill 補充包**（13.4；列回本版）：匯入檢查、啟用設定、「我的 Skill」分頁、匯出。依賴第 9 項的 Skill 名單。

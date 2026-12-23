@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 
+from . import roles
 from .config import ROLES
 
 # ---- 個人對話策略（設計 12.2）----
@@ -108,12 +109,29 @@ def style_key(settings: dict) -> str:
     return json.dumps([settings.get("role"), active_style(settings)], ensure_ascii=False, sort_keys=True)
 
 ROLE_GUIDE = {
-    "pm": "關心時程、風險、誰要做什麼、哪些事要他決定；少講程式細節。",
+    "pm": "關心時程、風險、誰要做什麼、哪些事要他決定；可能同時負責多個專案，問整體狀況時先給總結再談單一 Module；少講程式細節。",
     "sa": "關心需求、業務規則、畫面與資料是否正確；可以談規格文件與 BR／VAL／UI 規則，但程式細節要翻成業務語言。",
     "qa": "關心測試情境、驗收清單與測試結果；說明要能對應到 FS／TC／AC 編號。",
     "dev": "是工程師，可以直接談檔案、指令與程式。",
     "other": "可能第一次接觸 ADF，請用最白話的方式說明。",
 }
+
+
+def role_section(settings: dict, standalone: bool = False) -> str:
+    """「你的分工」說明（設計 13.3）。不受限的角色回空字串；對話中途改角色（standalone）時明確說明先前的分工已不適用。"""
+    role = settings.get("role", "pm")
+    r = roles.role_skills(role)
+    if not r:
+        return (f"## 你的分工（角色模式）\n使用者的角色現在是{ROLES.get(role, role)}：ADF Skill 全部可用，先前的角色分工說明不再適用。"
+                if standalone else "")
+    names = lambda key: "、".join(f"`{n}`" for n in r[key])  # noqa: E731
+    head = "角色已在對話中途改變，以下取代先前的分工說明。\n" if standalone else ""
+    return f"""## 你的分工（角色模式）
+{head}使用者是{ROLES.get(role, role)}，你只協助這個角色負責的工作：
+- 主動建議與使用：{names('primary')}
+- 使用者問到時可以用：{names('available')}
+- 其他 `adf-*` Skill 不使用，也不要改用讀取該 Skill 檔案的方式照著執行。{r['handoff']}
+- 流程走到不屬於此角色的 Stage 時（包括其他 Skill 的步驟提到的），說明這一步由誰做、要交給他什麼，並附上「📘 對應的 ADF 說法」，不要自己執行。"""
 
 
 GIT_COMMIT_PUSH_RULE = ("- git commit 與 git push 只在使用者要求時進行：先說明要提交或推送的內容（檔案、差異重點、提交訊息、目標分支），"
@@ -133,6 +151,7 @@ def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
     skill_hint = "" if agent_kind == "claude_sdk" else (
         f"\n- 你可能沒有自動載入 ADF Skill。ADF Skill 放在 `{skills}/<skill-id>/SKILL.md`"
         "（例如 adf-ask），需要時直接讀取該檔並依其步驟執行。")
+    duty = role_section(settings)
     return f"""你是 ADF Desktop 的助手「小 A」，協助團隊成員了解並推進這個專案的 ADF（AI Development Framework）工作。
 
 ## 對話對象
@@ -154,7 +173,7 @@ def context(info: dict, settings: dict, glossary: dict, agent_kind: str) -> str:
 - 不要開啟報表網頁或執行 /adf-report（報表由使用者在畫面上按按鈕開啟）。
 - 如果某個操作被拒絕，改用其他唯讀方式，或直接用已取得的資料回答；不要沒有回覆就結束。{skill_hint}
 
-## 不可以做的事
+{duty + chr(10) * 2 if duty else ''}## 不可以做的事
 - 不得把任何 Review 或 Stage 改成 APPROVED，也不得代替人核准；核准只能由 Human 在 ADF 流程中進行。
 - 不得強制推送（git push --force）、刪除 .adf/、修改 skills-lock.json。
 {GIT_PUSH_RULE if info.get('gitlab_push') or info.get('gitlab_remote') else GIT_COMMIT_PUSH_RULE}

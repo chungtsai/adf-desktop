@@ -363,7 +363,7 @@ blockquote p { margin:.2em 0; }
 
 /* AI 操作授權 */
 #approval { width: 100%; }
-#approvalHint { color: #b8c2d3; font-size: 12px; line-height: 1.4; margin: 2px 0 6px; }
+#approvalHint, #roleHint { color: #b8c2d3; font-size: 12px; line-height: 1.4; margin: 2px 0 6px; }
 .perm-why { color: #9a3412; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; padding: 4px 8px; margin: 4px 0; font-size: 13px; }
 
 /* 本次異動、差異與提交／推送提醒 */

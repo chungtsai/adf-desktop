@@ -22,7 +22,7 @@ from pathlib import Path
 
 import webview
 
-from . import assist, auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, stats, ticket_sync, tickets, tools, updater, versions
+from . import assist, auth, clips, files, gitlab, gitops, inbox, project as proj, prompts, responses, roles, stats, ticket_sync, tickets, tools, updater, versions
 from .agents import AgentRunner, make_agent, oneshot
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
 from . import config
@@ -82,6 +82,7 @@ class Api:
             "settings": self._store.settings,
             "agents": [{k: a.get(k) for k in ("id", "label", "kind", "available", "hint", "models")} for a in agents()],
             "roles": ROLES,
+            "role_skills": roles.DATA["roles"],  # 只有受限的角色（設計 13.3）
             "approval": {"modes": APPROVAL_MODES, "role_map": ROLE_APPROVAL},
             "decisions": responses.DECISIONS,
             "quick": prompts.QUICK,
@@ -242,9 +243,11 @@ class Api:
     def skills(self, path: str) -> dict:
         """專案的 ADF Skill 清單（給對話框的 / 選單）；沒有 ADF 時回空清單。"""
         try:
-            return {"skills": proj.list_skills(self._project(path))}
+            skills = proj.list_skills(self._project(path))
+            return {"skills": skills, "unassigned": roles.unassigned(s["name"] for s in skills),
+                    "roles_adf_version": roles.DATA["adf_version"]}
         except Exception:  # noqa: BLE001
-            return {"skills": []}
+            return {"skills": [], "unassigned": []}
 
     # ---- ADF 版本與更新（設計 12.1）----
     def adf_version(self, path: str, refresh: bool = False) -> dict:
@@ -1741,6 +1744,10 @@ class Api:
     def send(self, path: str, text: str) -> dict:
         if path in self._updating:
             return {"error": "正在安裝或更新 ADF，完成後才能送出訊息"}
+        called = re.match(r"/(adf-[A-Za-z0-9_-]+)(?=\s|$)", text.strip())
+        reason = roles.deny_reason(self._store.settings.get("role"), called.group(1)) if called else ""
+        if reason:  # 直接輸入 /adf-xxx 不經 Skill 工具的檢查，送出前先說明（設計 13.3）
+            return {"error": reason + "如果這是你的工作，請先在左側調整「我的角色」。", "kind": "role"}
         agent_id = self._store.settings.get("agent")
         if next((a for a in agents() if a["id"] == agent_id), {}).get("kind") == "acp":
             text = prompts.skill_for_acp(text)  # ACP 代理不認得 /<name>，改成明確的請求；Claude 代理維持原樣

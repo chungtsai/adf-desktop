@@ -282,20 +282,36 @@ function welcome(p) {
 
 // ---------- ADF Skill 選單 ----------
 const skillsOf = {};  // 專案路徑 → [{name, description}]
+const unassignedOf = {};  // 專案路徑 → {names, version}：角色對照還沒有的 ADF Skill
+const skillAllowed = name => {  // 依角色分工（設計 13.3）；與 roles.allowed 相同
+  const r = S.role_skills[S.settings.role]; return !r || !name.startsWith('adf-') || r.primary.includes(name) || r.available.includes(name);
+};
+function roleSkills(path) {  // 選單：這個角色可用的 Skill，主要的排前面
+  const r = S.role_skills[S.settings.role], all = (skillsOf[path] || []).filter(s => skillAllowed(s.name));
+  return r ? [...all.filter(s => r.primary.includes(s.name)), ...all.filter(s => !r.primary.includes(s.name))] : all;
+}
+function refreshRoleHint() {
+  const lines = [], u = unassignedOf[current];
+  if (S.role_skills[S.settings.role]) {
+    if (S.agents.find(a => a.id === $('agent').value)?.kind === 'acp') lines.push('此 AI 的角色分工僅為提示。');
+    if (u?.names.length) lines.push(`此專案的 ADF 有 ${u.names.length} 支 Skill 尚未分配角色，先視為工程師專用（對照依 ADF ${u.version}）。`);
+  }
+  $('roleHint').textContent = lines.join(''); $('roleHint').hidden = !lines.length; $('roleHint').title = lines.length && u ? u.names.join('、') : '';
+}
 let skillSel = 0, skillShown = [];
 async function loadSkills(path) {
   let r; try { r = await api().skills(path); } catch (e) { r = {}; }
-  skillsOf[path] = (r && r.skills) || [];
-  if (path === current) refreshSkillBtn();
+  skillsOf[path] = (r && r.skills) || []; unassignedOf[path] = {names: (r && r.unassigned) || [], version: (r && r.roles_adf_version) || ''};
+  if (path === current) { refreshSkillBtn(); refreshRoleHint(); }
 }
 function refreshSkillBtn() {
-  const none = !(skillsOf[current] || []).length;
+  const none = !roleSkills(current).length;
   $('skillBtn').disabled = none; $('skillBtn').title = none ? '這個專案沒有 ADF Skill' : '選擇這個專案的 ADF Skill';
 }
 let skillBlurTimer = null;
 function skillMenuClose() { $('skillMenu').hidden = true; skillShown = []; }
 function skillMenuOpen(q) {
-  const m = $('skillMenu'); const all = skillsOf[current] || [];
+  const m = $('skillMenu'); const all = roleSkills(current);
   const k = (q || '').toLowerCase();
   const hit = all.filter(s => !k || s.name.toLowerCase().includes(k) || (s.description || '').toLowerCase().includes(k));
   skillShown = hit.slice(0, 12);
@@ -389,7 +405,7 @@ async function send(text) {
     c.busy = false; renderProjects(); setState('idle');
     notice(current, '這則訊息還沒送出：目前選的 AI 尚未登入。登入後可以一鍵重新送出。');
     showLogin(r.auth, {text, project: current});
-  } else if (r.error) { c.busy = false; renderProjects(); notice(current, '⚠ ' + r.error); setState('error'); }
+  } else if (r.error) { c.busy = false; renderProjects(); notice(current, '⚠ ' + r.error); setState(r.kind === 'role' ? 'idle' : 'error'); if (r.kind === 'role' && !$('input').value) $('input').value = text; }
 }
 
 let renderTimer = null;
@@ -1928,13 +1944,13 @@ $('tkSyncMode').onchange = async () => {
 };
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
 $('role').onchange = async () => {
-  await saveSettings({role: $('role').value}); fillStyles(); fillApproval();
+  await saveSettings({role: $('role').value}); fillStyles(); fillApproval(); refreshRoleHint(); if (current) refreshSkillBtn(); skillMenuClose();
   for (const k in versionCache) if (versionCache[k]) { const dev = S.settings.role === 'dev'; versionCache[k].can_run = dev; versionCache[k].can_install = dev && !!versionCache[k].install_target; }  // 畫面提示；後端仍會檢查角色
   if (current) loadVersion(current);
   if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);
 };
 $('agent').onchange = async () => {
-  await saveSettings({agent: $('agent').value}); fillModels();
+  await saveSettings({agent: $('agent').value}); fillModels(); refreshRoleHint();
   if (current) notice(current, `已切換到 ${agentLabel($('agent').value)}。新的 AI 看不到前面的對話內容，需要的話請把重點再說一次。`);
   const st = await refreshAgent($('agent').value, true);
   if (st.status !== 'ok') showLogin(st.id);
@@ -3215,7 +3231,7 @@ async function openTicket(iid, msg, opts) {  // msg = {text, bad}：重讀後顯
   tkdActions(r); tkdShowMsg(msg);
   if (startKeep) {  // 開始處理時衝突或狀態已變：還能開始處理就帶回剛才的選擇，否則留言放在唯讀框
     const a = (r.actions || []).find(x => x.id === 'start');
-    if (a && r.adf_ready) tkdOpenForm('start', a, startKeep);
+    if (a && r.adf_ready && skillAllowed('adf-develop')) tkdOpenForm('start', a, startKeep);
     else if (startKeep.comment) tkdKeepBox(startKeep.comment, '這張單已不能開始處理，你剛才打的留言在下面，可以複製：');
   } else if (adfKeep) {  // 寫入 ADF 說法時衝突或狀態已變：還能寫就帶回剛才確認到一半的內容（不再呼叫 AI），否則描述放在唯讀框
     if (r.editable) tkdOpenForm('adf', null, {...adfKeep, local: r.local_modules ?? adfKeep.local});
@@ -3295,7 +3311,7 @@ function tkdShowMsg(m) {
 }
 function tkdActions(r) {
   const row = $('tkdActs'); row.innerHTML = '';
-  const ai = r.adf_ready && !TK.dpath.startsWith('gitlab:');  // 開始處理 → 交給 adf-develop（設計 13.20）
+  const ai = r.adf_ready && skillAllowed('adf-develop') && !TK.dpath.startsWith('gitlab:');  // 開始處理 → 交給 adf-develop（設計 13.20）
   for (const a of tkSortActs(r.actions || [])) {
     const b = tkBtn(a.name, () => a.id === 'start' && ai ? tkdOpenForm('start', a) : tkdOpenForm('action', a), 'tk-actb'); b.dataset.act = a.id; row.append(b);
   }
@@ -3515,6 +3531,7 @@ function tkdOpenForm(kind, act, preText) {  // kind: action | assign | comment |
       box.append(tkPicker(m => { st.assignee = m; who.textContent = `${m.name}（@${m.username}）`; }));
     }
     if (act?.id === 'start') box.append(tkEl('div', 'mute', TK.dpath.startsWith('gitlab:') ? '這個專案不在 App 的專案清單，無法交給 AI；這裡只會把狀態改成處理中。'
+      : TK.cur.r.adf_ready ? '交給 AI 開發（adf-develop）由工程師或 SA 進行；這裡只會把狀態改成處理中。'
       : '這個專案沒有安裝 ADF，這裡只會把狀態改成處理中。'));
     if (closedHint) {
       const h = tkEl('div', 'gl-err', 'Issue 已關閉，留言請到 GitLab 補上（下面的文字可以複製）。');
@@ -3837,7 +3854,7 @@ async function showLogin(id, pending, recheck) {
 }
 
 async function switchAgent(id) {
-  $('agent').value = id; await saveSettings({agent: id}); fillModels(); paintBadge(agentStatus[id] || {status: 'checking'});
+  $('agent').value = id; await saveSettings({agent: id}); fillModels(); refreshRoleHint(); paintBadge(agentStatus[id] || {status: 'checking'});
   if (current) notice(current, `已改用 ${agentLabel(id)}。`);
   finishLogin();
 }

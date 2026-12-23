@@ -4,6 +4,7 @@ from __future__ import annotations
 import warnings
 from typing import Callable
 
+from .. import roles
 from .runner import AgentRunner, BaseAgent, summarize
 
 # Read／Glob／Grep／Skill 是唯讀工具，本來就要自動允許、不經 can_use_tool
@@ -31,7 +32,8 @@ class ClaudeSdkAgent(BaseAgent):
             return PermissionResultAllow(updated_input=updated) if ok else PermissionResultDeny(message=reason)
 
         options = ClaudeAgentOptions(
-            cwd=self.project, setting_sources=["project"], skills="all",
+            cwd=self.project, setting_sources=["project"],
+            skills=roles.sdk_skills(settings.get("role"), self.project),  # 依角色分工（設計 13.3）
             allowed_tools=["Read", "Glob", "Grep"],
             system_prompt={"type": "preset", "preset": "claude_code", "append": self.context(settings)},
             can_use_tool=can_use_tool, max_turns=40, model=self.model, resume=self.session,

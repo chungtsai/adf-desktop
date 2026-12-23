@@ -20,6 +20,8 @@ import threading
 import uuid
 from typing import Any, Callable
 
+from .. import roles
+
 Emit = Callable[[dict], None]
 
 
@@ -230,6 +232,10 @@ class AgentRunner:
             if not isinstance(answers, dict):
                 return False, None, "使用者沒有回答"
             return True, {**data, "answers": answers}, ""
+        if tool == "Skill":  # 依角色分工（設計 13.3）
+            reason = roles.deny_reason(settings.get("role"), summarize(tool, data))
+            if reason:
+                return False, None, reason + "請向使用者說明這一步由誰做、要交給他什麼，不要自己執行。"
         if tool in READ_TOOLS:
             return True, None, ""
         if tool in WRITE_TOOLS:

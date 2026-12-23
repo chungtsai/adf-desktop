@@ -12,7 +12,7 @@ import json
 import os
 from typing import Any, Callable
 
-from .. import prompts
+from .. import prompts, roles
 from .runner import AgentRunner, AuthRequired, BaseAgent, WRITE_PATH_DENY, approval_mode, check_command
 
 EDIT_KINDS = {"edit", "delete", "move"}
@@ -174,6 +174,10 @@ class AcpAgent(BaseAgent):
         title = tc.get("title") or kind
         locations = " ".join(str(loc.get("path", "")) for loc in tc.get("locations") or [] if isinstance(loc, dict))
         self._end_stream()
+        reason = roles.deny_reason(self.settings.get("role"), raw.get("skill") or "")  # 多數 ACP 不會為 Skill 送授權詢問
+        if reason:
+            self._emit({"type": "notice", "text": f"已拒絕：{reason}"})
+            return False
         if kind in READ_KINDS:
             return True
         if kind in EDIT_KINDS:
@@ -261,7 +265,8 @@ class AcpAgent(BaseAgent):
             self.sent_context, self.sent_style = True, key
         elif key != self.sent_style:
             # 情境只在第一則送出；對話中改了對話方式（或角色）時，下一則前面補上新的說明，不用重開對話
-            prompt = f"<adf-desktop-style>\n{prompts.style_section(settings, standalone=True)}\n</adf-desktop-style>\n\n{text}"
+            prompt = (f"<adf-desktop-style>\n{prompts.role_section(settings, standalone=True)}\n\n"
+                      f"{prompts.style_section(settings, standalone=True)}\n</adf-desktop-style>\n\n{text}")
             self.sent_style = key
         res = await self.request("session/prompt", {"sessionId": self.sid,
                                                     "prompt": [{"type": "text", "text": prompt}]}, timeout=None)
