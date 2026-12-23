@@ -682,7 +682,7 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
         dcard = f"document.querySelector('#tkBoard .tk-card[data-iid=\"{made.get('iid')}\"]')"
         r["form_due_card"] = _wait(w, f"(()=>{{const c={dcard}; return c ? [...c.querySelectorAll('.tk-c1 .tag')].map(t => t.textContent).join(',') : ''}})()", 30)
         js(f"tkOpenAt(TK.path, {riid}, TK.ctx)")
-        r["requester_detail"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.getElementById('tkdInfo') ? document.getElementById('tkdInfo').innerText : ''", 20)
+        r["requester_detail"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.getElementById('tkdInfo') ? document.getElementById('tkdInfo').innerText.trim() : ''", 20)
         r["requester_detail_sub"] = js("document.querySelector('#tkdMeta .tk-sub')?.textContent || ''")
         js("document.getElementById('tkdClose').click()")
         issue_r, _ = gitlab.api(gbase, gitlab.get_token(gbase), "GET", f"/projects/g%2Fp1/issues/{riid}")
@@ -1180,7 +1180,7 @@ def run(api, out: str) -> None:
         result["steps"]["filter_all_done"] = [w.evaluate_js("document.querySelectorAll('.mod').length"), total,
                                               w.evaluate_js("document.getElementById('qCount').textContent")]
         w.evaluate_js("const s=document.getElementById('qCur'); s.value=''; s.onchange()")
-        w.evaluate_js("document.querySelector('[data-quick=\"專案現況\"]').click()")
+        w.evaluate_js("document.querySelector('[data-quick=status]').click()")
         end = time.time() + 300
         clicked = []
         while time.time() < end:
@@ -1241,6 +1241,7 @@ def run(api, out: str) -> None:
         result["steps"]["approval"] = _approval(api, w)
         result["steps"]["role_skills"] = _role_skills(api, w)
         result["steps"]["packs"] = _packs(api, w)
+        result["steps"]["quick"] = _quick(api, w)
         result["steps"]["layout"] = _layout(w)
         result["ui"] = json.loads(w.evaluate_js(
             "JSON.stringify({robot: document.getElementById('robot').getAttribute('class'),"
@@ -1665,13 +1666,112 @@ def _packs(api, w) -> dict:
         r["deleted"] = msg("已刪除") and not packs.installed().count("selftest-kit") and js("!personalOf[current].length")
     finally:
         js("window.__confirm = false; document.getElementById('packDlg').close()")
-        _wait(w, "!chatOf(current).busy", 30)
+        # 模擬 AI 可能在按過「停止」後才出現提問卡片：持續按停止，直到這回合結束
+        _wait(w, "(()=>{const b=chatOf(current).busy; if (b) document.getElementById('btnStop').click(); return !b})()", 30)
         api._pack_dialog = dialog
         if "selftest-kit" in packs.installed():
             api.pack_delete("selftest-kit")
         shutil.rmtree(tmp, ignore_errors=True)
     r["pass"] = bool(all(r.get(k) for k in ("open", "created", "role_off", "exported", "rejected", "replaced", "kept_roles", "chip", "deleted"))
                      and r["menu_first"] == "selftest-kit:say-hi" and r["overflow_1360"] <= 0 and r["overflow_1040"] <= 0)
+    return r
+
+
+def _quick(api, w) -> dict:
+    """快捷按鈕、常用文字、跨專案總覽（設計 13.5）與遠端更新（13.6，本機的假網站）。結束時還原設定。"""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from . import gitlab, quick
+    js, r = w.evaluate_js, {}
+    old = {k: json.loads(json.dumps(api._store.settings[k])) for k in ("quick", "quick_url", "quick_builtin", "role")}
+    ids = {x["id"] for x in quick.own_snippets()}
+    names = "[...document.querySelectorAll('#quick [data-quick]')].map(b => b.dataset.quick)"
+    has = lambda k, t=15: _wait(w, f"{names}.includes({json.dumps(k)})", t)  # noqa: E731
+    role = lambda v: js(f"(()=>{{const s=document.getElementById('role'); s.value='{v}'; s.onchange()}})()")  # noqa: E731
+    click = lambda i: js(f"document.getElementById('{i}').click()")  # noqa: E731
+    msg = lambda i, t: _wait(w, f"!document.getElementById('{i}').hidden && document.getElementById('{i}').textContent.includes({json.dumps(t)})", 15)  # noqa: E731
+    over = {}
+
+    def widths(dlg):
+        for width in (1360, 1040):
+            w.resize(width, 860)
+            time.sleep(0.6)
+            over[f"{dlg}_{width}"] = js(f"(()=>{{const d=document.querySelector('#{dlg} .dlg');return Math.max(d.scrollWidth-d.clientWidth, document.documentElement.scrollWidth-innerWidth)}})()")
+        w.resize(1360, 860)
+
+    body = json.dumps({"format": 1, "version": "selftest-1", "disabled": ["quick:next"], "quick": [
+        {"id": "team", "label": "團隊按鈕", "desc": "自測用", "text": "團隊文字", "send": True}]}).encode()
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    site, loopback = HTTPServer(("127.0.0.1", 0), Site), gitlab.ALLOW_HTTP_LOOPBACK
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    try:
+        for v, want in (("dev", "tour"), ("sa", "sa-rules"), ("pm", "pm-weekly")):
+            role(v)
+            r[f"role_{v}"] = has(want)
+        js("document.getElementById('input').value=''")
+        js("document.querySelector('[data-quick=pm-standard]').click()")
+        r["slot"] = _wait(w, "(()=>{const i=document.getElementById('input');return i.value.slice(i.selectionStart,i.selectionEnd)==='＿＿＿＿' && !document.getElementById('quickHint').hidden})()", 10)
+        # 調整：隱藏、自訂
+        click("btnQuickSet")
+        _wait(w, "document.getElementById('quickDlg').open && document.querySelectorAll('.qk').length", 10)
+        widths("quickDlg")
+        js("document.querySelector('.qk[data-key=pm-risk] input').click()")
+        r["hidden"] = _wait(w, f"!{names}.includes('pm-risk')", 10)
+        click("qkNew")
+        js("document.getElementById('qkLabel').value='自測按鈕'; document.getElementById('qkText').value='看 {module}（{專案}）'; document.getElementById('qkMod').checked=true; document.getElementById('qkForm').requestSubmit()")
+        r["custom"] = msg("qkMsg", "已儲存") and _wait(w, "QK.buttons.some(b => b.label === '自測按鈕')", 10)
+        # 遠端：取得、標示、只放進輸入框
+        gitlab.ALLOW_HTTP_LOOPBACK = True
+        js(f"document.getElementById('qkSrc').open=true; document.getElementById('qkUrl').value='http://127.0.0.1:{site.server_port}/q.json'; document.getElementById('qkUrlSave').click()")
+        r["remote"] = msg("qkMsg", "已更新到 selftest-1") and has("team") and js(f"!{names}.includes('next')")
+        r["news"] = js("document.getElementById('quickNews').innerText")
+        js("document.getElementById('quickDlg').close(); document.getElementById('input').value=''; document.querySelector('[data-quick=team]').click()")
+        r["remote_input"] = _wait(w, "document.getElementById('input').value==='團隊文字' && document.getElementById('quickHint').textContent.startsWith('🌐') && !chatOf(current).busy", 10)
+        r["remote_state"] = js("[document.getElementById('input').value, document.getElementById('quickHint').textContent, !!chatOf(current).busy, chatOf(current).log.slice(-2).map(x => x.text.slice(0, 60)).join('|')]")
+        js("document.getElementById('input').value=''; [...document.querySelectorAll('#quick button')].find(b => b.textContent === '自測按鈕').click()")
+        r["module"] = _wait(w, "document.getElementById('qmDlg').open", 10)
+        js("document.querySelector('#qmDlg button[value=ok]').click()")
+        r["module_text"] = _wait(w, "document.getElementById('input').value.startsWith('看 ' + moduleIds()[0])", 10)
+        # 常用文字：快捷鍵、新增、插入
+        js("document.getElementById('input').value=''; document.dispatchEvent(new KeyboardEvent('keydown', {key: ';', ctrlKey: true, bubbles: true}))")
+        r["shortcut"] = _wait(w, "document.getElementById('snipDlg').open && document.querySelectorAll('.snip').length", 10)
+        widths("snipDlg")
+        click("snNew")
+        js("document.getElementById('snTitle').value='自測文字'; document.getElementById('snText').value='您好 ＿＿ {今天}'; document.getElementById('snForm').requestSubmit()")
+        r["snippet"] = msg("snMsg", "已儲存")
+        js("const q=document.getElementById('snQ'); q.value='自測文字'; q.oninput(); document.querySelector('.snip .primary').click()")
+        r["inserted"] = _wait(w, "/^您好 ＿＿ \\d{4}-\\d\\d-\\d\\d$/.test(document.getElementById('input').value) && !document.getElementById('snipDlg').open", 10)
+        # 跨專案總覽
+        js("document.getElementById('input').value=''; document.querySelector('[data-quick=pm-portfolio]').click()")
+        r["portfolio"] = _wait(w, "document.getElementById('pfDlg').open && document.querySelectorAll('.pf-p').length && document.getElementById('pfProg').hidden", 120)
+        r["portfolio_text"] = js("document.getElementById('pfBody').innerText.slice(0, 600)")
+        widths("pfDlg")
+        shot = os.environ.get("ADF_DESKTOP_SHOT_QUICK")
+        if shot:
+            r["shot"] = _screenshot(w, shot)
+    finally:
+        js("['quickDlg','snipDlg','pfDlg','qmDlg'].forEach(i => document.getElementById(i).close()); document.getElementById('input').value=''; quickHint(''); document.getElementById('quickNews').hidden=true")
+        site.shutdown()
+        gitlab.ALLOW_HTTP_LOOPBACK = loopback
+        for x in quick.own_snippets():
+            if x["id"] not in ids:
+                quick.remove_snippet(x["id"])
+        api._store.update_settings(old)
+        api._remote.load()
+        role(old["role"])
+        time.sleep(1)
+    r["overflow"] = over
+    r["pass"] = bool(all(r.get(k) for k in ("role_dev", "role_sa", "role_pm", "slot", "hidden", "custom", "remote", "remote_input", "module",
+                                            "module_text", "shortcut", "snippet", "inserted", "portfolio")) and max(over.values()) <= 0)
     return r
 
 

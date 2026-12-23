@@ -14,6 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="ADF Desktop"
 BUNDLE_ID="local.adf-desktop"
+APP_VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$ROOT/adf_desktop/__init__.py")"
 PY_VER="3.12"
 PY_REL="20261208"
 PY_TAR="cpython-3.12.16+${PY_REL}-aarch64-apple-darwin-install_only_stripped.tar.gz"
@@ -28,6 +29,7 @@ INSTALL=0
 
 say() { printf '\n==> %s\n' "$*"; }
 fail() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
+[ -n "$APP_VERSION" ] || fail "讀不到版本號（adf_desktop/__init__.py 的 __version__）"
 
 [ "$(uname -s)" = "Darwin" ] || fail "只能在 macOS 上打包"
 [ "$(uname -m)" = "arm64" ] || fail "目前只支援 Apple Silicon（arm64）"
@@ -81,7 +83,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleExecutable</key><string>$APP_NAME</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleDevelopmentRegion</key><string>zh_TW</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>

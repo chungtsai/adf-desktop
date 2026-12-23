@@ -17,7 +17,8 @@ Set-StrictMode -Version Latest
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $AppName = 'ADF Desktop'
-$AppVersion = '0.1.0'
+$AppVersion = [regex]::Match((Get-Content -Raw -Encoding utf8 (Join-Path $Root 'adf_desktop\__init__.py')), '(?m)^__version__ = "([^"]+)"').Groups[1].Value
+if (-not $AppVersion) { throw '讀不到版本號（adf_desktop\__init__.py 的 __version__）' }
 $PyVer = '3.12.10'
 $PyZip = "python-$PyVer-embed-amd64.zip"
 # SHA256 來源：python.org 該檔的 SPDX（$PyUrl.spdx.json）

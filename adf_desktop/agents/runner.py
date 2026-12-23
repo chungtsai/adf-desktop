@@ -39,7 +39,8 @@ DENY = (
     (re.compile(r"report\.mjs(?!.*--json)"), "報表網頁請使用者在畫面上按「開啟報表」，AI 只能用 --json"),
 )
 WRITE_PATH_DENY = (".adf/", "skills-lock.json", ".claude/skills/", ".agents/skills/", ".git/",  # .git/：hooks 與設定會在帶 token 的 git 操作中執行
-                   ".adf-desktop/packs/")  # 個人 Skill 會帶到每個專案，只由使用者自己改
+                   ".adf-desktop/packs/",  # 個人 Skill 會帶到每個專案，只由使用者自己改
+                   ".adf-desktop/portfolio/", ".adf-desktop/remote/")  # App 產生的彙總與遠端快捷內容的快取
 SAFE_CMDS = {"ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "pwd", "echo", "sort", "uniq", "tree", "stat"}
 SAFE_GIT = {"status", "log", "diff", "show", "branch", "ls-files", "blame", "rev-parse", "remote", "shortlog", "describe"}
 READ_TOOLS = {"Read", "Glob", "Grep", "LS", "Skill", "TodoWrite", "WebSearch", "ToolSearch", "ListMcpResourcesTool"}

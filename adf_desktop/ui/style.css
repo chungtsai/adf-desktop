@@ -663,3 +663,32 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .tk-sync label { display:flex; gap:6px; align-items:flex-start; margin:2px 0; }
 .tk-sync .btnrow { margin-top:6px; }
 .tk-sync .err { color:var(--bad); }
+
+/* 快捷按鈕、常用文字、跨專案總覽（設計 13.5、13.6）*/
+.quick .qk-set { color:var(--mute); padding:3px 8px; }
+.quick-hint { font-size:12px; color:var(--mute); padding:6px 18px 0; }
+.quick-hint[hidden], .quick-news[hidden] { display:none; }
+.quick-news { display:flex; gap:8px; align-items:flex-start; justify-content:space-between; margin:8px 18px 0; padding:6px 10px; font-size:12px; background:#eef4ff; border:1px solid #b9cdf7; border-radius:8px; max-height:160px; overflow:auto; }
+.quick-news ul { margin:4px 0; padding-left:18px; }
+.wide-dlg { width:min(720px,94vw); }
+.wide-dlg .dlg { padding:18px 20px; display:flex; flex-direction:column; gap:10px; max-height:88vh; overflow-y:auto; }
+.wide-dlg p, .wide-dlg .btnrow { margin:0; }
+.wide-dlg form { padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
+.wide-dlg form[hidden] { display:none; }
+.wide-dlg .small { font-size:12px; }
+.wide-dlg .bad { color:var(--bad); }
+.wide-dlg label.toggle { align-items:center; }
+.wide-dlg details { font-size:13px; } .wide-dlg details > * + * { margin-top:6px; } .wide-dlg summary { cursor:pointer; }
+.qk { display:flex; gap:6px; align-items:center; padding:5px 0; border-bottom:1px solid var(--line); }
+.qk-t { flex:1; min-width:0; display:flex; flex-direction:column; font-size:13px; overflow-wrap:anywhere; }
+.qk button, .snip-a button { font-size:12px; padding:2px 8px; }
+.snip { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:6px; font-size:13px; }
+.snip-h { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+.snip-a { display:flex; gap:4px; margin-left:auto; }
+.snip-x { white-space:pre-wrap; overflow-wrap:anywhere; color:#3b4352; font-size:12px; margin-top:4px; max-height:90px; overflow:auto; }
+#pfDlg { width:min(860px,94vw); }
+.pf-p { border:1px solid var(--line); border-radius:8px; padding:8px 12px; margin-bottom:8px; overflow-wrap:anywhere; }
+.pf-h { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.pf-h > .link { font-weight:600; font-size:14px; }
+.pf-p ul, .pf-up { margin:4px 0; padding-left:20px; }
+.pf-up { list-style:none; padding-left:0; font-size:13px; }

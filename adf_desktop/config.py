@@ -8,6 +8,9 @@
   logs/          ADF 更新記錄（adf-update-*.log，保留最近 50 份）
   clips/         個人的補充詞，每個專案一個檔（clips.py）
   packs/         個人 Skill 補充包（packs.py）；packs-old/ 是刪除或覆蓋前的最後一份
+  snippets.json  自己寫的常用文字（quick.py）
+  portfolio/     跨專案總覽的彙總 latest.json（portfolio.py）
+  remote/        快捷內容的快取（remote_quick.py）
 """
 from __future__ import annotations
 
@@ -160,6 +163,9 @@ DEFAULT_SETTINGS = {
     "chat_style": "",       # 個人對話策略 id；空白＝依角色預設（prompts.ROLE_STYLE）
     "chat_styles": [],      # 自訂策略
     "packs": [],            # 個人 Skill 補充包的啟用設定：[{id, enabled, roles, projects}]，見 packs.py
+    "quick": {},            # 快捷按鈕的個人調整 {hidden, order, custom}，見 quick.py
+    "quick_url": "",        # 快捷內容來源（環境變數 ADF_DESKTOP_QUICK_URL 優先），見 remote_quick.py
+    "quick_builtin": False,  # 暫時只用 App 內建的快捷內容
     "workspace": str(Path.home() / "ADF-projects"),
     "show_prerelease": False,  # ADF 版本檢查是否列入測試版（-beta／-rc）
     "gitlab_url": "",  # GitLab 位址（環境變數 ADF_DESKTOP_GITLAB_URL 優先），見 gitlab.py

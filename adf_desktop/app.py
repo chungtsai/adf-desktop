@@ -22,10 +22,10 @@ from pathlib import Path
 
 import webview
 
-from . import assist, auth, clips, files, gitlab, gitops, inbox, packs, project as proj, prompts, responses, roles, stats, ticket_sync, tickets, tools, updater, versions
+from . import assist, auth, clips, files, gitlab, gitops, inbox, packs, portfolio, project as proj, prompts, quick, remote_quick, responses, roles, stats, ticket_sync, tickets, tools, updater, versions
 from .agents import AgentRunner, make_agent, oneshot
 from .agents.runner import APPROVAL_MODES, ROLE_APPROVAL
-from . import config
+from . import __version__, config
 from .config import ROLES, Store, agents
 
 UI = Path(__file__).parent / "ui" / "index.html"
@@ -36,7 +36,7 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-APP_VERSION = "0.1.0"  # 寫進議題單的結構區塊（與 packaging 的 CFBundleShortVersionString 相同）
+APP_VERSION = __version__  # 寫進議題單的結構區塊
 
 
 class Api:
@@ -56,6 +56,9 @@ class Api:
         self._updating: dict[str, str] = {}  # 專案路徑 → 更新工作 id（更新期間停用送出）
         self._pack_src: str | None = None  # 等待確認覆蓋的補充包來源（設計 13.4）
         self._tools_busy = False  # 正在下載安裝 Git／Node.js（同時只允許一個）
+        self._remote = remote_quick.Remote(lambda: self._store.settings if self._store else {})  # 團隊的快捷內容（設計 13.6）
+        self._snip_src: list[dict] | None = None  # 等待確認覆蓋的常用文字（設計 13.5）
+        self._pf: dict = {"done": True}  # 跨專案總覽的背景工作（同時只有一個）
         self._stats_jobs: dict[str, dict] = {}  # 議題統計的背景工作（設計 13.25）
         self._stats_cache: dict = {}  # 議題統計的 label event：(專案, 單號, updated_at) → event，只在記憶體
         self._assist_jobs: dict[str, dict] = {}  # 整理成 ADF 說法、給外部的回覆的 AI 呼叫（設計 13.26）
@@ -86,7 +89,7 @@ class Api:
             "role_skills": roles.DATA["roles"],  # 只有受限的角色（設計 13.3）
             "approval": {"modes": APPROVAL_MODES, "role_map": ROLE_APPROVAL},
             "decisions": responses.DECISIONS,
-            "quick": prompts.QUICK,
+            "app_version": __version__,
             "styles": {"fields": {k: {"label": v[0], "options": [[o[0], o[1]] for o in v[1]], "default": v[2]}
                                   for k, v in prompts.STYLE_FIELDS.items()},
                        "presets": prompts.STYLE_PRESETS, "role_default": prompts.ROLE_STYLE,
@@ -96,7 +99,8 @@ class Api:
         }
 
     def save_settings(self, changes: dict) -> dict:
-        return self._store.update_settings(changes)
+        own = {"quick", "quick_url", "quick_builtin", "packs"}  # 有專用的 API（會檢查內容）
+        return self._store.update_settings({k: v for k, v in changes.items() if k not in own})
 
     # ---- 個人對話策略 ----
     def style_preview(self, style: dict | None = None) -> str:
@@ -329,6 +333,175 @@ class Api:
         return {"ok": True}
 
     # ---- ADF 版本與更新（設計 12.1）----
+    # ---- 快捷按鈕與常用文字（設計 13.5、13.6）----
+    def quick_state(self, path: str | None = None) -> dict:
+        """目前角色與專案的按鈕、常用文字、可代入的變數與遠端來源的狀態。"""
+        s, remote = self._store.settings, self._remote.active()
+        active = packs.active(s, path or "")
+        return {"buttons": quick.buttons(s, active, remote), "snippets": quick.snippets(s, active, remote),
+                "vars": {"今天": quick.today(), "我的名字": s.get("user_name") or "", "總覽檔": str(portfolio.latest_file())},
+                "portfolio": bool(portfolio.latest()), "remote": self._remote.status()}
+
+    def _quick_save(self, make) -> dict:
+        try:
+            self._store.update_settings({"quick": make()})
+        except ValueError as e:
+            return {"error": str(e)}
+        return {"ok": True}
+
+    def quick_layout(self, hidden: list, order: list) -> dict:
+        return self._quick_save(lambda: quick.save_layout(self._store.settings, hidden, order))
+
+    def quick_custom_save(self, item: dict) -> dict:
+        return self._quick_save(lambda: quick.save_custom(self._store.settings, item))
+
+    def quick_custom_delete(self, item_id: str) -> dict:
+        return self._quick_save(lambda: quick.remove_custom(self._store.settings, str(item_id)))
+
+    def quick_reset(self) -> dict:
+        """恢復角色預設：清掉隱藏、排序與自訂按鈕。"""
+        return self._quick_save(dict)
+
+    def quick_remote_refresh(self) -> dict:
+        return {**self._remote.refresh(), "status": self._remote.status()}
+
+    def quick_remote_set(self, url: str | None = None, builtin: bool | None = None) -> dict:
+        """改網址（環境參數指定時不能改）或「暫時改用內建」。只存設定，取得由 quick_remote_refresh 進行。"""
+        changes: dict = {}
+        if url is not None:
+            if remote_quick.source(self._store.settings)[1] == "env":
+                return {"error": "網址由環境參數 ADF_DESKTOP_QUICK_URL 指定，不能在這裡修改"}
+            try:
+                changes["quick_url"] = remote_quick.validate_url(url) if str(url).strip() else ""
+            except remote_quick.RemoteError as e:
+                return {"error": e.args[0]}
+        if builtin is not None:
+            changes["quick_builtin"] = builtin is True
+        self._store.update_settings(changes)
+        self._remote.load()
+        return {"ok": True, "status": self._remote.status()}
+
+    def quick_check_file(self) -> dict:
+        """維護者發布前檢查快捷內容檔。"""
+        src = self._json_dialog("open")
+        return remote_quick.check_file(src) if src else {"cancelled": True}
+
+    def _json_dialog(self, kind: str, default_name: str = "") -> str | None:
+        """選擇或儲存 JSON 檔（自測時換成固定路徑）。"""
+        if not self._window:
+            return None
+        if kind == "save":
+            r = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=default_name, file_types=("JSON (*.json)",))
+        else:
+            r = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("JSON (*.json)",))
+        if isinstance(r, (list, tuple)):
+            r = r[0] if r else None
+        return r or None
+
+    def snippet_save(self, item: dict) -> dict:
+        try:
+            return {"ok": True, "snippet": quick.save_snippet(item)}
+        except ValueError as e:
+            return {"error": str(e)}
+
+    def snippet_delete(self, item_id: str) -> dict:
+        return {"ok": True} if quick.remove_snippet(item_id) else {"error": "找不到這筆常用文字"}
+
+    def snippets_export(self, ids: list) -> dict:
+        if not isinstance(ids, list) or not ids:
+            return {"error": "請先勾選要匯出的常用文字（只能匯出自己寫的）"}
+        target = self._json_dialog("save", "常用文字.json")
+        if not target:
+            return {"cancelled": True}
+        return quick.export_snippets(ids, target if target.lower().endswith(".json") else target + ".json")
+
+    def snippets_import(self) -> dict:
+        """選檔匯入。同一筆而內容不同時回 conflicts，由 snippets_import_confirm 決定覆蓋或略過。"""
+        self._snip_src = None
+        src = self._json_dialog("open")
+        if not src:
+            return {"cancelled": True}
+        try:
+            items = quick.read_import(src)
+        except ValueError as e:
+            return {"error": f"不能匯入：{e}"}
+        r = quick.import_snippets(items)
+        self._snip_src = items if r.get("conflicts") else None
+        return r
+
+    def snippets_import_confirm(self, overwrite: bool) -> dict:
+        items, self._snip_src = self._snip_src, None
+        return quick.import_snippets(items, overwrite is True) if items else {"error": "請重新選擇要匯入的檔案"}
+
+    # ---- 跨專案總覽（設計 13.5）：背景執行，畫面以 portfolio_poll 查進度 ----
+    def portfolio_state(self) -> dict:
+        return {"data": portfolio.latest(), "running": not self._pf["done"], "projects": len(self._store.projects)}
+
+    def portfolio_start(self, update: bool = False) -> dict:
+        """重新彙總；update=True 時先把可以 fast-forward 的專案更新到最新。"""
+        with self._lock:
+            if not self._pf["done"]:
+                return {"ok": True, "running": True}
+            self._pf = st = {"done": False, "phase": "update" if update is True else "collect", "n": 0,
+                             "total": len(self._store.projects), "cancel": False, "result": None}
+        threading.Thread(target=self._pf_run, args=(st, update is True), daemon=True).start()
+        return {"ok": True}
+
+    def _pf_run(self, st: dict, update: bool) -> None:
+        projects = [dict(p) for p in self._store.projects]
+        prog = lambda n, total: st.update(n=n, total=total)  # noqa: E731
+        stop = lambda: st["cancel"]  # noqa: E731
+        try:
+            updates = None
+            if update:
+                updates = self._redact_obj(portfolio.update_all(projects, self.git_fetch, self._pf_pull, self._pf_busy, prog, stop))
+                st.update(phase="collect", n=0)
+            data = None if stop() else portfolio.collect(projects, self.git_fetch, self._pf_tickets, prog, stop, self._redact_obj)
+            r = {"ok": True, "data": data, "updates": updates, "cancelled": data is None}
+        except Exception as e:  # noqa: BLE001
+            r = {"error": self._redact_obj(str(e)) or type(e).__name__}
+        st.update(result=r, done=True)
+
+    def _pf_busy(self, path: str) -> str:
+        if path in self._updating:
+            return "正在安裝或更新 ADF"
+        return "AI 正在這個專案工作" if self._runner.busy.get(path) else ""
+
+    def _pf_pull(self, path: str) -> dict:
+        """更新期間鎖住這個專案，避免 AI 同時開始工作（與 ADF 更新共用 _updating）。"""
+        with self._lock:
+            why = self._pf_busy(path)
+            if why:
+                return {"ok": False, "error": why}
+            self._updating[path] = "portfolio"
+        try:
+            return self.git_pull(path)
+        finally:
+            self._updating.pop(path, None)
+
+    def _pf_tickets(self) -> dict:
+        """各專案未關閉的議題單數與逾期數；沒有連線 GitLab 時只留說明。"""
+        r = self.ticket_cross_board()
+        if r.get("error"):
+            return {"note": "尚未連線 GitLab，沒有議題單數量" if r.get("kind") == "not_connected" else f"讀不到議題單：{r['error']}"}
+        counts, by_path = portfolio.ticket_counts(r), {}
+        base, _ = gitlab.base_url(self._store.settings)
+        for p in self._store.projects:  # 同一個 GitLab 專案可能 clone 了兩份：各自標示
+            pid = gitlab.project_path(base, gitops.remote_url(p["path"]))
+            if pid and pid.lower() in counts:
+                by_path[p["path"]] = counts[pid.lower()]
+        return {"by_path": by_path, "note": "；".join([*r.get("errors", []), *r.get("notes", [])])}
+
+    def portfolio_poll(self) -> dict:
+        st = self._pf
+        if not st["done"]:
+            return {"done": False, "phase": st["phase"], "n": st["n"], "total": st["total"]}
+        return {"done": True, **(st.get("result") or {})}
+
+    def portfolio_cancel(self) -> dict:
+        self._pf["cancel"] = True
+        return {"ok": True}
+
     def adf_version(self, path: str, refresh: bool = False) -> dict:
         """目前版本、可取得的最新版本與要不要顯示更新按鈕。tag 清單快取 6 小時，refresh=True 強制重查。"""
         info = self._project(path)
@@ -1772,7 +1945,7 @@ class Api:
         return prompts.issue_prompt(issue, self._store.settings.get("role", "pm"))
 
     def module_prompt(self, module_id: str) -> str:
-        return prompts.module_prompt(module_id)
+        return prompts.module_prompt(module_id, self._store.settings.get("role", "pm"))
 
     # ---- AI 登入 ----
     def agent_status(self, agent_id: str, refresh: bool = False) -> dict:
@@ -1819,6 +1992,11 @@ class Api:
         info["gitlab_push"] = self._gitlab_push(path, settings)
         info["gitlab_remote"] = bool(self._gitlab_base_of(gitops.remote_url(path)))
         info["packs"] = packs.active(settings, path)
+        role = settings.get("role", "pm")
+        info["role_guide"] = ((self._remote.active() or {}).get("role_guide") or {}).get(role)
+        pf = portfolio.latest() if role == "pm" else None
+        if pf:
+            info["portfolio"] = {"file": str(portfolio.latest_file()), "generated_at": pf["generated_at"], "projects": len(pf["projects"])}
         return prompts.context(info, settings, self._gloss(path), kind)
 
     def send(self, path: str, text: str) -> dict:

@@ -2,7 +2,7 @@
 
   .claude-plugin/plugin.json     name、version、description（匯入時重寫，只留這三項）
   skills/<skill>/SKILL.md        可附其他檔案
-  adf-desktop.json               選填：roles（匯入時的預設適用角色）；快捷按鈕與常用文字留給 13.5
+  adf-desktop.json               選填：roles（匯入時的預設適用角色）、quick（快捷按鈕）、snippets（常用文字），格式同 13.5
 
 補充包只能提供說明文字與附檔，不能帶會自動執行或放寬授權的設定（hook、MCP、allowed-tools、!`指令` 等）。
 匯入時檢查一次，每次交給 AI 前再檢查一次（檔案可能在匯入後被改過），不符合的不載入。
@@ -19,7 +19,7 @@ import threading
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from . import project as proj
+from . import project as proj, quick
 from .config import ROLES, app_dir
 
 MAX_SKILL = 64 * 1024
@@ -246,6 +246,13 @@ def check(files: dict[str, bytes]) -> dict:
             problems.append(bad)
     extra = _json(files, EXTRA, problems) if EXTRA in files else {}
     want = extra.get("roles")
+    mine = {}
+    for kind in ("quick", "snippets"):
+        try:
+            mine[kind] = quick.check_items(kind, extra.get(kind, []), f"{EXTRA} 的 {kind}")
+        except ValueError as e:
+            mine[kind] = []
+            problems.append(str(e))
     skills = []
     for name in sorted({r.split("/")[1] for r in files if r.startswith("skills/") and r.count("/") >= 2}):
         bad = _id_problem("Skill 名稱", name, _SKILL_ID)
@@ -267,7 +274,7 @@ def check(files: dict[str, bytes]) -> dict:
     return {"id": str(meta.get("name") or ""), "version": str(meta.get("version") or "")[:40],
             "description": _plain(str(meta.get("description") or ""))[:300],
             "roles": [r for r in want if isinstance(r, str) and r in ROLES] if isinstance(want, list) else [],
-            "skills": skills, "problems": problems}
+            "skills": skills, **mine, "problems": problems}
 
 
 def _write(target: Path, files: dict[str, bytes], info: dict) -> None:
@@ -356,7 +363,7 @@ def load(pack_id: str) -> dict:
         if info["id"] != pack_id and info["id"]:
             info["problems"].append(f"plugin.json 的 name「{info['id']}」和資料夾名稱「{pack_id}」不同")
     except PackError as e:
-        info = {"version": "", "description": "", "roles": [], "skills": [], "problems": e.args[0]}
+        info = {"version": "", "description": "", "roles": [], "skills": [], "quick": [], "snippets": [], "problems": e.args[0]}
     return {**info, "id": pack_id, "path": str(path)}
 
 

@@ -5,7 +5,7 @@ import asyncio
 import warnings
 from typing import Callable
 
-from .. import packs, roles
+from .. import packs, portfolio, roles
 from .runner import AgentRunner, BaseAgent, summarize
 
 # Read／Glob／Grep／Skill 是唯讀工具，本來就要自動允許、不經 can_use_tool
@@ -39,6 +39,7 @@ class ClaudeSdkAgent(BaseAgent):
             skills=skills if skills == "all" else skills + packs.skill_names(mine),
             plugins=[{"type": "local", "path": p["path"]} for p in mine],
             allowed_tools=["Read", "Glob", "Grep"],
+            add_dirs=[str(portfolio.folder())] if settings.get("role") == "pm" and portfolio.latest_file().is_file() else [],  # 跨專案總覽（設計 13.5）
             system_prompt={"type": "preset", "preset": "claude_code", "append": self.context(settings)},
             can_use_tool=can_use_tool, max_turns=40, model=self.model, resume=self.session,
         )

@@ -19,14 +19,10 @@ async function init() {
   const usable = S.agents.find(a => a.id === S.settings.agent && a.available) || S.agents.find(a => a.available);
   $('agent').value = usable.id; if (usable.id !== S.settings.agent) await saveSettings({agent: usable.id});
   fillModels(); fillStyles(); $('allowWrite').checked = !!S.settings.allow_write;
-  for (const q of S.quick) {
-    const b = document.createElement('button'); b.textContent = q.label; b.dataset.quick = q.label;
-    b.onclick = () => q.send ? send(q.text) : ($('input').value = q.text, $('input').focus());
-    $('quick').appendChild(b);
-  }
   renderProjects();
-  if (S.projects.length) selectProject(S.projects[0].path);
+  if (S.projects.length) selectProject(S.projects[0].path); else loadQuick();
   checkAllAgents(); checkVersions(); glStatus(); toolsCheck(); todoLoad(true);
+  quickRefresh(); setInterval(quickRefresh, 6 * 3600 * 1000);  // 團隊的快捷內容（設計 13.6）
 }
 
 function fillAgents() {
@@ -40,7 +36,7 @@ function fillAgents() {
 }
 
 function showEnv() {
-  $('env').innerText = `Node.js：${S.env.node ? '已安裝' : '未安裝（進度功能需要）'}\nGit：${S.env.git ? '已安裝' : '未安裝'}\nClaude 計費：${S.env.billing}`;
+  $('env').innerText = `ADF Desktop ${S.app_version}\nNode.js：${S.env.node ? '已安裝' : '未安裝（進度功能需要）'}\nGit：${S.env.git ? '已安裝' : '未安裝'}\nClaude 計費：${S.env.billing}`;
 }
 
 // ---------- 缺少 Git／Node.js：提示與一鍵安裝 ----------
@@ -265,7 +261,7 @@ async function selectProject(path) {
   const c = chatOf(path); c.el.classList.add('on'); setState(c.state);
   if (!c.el.childElementCount) welcome(p);
   tkReset(); if (lastPanelTab === 'tickets') loadTickets();
-  loadGlossary(); loadStatus(); loadGit(); loadClips(); renderDoc(); refreshGitNag(path); loadSkills(path);
+  loadGlossary(); loadStatus(); loadGit(); loadClips(); renderDoc(); refreshGitNag(path); loadSkills(path); quickHint(''); loadQuick();
 }
 
 function welcome(p) {
@@ -275,7 +271,7 @@ function welcome(p) {
       `- 右側「**進度**」與「**待確認**」直接讀專案資料，不經 AI。\n` +
       `- 不熟悉的 ADF 名詞會加上虛線，**滑過**看解釋、**點一下**到詞彙表。\n` +
       `- 想做什麼用自己的話說就好，我會幫你對應成 ADF 的說法，並說明下一步由誰處理。\n\n` +
-      `可以先點下方「**專案現況**」或「**ADF 入門導覽**」。`
+      `可以先點下方「**專案現況**」${S.role_skills[S.settings.role] ? '' : '或「**ADF 入門導覽**」'}。`
     : `這個資料夾${PROJECT_STATE[p.state] ? '「' + PROJECT_STATE[p.state](p.version) + '」' : ''}，進度與待確認功能需要已安裝 ADF 的專案。仍然可以問 AI 一般問題。`;
   addBot(p.path, text, true);
 }
@@ -376,7 +372,7 @@ async function packLoad() {
   if (!packItems.length) { const p = document.createElement('p'); p.className = 'mute'; p.textContent = '還沒有補充包。可以從範本建立一個，或匯入同事給你的 zip。'; box.appendChild(p); }
   packItems.forEach(p => box.appendChild(packCard(p)));
 }
-async function packChanged() { await packLoad(); if (current) await loadSkills(current); }
+async function packChanged() { await packLoad(); if (current) await loadSkills(current); await loadQuick(); }
 function packCheck(text, on, fn) {
   const l = document.createElement('label'), c = document.createElement('input'); c.type = 'checkbox'; c.checked = on; c.onchange = () => fn(c.checked); l.append(c, text); return l;
 }
@@ -2015,9 +2011,9 @@ $('tkSyncMode').onchange = async () => {
   await saveSettings({ticket_sync: $('tkSyncMode').value});
   if (TK.ctx && TK.path === current) tkSyncCheck(false); else $('tkSyncMode').value = S.settings.ticket_sync || 'preview';
 };
-$('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); };
+$('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); loadQuick(); };
 $('role').onchange = async () => {
-  await saveSettings({role: $('role').value}); fillStyles(); fillApproval(); refreshRoleHint(); if (current) { refreshSkillBtn(); await loadSkills(current); } skillMenuClose();
+  await saveSettings({role: $('role').value}); fillStyles(); fillApproval(); refreshRoleHint(); if (current) { refreshSkillBtn(); await loadSkills(current); } skillMenuClose(); quickHint(''); loadQuick();
   for (const k in versionCache) if (versionCache[k]) { const dev = S.settings.role === 'dev'; versionCache[k].can_run = dev; versionCache[k].can_install = dev && !!versionCache[k].install_target; }  // 畫面提示；後端仍會檢查角色
   if (current) loadVersion(current);
   if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);
@@ -3987,4 +3983,4 @@ $('lgHelp').onclick = () => {
 };
 // 從終端機登入完回到 App 時自動重新檢查
 window.addEventListener('focus', () => { if (loginCtx?.waiting && $('loginDlg').open) recheckLogin(); });
-init();
+// init() 在 quick.js 的最後呼叫

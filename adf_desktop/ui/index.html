@@ -65,8 +65,10 @@
   </div>
   <div id="chats"></div>
   <div id="gitNag" class="git-nag" hidden></div>
+  <div id="quickNews" class="quick-news" hidden></div>
   <div class="quick" id="quick"></div>
-  <form id="form"><textarea id="input" placeholder="用你自己的話問就可以，例如「登入功能現在做到哪裡？」（Enter 送出、Shift+Enter 換行）"></textarea><button type="button" id="skillBtn" title="選擇這個專案的 ADF Skill">Skill</button><button class="primary" id="sendBtn">送出</button><div id="skillMenu" hidden></div></form>
+  <div id="quickHint" class="quick-hint" role="status" hidden></div>
+  <form id="form"><textarea id="input" placeholder="用你自己的話問就可以，例如「登入功能現在做到哪裡？」（Enter 送出、Shift+Enter 換行）"></textarea><button type="button" id="skillBtn" title="選擇這個專案的 ADF Skill">Skill</button><button type="button" id="snipBtn" title="插入常用文字（Ctrl／⌘＋;）">常用文字</button><button class="primary" id="sendBtn">送出</button><div id="skillMenu" hidden></div></form>
 </main>
 
 <section id="panel">
@@ -327,6 +329,7 @@
       <div class="rc-head"><span>補充詞：點一下插入補充說明</span><input id="respClipQ" placeholder="搜尋"></div>
       <div id="respClipList" class="rc-list"></div>
     </div>
+    <div class="btnrow" style="margin:0"><button type="button" id="respSnip" title="插入常用文字（Ctrl／⌘＋;）">插入常用文字</button></div>
     <label>補充說明（選填）<textarea id="respNote" rows="3" placeholder="例如：已和客戶確認，過渡期顯示提示頁即可"></textarea></label>
     <label class="toggle"><input type="checkbox" id="respAsk" checked> 送出後請 AI 依我的回應建議處理方式</label>
     <p class="mute">回應會以你的名字記錄在專案的 <code>.adf-desktop/responses.jsonl</code>，提交到 git 後團隊都看得到。這是討論紀錄，不是 ADF 的正式核准。</p>
@@ -394,6 +397,70 @@
   </div>
 </dialog>
 
+<dialog id="qmDlg">
+  <form method="dialog">
+    <h3>選擇 Module</h3>
+    <label>這個內容要用在哪個 Module？<select id="qmSel"></select></label>
+    <div class="actions"><button value="cancel" formnovalidate>取消</button><button class="primary" value="ok">確定</button></div>
+  </form>
+</dialog>
+
+<dialog id="quickDlg" class="wide-dlg">
+  <div class="dlg">
+    <h3>調整快捷按鈕</h3>
+    <p class="mute small"><span id="qkRole"></span>。只影響你自己的畫面；取消勾選就不顯示。</p>
+    <div id="qkMsg" class="result" role="status" hidden></div>
+    <div id="qkList"></div>
+    <form id="qkForm" hidden>
+      <label>按鈕名稱<input id="qkLabel" maxlength="40" placeholder="客戶會議準備"></label>
+      <label>用途（滑過按鈕時顯示，可不填）<input id="qkDesc" maxlength="80"></label>
+      <label>要問 AI 的內容<textarea id="qkText" rows="4" maxlength="4000" placeholder="可用 {專案}、{module}、{今天}、{我的名字}；＿＿ 是送出前要填的空格"></textarea></label>
+      <label class="toggle"><input type="checkbox" id="qkSend"> 按下就直接送出（有空格要填時仍會先放進輸入框）</label>
+      <label class="toggle"><input type="checkbox" id="qkMod"> 按下時先選 Module</label>
+      <div class="actions"><button type="button" id="qkCancel">取消</button><button class="primary">儲存</button></div>
+    </form>
+    <div class="btnrow"><button type="button" id="qkNew">新增按鈕</button><button type="button" id="qkReset">恢復角色預設</button></div>
+    <details id="qkSrc"><summary>快捷內容來源（團隊統一更新）</summary>
+      <p class="mute small">可以由 https 網址提供按鈕、常用文字、角色說明與議題單表單，不必更新 App。只接受文字；團隊提供的按鈕標 🌐，一律先放進輸入框讓你看過才送出。</p>
+      <p id="qkEnv" class="mute small" hidden>網址由環境參數 ADF_DESKTOP_QUICK_URL 指定。</p>
+      <div class="row"><input id="qkUrl" placeholder="https://intranet.example.com/adf/quick.json" aria-label="快捷內容網址" spellcheck="false" autocapitalize="off"><button type="button" id="qkUrlSave">儲存</button></div>
+      <p id="qkState" class="mute small"></p>
+      <p id="qkIgnored" class="mute small" hidden></p>
+      <div class="btnrow"><button type="button" id="qkRefresh">立即更新</button><button type="button" id="qkPause">暫時改用內建</button><button type="button" id="qkCheck" title="給維護者：發布前檢查 quick.json 的格式">驗證快捷內容檔</button></div>
+    </details>
+    <div class="actions"><button type="button" id="qkClose">關閉</button></div>
+  </div>
+</dialog>
+
+<dialog id="snipDlg" class="wide-dlg">
+  <div class="dlg">
+    <h3>常用文字</h3>
+    <div class="row"><input id="snQ" placeholder="搜尋（Enter 插入第一筆）" autocomplete="off" aria-label="搜尋常用文字"><button type="button" id="snNew">新增</button></div>
+    <div id="snMsg" class="result" role="status" hidden></div>
+    <form id="snForm" hidden>
+      <label>標題<input id="snTitle" maxlength="40"></label>
+      <label>內容<textarea id="snText" rows="5" maxlength="4000" placeholder="可用 {專案}、{module}、{今天}、{我的名字}；＿＿ 是插入後要填的空格"></textarea></label>
+      <label class="toggle" id="snRoleBox"><input type="checkbox" id="snRole"> </label>
+      <div class="actions"><button type="button" id="snCancel">取消</button><button class="primary">儲存</button></div>
+    </form>
+    <div id="snList"></div>
+    <div class="btnrow"><button type="button" id="snImport">匯入</button><button type="button" id="snExport" disabled>匯出勾選的</button></div>
+    <p class="mute small">只存在這台電腦，可以跨專案使用；要給同事時匯出成檔案。</p>
+    <div class="actions"><button type="button" id="snClose">關閉</button></div>
+  </div>
+</dialog>
+
+<dialog id="pfDlg" class="wide-dlg">
+  <div class="dlg">
+    <h3>跨專案總覽</h3>
+    <div class="btnrow"><button type="button" id="pfRe">重新彙總</button><button type="button" id="pfUpdate" title="只做不需要合併的更新">全部更新</button><button type="button" id="pfStop" hidden>停止</button><span id="pfTime" class="mute small"></span></div>
+    <p id="pfProg" class="pending" role="status" hidden></p>
+    <p id="pfNote" class="mute" hidden></p>
+    <div id="pfBody"></div>
+    <div class="actions"><button type="button" id="pfAsk">請 AI 說明</button><button type="button" id="pfWeekly">週報草稿</button><button type="button" class="primary" id="pfClose">關閉</button></div>
+  </div>
+</dialog>
+
 <dialog id="loginDlg">
   <div class="dlg">
     <h3 id="lgTitle"></h3>
@@ -429,5 +496,6 @@
 
 <script src="md.js"></script>
 <script src="app.js"></script>
+<script src="quick.js"></script>
 </body>
 </html>

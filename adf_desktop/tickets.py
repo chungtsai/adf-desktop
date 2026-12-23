@@ -162,6 +162,7 @@ FORMS: dict = {
     "other": {"subtypes": [{"id": "inquiry", "label": "協助查詢"}, {"id": "chore", "label": "日常幫忙"}],
               "fields": [{"id": "detail", "label": "內容", "type": "text", "required": True}]},
 }
+_BUILTIN_FORMS = dict(FORMS)
 FIELD_TYPES = ("text", "line", "date", "datetime", "select")
 SHORT_TYPES = ("date", "datetime", "select")  # 記進結構區塊的欄位（給程式讀：逾期、統計）；文字只寫在 Markdown
 FORM_LABEL_MAX = 40
@@ -218,6 +219,12 @@ def check_forms(forms) -> dict:
                             or len({o["id"] for o in opts}) != len(opts)):
                         raise ValueError(f"{at}.options 要有選項，每個選項要有 id 與 label")
     return forms
+
+
+def use_forms(remote: dict | None) -> None:
+    """套用遠端的表單（13.6，已檢查過）：有的類型整個取代內建定義；None 或空的恢復內建。"""
+    global FORMS
+    FORMS = {**_BUILTIN_FORMS, **(remote or {})}
 
 
 def subtype_name(kind: str, subtype) -> str:
