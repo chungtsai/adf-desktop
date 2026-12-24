@@ -67,7 +67,12 @@ def _top_level(names) -> tuple[list[str], list[str]]:
 
 
 def _linked(p: Path) -> bool:
-    return p.is_symlink() or p.is_junction()
+    if p.is_symlink():
+        return True
+    try:  # Path.is_junction 是 Python 3.12 才有；支援 3.11 所以直接看 reparse tag（非 Windows 沒有這個欄位）
+        return getattr(p.lstat(), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def _read_folder(root: Path) -> tuple[dict[str, bytes], list[str]]:

@@ -2327,17 +2327,25 @@ function todoList() {
   const notes = [...(TODO.stale ? ['上次查詢失敗，顯示的是先前的結果。'] : []), ...TODO.errors.map(e => '⚠ ' + e)];
   $('todoNote').hidden = !notes.length; $('todoNote').textContent = notes.join('\n');
   $('todoAllRead').disabled = !TODO.unread;
+  $('todoSum').textContent = `共 ${TODO.count} 張${TODO.unread ? `・未讀 ${TODO.unread} 張` : ''}`;
   for (const g of TODO.groups) {
     const sec = tkEl('section', 'todo-g'); sec.dataset.group = g.key;
-    sec.append(tkEl('h4', '', `${g.name}（${g.items.length}${g.unread ? `，未讀 ${g.unread}` : ''}）`));
-    if (!g.items.length) sec.append(tkEl('p', 'mute todo-empty', '沒有'));
+    const h = tkEl('h4', '', g.name); h.append(tkEl('span', 'todo-cnt', String(g.items.length)));
+    if (g.unread) h.append(tkEl('span', 'todo-new', `未讀 ${g.unread}`));
+    sec.append(h);
+    if (!g.items.length) sec.append(tkEl('p', 'mute todo-empty', '目前沒有議題單'));
     for (const it of g.items) {
       const b = tkEl('button', 'todo-row' + (it.unread ? ' unread' : '') + (it.unconfirmed ? ' unconfirmed' : '')); b.type = 'button';
       b.dataset.iid = it.iid; b.dataset.pid = it.project_id; b.dataset.key = it.key;
-      const t1 = tkEl('div', 't1 mute', `${it.project_path || '專案 ' + it.project_id} #${it.iid}・${it.status_text}${it.state === 'closed' ? '（已關閉）' : ''}・${fmtTime(it.updated_at)}`);
-      if (it.unread) t1.prepend(tkEl('span', 'todo-dot', '● 新 '));
-      const t2 = tkEl('div', 't2', it.title);
-      if (it.unconfirmed) t2.append(tkEl('span', 'tag gray', '尚未確認'));
+      const t1 = tkEl('div', 't1'), t2 = tkEl('div', 't2 mute'), proj = it.project_path || '專案 ' + it.project_id;
+      const title = tkEl('span', 'todo-name', it.title); title.title = it.title;
+      const st = tkEl('span', 'todo-st', it.status_text + (it.state === 'closed' ? '（已關閉）' : '')); st.dataset.st = it.status || '';
+      t1.append(title);
+      if (it.unconfirmed) t1.append(tkEl('span', 'todo-st', '尚未確認'));
+      t1.append(st);
+      const where = tkEl('span', 'todo-proj', proj); where.title = proj;
+      t2.append(where, tkEl('span', 'todo-iid', `#${it.iid}`), tkEl('span', 'todo-time', fmtTime(it.updated_at)));
+      if (it.unread) { const dot = tkEl('span', 'todo-dot'); dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', '未讀'); b.append(dot); }
       b.append(t1, t2);
       if (it.unconfirmed) b.title = '這張單還沒確認，確認後才能開始處理';
       b.onclick = () => {

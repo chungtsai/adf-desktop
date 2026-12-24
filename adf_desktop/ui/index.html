@@ -14,9 +14,11 @@
     <button id="btnClone" title="從 Git repository 下載專案">＋ Clone 專案</button>
     <button id="btnAdd" title="加入電腦上已有的專案資料夾">＋ 加入資料夾</button>
   </div>
+  <div class="side-nav">
   <button type="button" id="btnTodo" class="todo" hidden title="議題單收件匣">收件匣 <span id="todoN" class="todo-n" hidden></span></button>
   <button type="button" id="btnCross" class="todo" hidden title="加入 App 的所有 GitLab 專案的未關閉議題單">所有專案議題單</button>
   <button type="button" id="btnStats" class="todo" hidden title="各專案議題單的狀況、趨勢與處理時間">議題統計</button>
+  </div>
   <div id="projects"></div>
   <div class="profile">
     <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
@@ -246,10 +248,13 @@
 
 <dialog id="todoDlg">
   <div class="dlg">
-    <h3>收件匣</h3>
-    <div id="todoNote" class="mute" hidden></div>
+    <div class="todo-head">
+      <div class="todo-title"><h3>收件匣</h3><span id="todoSum" class="mute"></span></div>
+      <button type="button" id="todoAllRead">全部標為已讀</button>
+    </div>
+    <div id="todoNote" hidden></div>
     <div id="todoList" class="todo-list"></div>
-    <div class="actions"><button type="button" id="todoAllRead">全部標為已讀</button><button type="button" class="primary" id="todoClose">關閉</button></div>
+    <div class="actions"><button type="button" class="primary" id="todoClose">關閉</button></div>
   </div>
 </dialog>
 

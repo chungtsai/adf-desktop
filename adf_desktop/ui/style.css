@@ -564,18 +564,46 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .chg .pick { flex:none; margin:0; }
 .chg-acts { display:flex; gap:6px; flex-wrap:wrap; }
 
-.todo { margin:4px 0 0; text-align:left; }
-.todo-n { display:inline-block; min-width:18px; padding:0 6px; border-radius:9px; background:#d9534f; color:#fff; font-size:12px; text-align:center; }
+.side-nav { display:flex; flex-wrap:wrap; gap:6px; }
+.side-nav:not(:has(button:not([hidden]))) { display:none; }
+.side-nav button { flex:1; background:#2a3342; color:#dfe4ec; border-color:#38445a; font-size:12px; padding:5px 4px; white-space:nowrap; }
+.side-nav #btnTodo { flex-basis:100%; }
+.todo-n { display:inline-block; min-width:18px; margin-left:2px; line-height:18px; padding:0 6px; border-radius:9px; background:#d9534f; color:#fff; font-size:12px; text-align:center; }
 .todo.stale .todo-n { background:#999; }
-.todo-list { max-height:60vh; overflow-y:auto; display:flex; flex-direction:column; gap:4px; margin:8px 0; }
-.todo-row { display:block; width:100%; text-align:left; }
-#todoNote { white-space:pre-line; }
-.todo-g h4 { margin:8px 0 4px; font-size:13px; }
-.todo-empty { margin:0 0 4px; font-size:12px; }
-.todo-row.unread .t2 { font-weight:700; }
-.todo-dot { color:#d9534f; }
-.todo-row.unconfirmed { opacity:.6; }
-.todo-row .tag { margin-left:6px; }
+#todoDlg { width:min(720px,94vw); }
+#todoDlg .dlg { display:flex; flex-direction:column; max-height:86vh; }
+.todo-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 20px 12px; border-bottom:1px solid var(--line); }
+.todo-title { display:flex; align-items:baseline; gap:10px; min-width:0; }
+.todo-head button { flex:none; font-size:12px; padding:4px 11px; }
+#todoNote { white-space:pre-line; margin:12px 20px 0; padding:8px 12px; font-size:12px; background:#fff8e6; border:1px solid #e8d08a; border-radius:8px; overflow-wrap:anywhere; }
+#todoNote[hidden] { display:none; }
+.todo-list { flex:1; min-height:0; overflow-y:auto; padding:0 20px 16px; }
+#todoDlg .actions { padding:12px 20px; border-top:1px solid var(--line); }
+.todo-g { height:auto; }  /* 蓋掉全域 section 的 100vh */
+.todo-g h4 { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:8px; margin:0; padding:14px 0 8px; font-size:13px; background:var(--panel); }
+.todo-cnt { min-width:20px; padding:0 7px; border-radius:10px; background:#eef1f5; color:var(--mute); font-size:12px; font-weight:400; text-align:center; }
+.todo-new { color:var(--accent); font-size:12px; font-weight:600; }
+.todo-empty { margin:0; padding:8px 14px; background:var(--bg); border-radius:8px; }
+.todo-row { position:relative; display:block; width:100%; text-align:left; padding:9px 14px 9px 26px; border-radius:0; }
+.todo-row + .todo-row { border-top:none; }
+.todo-g h4 + .todo-row { border-top-left-radius:10px; border-top-right-radius:10px; }
+.todo-row:last-child { border-bottom-left-radius:10px; border-bottom-right-radius:10px; }
+.todo-row:hover:not(:disabled) { border-color:var(--line); background:#f5f8fe; }
+.todo-row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.todo-row .t1, .todo-row .t2 { display:flex; align-items:center; gap:8px; min-width:0; }
+.todo-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.todo-row.unread .todo-name { font-weight:700; }
+.todo-row.unconfirmed .todo-name { color:var(--mute); }
+.todo-dot { position:absolute; left:11px; top:17px; width:8px; height:8px; border-radius:50%; background:var(--accent); }
+.todo-proj { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.todo-iid { flex:none; }
+.todo-time { flex:none; margin-left:auto; font-variant-numeric:tabular-nums; }
+.todo-st { flex:none; padding:0 8px; border-radius:10px; font-size:12px; background:#eef1f5; color:#4b5563; }
+.todo-st[data-st=new] { background:#e6eefb; color:#2456a6; }
+.todo-st[data-st=need-info] { background:#fdf1dc; color:#8a5200; }
+.todo-st[data-st=confirmed], .todo-st[data-st=done] { background:#e3f4e8; color:#1b6b3a; }
+.todo-st[data-st=in-progress] { background:#dfeafe; color:#1d4fb8; }
+.todo-st[data-st=rejected] { background:#fbe6e6; color:#a32f2f; }
 .push-follow { margin-top:10px; border-top:1px solid var(--line, #ddd); padding-top:8px; }
 .push-follow .pf-item { margin:6px 0; }
 .push-follow .pf-item .btnrow { margin-top:4px; }
@@ -692,3 +720,22 @@ body.panel-wide #doc, body.panel-wide #doc.wide { width:calc(100vw - 240px); }
 .pf-h > .link { font-weight:600; font-size:14px; }
 .pf-p ul, .pf-up { margin:4px 0; padding-left:20px; }
 .pf-up { list-style:none; padding-left:0; font-size:13px; }
+/* 小視窗與高 DPI（125% 時 1360 只剩 1076 CSS px）的版面 */
+aside { overflow-y:auto; }
+aside, #projects { scrollbar-width:thin; scrollbar-color:#4a5872 transparent; }
+aside > * { flex:none; }
+aside > #projects { flex:1 0 96px; height:96px; }  /* 至少看得到兩個專案，其餘在清單內捲動 */
+.git-kv .r { overflow-wrap:anywhere; min-width:0; }
+.card .row input { min-width:0; }
+.card .row button, .toolbar button, .toolbar label { white-space:nowrap; }
+.tk-top #tkTime { order:9; flex:1 0 100%; }
+.tk-top #tkTime:empty { display:none; }
+.tk-top #tkSelect { margin-left:auto; }
+.tabs { overflow-x:auto; scrollbar-width:none; }
+@media (max-width:1099px) { .tabs button { font-size:13px; } .tabs button, .tabs #docTabBtn, .tabs #panelExpand { padding-left:1px; padding-right:1px; } }
+@media (max-width:900px) { .tabs button, .tabs #panelExpand { font-size:12px; } }
+.style-pick, .style-pick label, .style-pick select { min-width:0; }
+.toolbar .style-pick { max-width:100%; margin-left:0; }
+.style-pick button { flex:none; }
+#form button { white-space:nowrap; }
+@media (max-width:900px) { #form { flex-wrap:wrap; } #input { flex:1 0 100%; } #form button { flex:1; } }  /* 窄視窗：輸入框自成一列，不被按鈕擠掉 */

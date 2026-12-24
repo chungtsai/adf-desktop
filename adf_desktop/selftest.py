@@ -385,6 +385,7 @@ def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
         t["groups"] = js("[...document.querySelectorAll('#todoList section')].map(x => x.dataset.group).join(',')")
         t["row_text"] = js(f"({row}||{{}}).innerText")
         t["row_class"] = js(f"({row}||{{}}).className")
+        t["row_dot"] = js(f"!!({row} && {row}.querySelector('.todo-dot'))")
         js(f"{row}.click()")
         t["detail"] = _wait(w, "document.getElementById('tkDetailDlg').open && document.getElementById('tkdTitle').textContent.includes('自測待辦') && document.getElementById('tkdTitle').textContent", 20)
         t["detail_acts"] = js("[...document.querySelectorAll('#tkdActs button')].map(b => b.textContent).join('｜')")
@@ -409,7 +410,7 @@ def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
     t["pass"] = bool(t["count"] and int(t["count"]) == t["unread_before"] + 1 and t["button_text"].startswith("收件匣")
                      and t["list_open"] and t["groups"] == "assigned,mentioned,created"
                      and f"#{iid}" in (t["row_text"] or "") and "自測待辦" in (t["row_text"] or "") and "待確認" in (t["row_text"] or "")
-                     and "尚未確認" in (t["row_text"] or "") and "● 新" in (t["row_text"] or "")
+                     and "尚未確認" in (t["row_text"] or "") and t["row_dot"]
                      and "unread" in (t["row_class"] or "") and "unconfirmed" in (t["row_class"] or "")
                      and t["detail"] and "確認" in t["detail_acts"] and t["local_open"] and t["read_local"] and t["read_after_reload"])
     f["pass"] = bool("待確認" in (f["item"] or "") and "確認" in f["buttons"] and "完成，請驗收" not in f["buttons"]
@@ -1631,7 +1632,8 @@ def _packs(api, w) -> dict:
             js(f"document.getElementById('{k}').value={json.dumps(v)}")
         js("document.getElementById('pkCreate').click()")
         r["created"] = msg("已加入並啟用")
-        r["card"] = js(f"{card}.innerText")
+        r["card"] = _wait(w, f"({card}||{{}}).innerText", 15)  # 訊息先出現，卡片之後才重畫
+        _wait(w, "personalOf[current].length", 20)  # 卡片之後才重新載入 Skill 清單
         r["menu_first"] = js("roleSkills(current)[0].name")
         for width in (1360, 1040):
             w.resize(width, 860)
@@ -1663,7 +1665,8 @@ def _packs(api, w) -> dict:
         js("document.getElementById('btnStop').click(); document.getElementById('btnPacks').click()")
         _wait(w, f"!!{card}", 10)
         js(f"{card}.querySelector('.danger').click()")
-        r["deleted"] = msg("已刪除") and not packs.installed().count("selftest-kit") and js("!personalOf[current].length")
+        r["deleted"] = bool(msg("已刪除") and not packs.installed().count("selftest-kit")
+                            and _wait(w, "!personalOf[current].length", 20))  # 訊息先出現，Skill 清單之後才重新載入
     finally:
         js("window.__confirm = false; document.getElementById('packDlg').close()")
         # 模擬 AI 可能在按過「停止」後才出現提問卡片：持續按停止，直到這回合結束
