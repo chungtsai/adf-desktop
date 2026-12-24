@@ -54,7 +54,7 @@ def add(project: str, issue: dict, decision: str, note: str, author: str, role: 
     if decision not in DECISIONS:
         raise ValueError(f"未知的回應：{decision}")
     if not author.strip():
-        raise ValueError("請先在左下角設定你的名字，讓團隊知道是誰回應")
+        raise ValueError("請先在左下角「設定」填寫你的名字，讓團隊知道是誰回應")
     rec = {
         "time": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "issue": issue["key"], "module": issue.get("module"), "code": issue.get("code"),

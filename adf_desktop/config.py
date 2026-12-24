@@ -170,6 +170,8 @@ DEFAULT_SETTINGS = {
     "show_prerelease": False,  # ADF 版本檢查是否列入測試版（-beta／-rc）
     "gitlab_url": "",  # GitLab 位址（環境變數 ADF_DESKTOP_GITLAB_URL 優先），見 gitlab.py
     "ticket_sync": "preview",  # 議題單進度回填：preview（每次先給我看）／auto／off，見 ticket_sync.py
+    "pinned_projects": [],  # 釘選在清單最上面的專案路徑
+    "last_project": "",  # 上次使用的專案路徑，開啟時直接選取
     "panel_width": 390,  # 右側面板寬度（像素），存入時限制在 PANEL_W_MIN～PANEL_W_MAX
 }
 PANEL_W_MIN, PANEL_W_MAX = 320, 2000
@@ -195,6 +197,10 @@ class Store:
     def remove_project(self, path: str) -> None:
         self.projects = [x for x in self.projects if x["path"] != path]
         save_json(self.dir / "projects.json", self.projects)
+        with self._lock:
+            pinned = self.settings["pinned_projects"]
+            if path in pinned:
+                self.update_settings({"pinned_projects": [x for x in pinned if x != path]})
 
     def update_settings(self, changes: dict) -> dict:
         with self._lock:
@@ -205,6 +211,10 @@ class Store:
                     except (TypeError, ValueError):
                         continue
                 if k == "ticket_sync" and v not in ("preview", "auto", "off"):
+                    continue
+                if k == "pinned_projects" and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+                    continue
+                if k == "last_project" and not isinstance(v, str):
                     continue
                 if k in DEFAULT_SETTINGS:
                     self.settings[k] = v

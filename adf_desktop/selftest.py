@@ -1239,6 +1239,7 @@ def run(api, out: str) -> None:
                 result["steps"]["update"] = _update_flow(api, w)
             else:
                 result["steps"]["update"] = "skip：ADF_FRAMEWORK_REPO 必須是 file:// 的假 repo"
+        result["steps"]["project_switch"] = _project_switch(api, w)
         result["steps"]["approval"] = _approval(api, w)
         result["steps"]["role_skills"] = _role_skills(api, w)
         result["steps"]["packs"] = _packs(api, w)
@@ -1589,6 +1590,29 @@ def _bring_flow(api, w) -> dict:
     return r
 
 
+def _project_switch(api, w) -> dict:
+    """專案清單：搜尋不到時的說明、清除搜尋、釘選並存檔、設定對話框；結束時還原釘選。"""
+    js, before, r = w.evaluate_js, list(api._store.settings.get("pinned_projects") or []), {}
+    search = "(()=>{const s=document.getElementById('projSearch'); s.value=%s; s.oninput(); return document.querySelectorAll('.proj').length})()"
+    try:
+        total = js("S.projects.length")
+        r["no_match"] = js(search % "'＿找不到＿'") == 0 and js("!!document.querySelector('.proj-none')")
+        r["cleared"] = js(search % "''") == total
+        r["last_project"] = api._store.settings.get("last_project") == js("current")
+        api._store.update_settings({"pinned_projects": []})
+        js("S.settings.pinned_projects=[]; renderProjects(); document.querySelector('.proj.on .pin').click()")
+        r["pinned"] = bool(_wait(w, "document.querySelector('.proj').classList.contains('pinned')", 10))
+        r["pin_saved"] = api._store.settings["pinned_projects"] == [js("current")]
+        js("document.getElementById('btnSettings').click()")
+        r["settings"] = js("document.getElementById('setDlg').open && !!document.querySelector('#setDlg #role')")
+        js("document.getElementById('setClose').click()")
+        r["pass"] = all(r.values())
+    finally:
+        api._store.update_settings({"pinned_projects": before})
+        js(f"S.settings.pinned_projects={json.dumps(before)}; renderProjects()")
+    return r
+
+
 def _approval(api, w) -> dict:
     """AI 操作授權：選單三種模式、依角色的說明、詢問卡片顯示危險原因；結束時還原設定。"""
     js = w.evaluate_js
@@ -1817,6 +1841,7 @@ def _layout(w) -> dict:
              "document.querySelectorAll('dialog[open] form, dialog[open] .dlg, dialog[open] pre').forEach(f=>over(f,'dialog'));"
              "over(document.getElementById('adfVer'),'adfVer');"
              "return {width: innerWidth, bad}})())")
+    w.evaluate_js("document.getElementById('toolbar').hidden && document.getElementById('btnMore').click()")  # 展開 AI 與對話設定才量得到
     for width in (1360, 1040):
         w.resize(width, 860)
         time.sleep(0.8)
@@ -1839,5 +1864,6 @@ def _layout(w) -> dict:
         time.sleep(0.3)
         out[str(width)] = {"inner_width": res[0]["width"], "overflow": sorted({b for x in res for b in x["bad"]})}
     out["pass"] = not any(v["overflow"] for v in out.values())
+    w.evaluate_js("document.getElementById('btnMore').click()")
     w.resize(1360, 860)
     return out

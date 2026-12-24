@@ -204,6 +204,29 @@ class ChatStyleTest(unittest.TestCase):
         self.assertTrue(prompts_sent[2].endswith("三"))
 
 
+class ProjectListSettingTest(unittest.TestCase):
+    """專案清單：釘選與上次使用的專案存檔、格式不對時忽略、移除專案時一併取消釘選；啟動時的專案順序不變。"""
+
+    def test_pinned_and_last_project(self):
+        from adf_desktop.app import Api
+        from adf_desktop.config import Store
+        with tempfile.TemporaryDirectory() as home, unittest.mock.patch.dict(os.environ, {"ADF_DESKTOP_HOME": home}):
+            store = Store()
+            paths = []
+            for n in ("c", "a", "b"):
+                d = Path(home) / "p" / n
+                d.mkdir(parents=True)
+                paths.append(store.add_project(str(d))["path"])
+            store.update_settings({"pinned_projects": paths[:2], "last_project": paths[1]})
+            store.update_settings({"pinned_projects": "x", "last_project": 3})
+            store.update_settings({"pinned_projects": [1]})
+            self.assertEqual((store.settings["pinned_projects"], store.settings["last_project"]), (paths[:2], paths[1]))
+            api = Api(store)
+            self.assertEqual([p["path"] for p in api.init_state()["projects"]], paths, "同時檢查也維持加入順序")
+            store.remove_project(paths[0])
+            self.assertEqual(Store().settings["pinned_projects"], [paths[1]], "移除專案後不留釘選")
+
+
 class PanelWidthSettingTest(unittest.TestCase):
     """右側面板寬度（設計 13.14.2）：存入時限制在 320～2000，非數字忽略。"""
 

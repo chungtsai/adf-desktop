@@ -18,6 +18,7 @@ import time
 import urllib.parse
 import uuid
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import webview
@@ -81,8 +82,11 @@ class Api:
 
     # ---- 啟動資料與設定 ----
     def init_state(self) -> dict:
+        # 每個專案都要跑 git 檢查：同時進行，專案多時才不會讓啟動變慢（順序不變）
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            projects = list(pool.map(self._project, [p["path"] for p in self._store.projects]))
         return {
-            "projects": [self._project(p["path"]) for p in self._store.projects],
+            "projects": projects,
             "settings": self._store.settings,
             "agents": [{k: a.get(k) for k in ("id", "label", "kind", "available", "hint", "models")} for a in agents()],
             "roles": ROLES,
@@ -2005,11 +2009,11 @@ class Api:
         called = re.match(r"/(adf-[A-Za-z0-9_-]+)(?=\s|$)", text.strip())
         reason = roles.deny_reason(self._store.settings.get("role"), called.group(1)) if called else ""
         if reason:  # 直接輸入 /adf-xxx 不經 Skill 工具的檢查，送出前先說明（設計 13.3）
-            return {"error": reason + "如果這是你的工作，請先在左側調整「我的角色」。", "kind": "role"}
+            return {"error": reason + "如果這是你的工作，請先在左下角「設定」調整「我的角色」。", "kind": "role"}
         mine = re.match(r"/([a-z0-9-]+):([a-z0-9_-]+)(?=\s|$)", text.strip())
         if mine and mine.group(1) in packs.installed():  # 沒有啟用的個人 Skill：AI 不認得，送出前先說明（設計 13.4）
             if not packs.skill_path(packs.active(self._store.settings, path), mine.group(0)[1:]):
-                return {"error": f"個人 Skill「{mine.group(0)[1:]}」目前沒有啟用。請到左側「我的 Skill」檢查啟用狀態、適用的角色與專案。", "kind": "role"}
+                return {"error": f"個人 Skill「{mine.group(0)[1:]}」目前沒有啟用。請到左下角「設定」的「我的 Skill」檢查啟用狀態、適用的角色與專案。", "kind": "role"}
         agent_id = self._store.settings.get("agent")
         if next((a for a in agents() if a["id"] == agent_id), {}).get("kind") == "acp":
             text = prompts.skill_for_acp(text, packs.active(self._store.settings, path))  # ACP 代理不認得 /<name>，改成明確的請求；Claude 代理維持原樣

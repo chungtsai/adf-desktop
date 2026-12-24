@@ -20,7 +20,8 @@ async function init() {
   $('agent').value = usable.id; if (usable.id !== S.settings.agent) await saveSettings({agent: usable.id});
   fillModels(); fillStyles(); $('allowWrite').checked = !!S.settings.allow_write;
   renderProjects();
-  if (S.projects.length) selectProject(S.projects[0].path); else loadQuick();
+  const last = S.projects.find(p => p.path === S.settings.last_project && p.state !== 'missing') || S.projects[0];  // 回到上次使用的專案
+  if (last) selectProject(last.path); else loadQuick();
   checkAllAgents(); checkVersions(); glStatus(); toolsCheck(); todoLoad(true);
   quickRefresh(); setInterval(quickRefresh, 6 * 3600 * 1000);  // 團隊的快捷內容（設計 13.6）
 }
@@ -126,9 +127,13 @@ $('tlClose').onclick = () => { if (!TL.busy) $('toolsDlg').close(); };
 $('toolsDlg').addEventListener('cancel', ev => { if (TL.busy) ev.preventDefault(); });
 
 async function saveSettings(changes) { S.settings = await api().save_settings(changes); }
-function markNeedName() { $('userName').classList.toggle('need', !$('userName').value.trim()); }
+function markNeedName() {  // 左下角顯示目前的名字與角色；還沒填名字時提醒
+  const name = $('userName').value.trim(); $('userName').classList.toggle('need', !name); $('btnSettings').classList.toggle('need', !name);
+  $('meName').textContent = name || '請填寫你的名字'; $('meRole').textContent = S.roles[S.settings.role] || '';
+}
 function fillModels() {
   const a = S.agents.find(x => x.id === $('agent').value) || {};
+  $('moreAgent').textContent = a.label || 'AI';
   $('modelList').innerHTML = ''; (a.models || []).forEach(m => $('modelList').append(new Option(m, m)));
   $('model').value = (S.settings.models || {})[a.id] || '';
 }
@@ -222,26 +227,79 @@ $('stDelete').onclick = async () => {
 };
 
 // ---------- 專案 ----------
+let projSel = -1;  // 搜尋時以鍵盤選到的位置；-1 是還沒選
+const isPinned = path => (S.settings.pinned_projects || []).includes(path);
+const parentName = path => path.split(/[\\/]/).filter(Boolean).slice(-2, -1)[0] || '';
+function shownProjects() {  // 釘選的在前，其餘照加入順序；搜尋比對名稱與上層資料夾，空白分隔的每個詞都要符合
+  const words = $('projSearch').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = S.projects.filter(p => { const t = `${p.name} ${parentName(p.path)}`.toLowerCase(); return words.every(w => t.includes(w)); });
+  return [...hit.filter(p => isPinned(p.path)), ...hit.filter(p => !isPinned(p.path))];
+}
 function renderProjects() {
-  $('projects').innerHTML = '';
-  for (const p of S.projects) {
-    const d = document.createElement('div'); d.className = 'proj' + (p.path === current ? ' on' : '') + (chats[p.path]?.busy || updating[p.path] ? ' busy' : '');
+  const box = $('projects'), top = box.scrollTop, list = shownProjects(); box.innerHTML = '';
+  $('projCount').textContent = S.projects.length || '';
+  list.forEach((p, i) => {
+    const d = document.createElement('div'), pin = isPinned(p.path);
+    d.className = 'proj' + (p.path === current ? ' on' : '') + (chats[p.path]?.busy || updating[p.path] ? ' busy' : '') + (i === projSel ? ' kb' : '') + (pin ? ' pinned' : '');
     d.dataset.path = p.path;
-    d.innerHTML = `<span class="n"></span><span class="dot" title="處理中"></span><span class="vdot" title="有新版 ADF 可以更新"></span><small></small><button class="rm" title="從清單移除（不會刪除檔案）">×</button>`;
+    d.innerHTML = `<span class="n"></span><span class="dot" title="處理中"></span><span class="vdot" title="有新版 ADF 可以更新"></span><small></small><span class="pa"><button class="pin"></button><button class="rm" title="從清單移除（不會刪除檔案）" aria-label="從清單移除">×</button></span>`;
     d.querySelector('.vdot').hidden = !versionCache[p.path]?.button;
     d.querySelector('.n').textContent = p.name;
-    d.querySelector('small').textContent = (PROJECT_STATE[p.state] || (() => p.state))(p.version, p.ref) + (p.modules?.length ? `・${p.modules.length} 個 Module` : '');
-    d.title = p.path;
-    d.onclick = () => selectProject(p.path);
+    const same = S.projects.some(x => x !== p && x.name === p.name);  // 同名專案加上層資料夾分辨
+    const state = (PROJECT_STATE[p.state] || (() => p.state))(p.version, p.ref) + (p.modules?.length ? `・${p.modules.length} 個 Module` : '');
+    const small = d.querySelector('small'); small.textContent = (same ? parentName(p.path) + '・' : '') + state;
+    small.hidden = p.state === 'installed' && p.path !== current && !same;  // 正常的專案只留一行名稱，清單看得到更多
+    d.title = `${p.path}\n${state}`;
+    d.onclick = () => pickProject(p.path);
+    const pb = d.querySelector('.pin'); pb.textContent = pin ? '★' : '☆'; pb.title = pin ? '取消釘選' : '釘選在最上面'; pb.setAttribute('aria-label', pb.title);
+    pb.onclick = async ev => {
+      ev.stopPropagation(); const old = S.settings.pinned_projects || [];
+      await saveSettings({pinned_projects: isPinned(p.path) ? old.filter(x => x !== p.path) : [...old, p.path]}); renderProjects();
+    };
     d.querySelector('.rm').onclick = async ev => {
       ev.stopPropagation(); if (!confirm(`從清單移除「${p.name}」？（不會刪除電腦上的檔案）`)) return;
       await api().remove_project(p.path); S.projects = S.projects.filter(x => x.path !== p.path);
       if (current === p.path) { current = null; $('title').innerText = '請選擇或加入專案'; }
       renderProjects();
     };
-    $('projects').appendChild(d);
-  }
+    box.appendChild(d);
+  });
+  if (!list.length) { const n = document.createElement('p'); n.className = 'proj-none'; n.textContent = S.projects.length ? '找不到符合的專案' : '按「＋ 新增」加入第一個專案'; box.appendChild(n); }
+  box.scrollTop = top;  // 重畫後留在原本的位置
 }
+function pickProject(path) {
+  selectProject(path);
+  if (current !== path || !$('projSearch').value) return;  // 有未儲存文件而取消切換時，保留搜尋
+  $('projSearch').value = ''; projSel = -1; renderProjects(); showCurrentProject();
+}
+const showCurrentProject = () => document.querySelector('.proj.on')?.scrollIntoView({block: 'nearest'});
+$('projSearch').oninput = () => { projSel = $('projSearch').value.trim() ? 0 : -1; $('projects').scrollTop = 0; renderProjects(); };
+$('projSearch').onblur = () => { if (projSel >= 0) { projSel = -1; document.querySelector('.proj.kb')?.classList.remove('kb'); } };
+$('projSearch').onkeydown = ev => {
+  if (ev.isComposing || ev.keyCode === 229) return;
+  const list = shownProjects();
+  if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && list.length) {
+    ev.preventDefault(); projSel = projSel < 0 ? (ev.key === 'ArrowDown' ? 0 : list.length - 1) : (projSel + (ev.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
+    renderProjects(); document.querySelector('.proj.kb')?.scrollIntoView({block: 'nearest'});
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault(); const p = list[projSel]; if (!p) return;
+    pickProject(p.path); if (current === p.path) $('input').focus();
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault(); $('projSearch').value = ''; projSel = -1; renderProjects(); $('projSearch').blur(); showCurrentProject();
+  }
+};
+document.addEventListener('keydown', ev => {
+  if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== 'k' || document.querySelector('dialog[open]')) return;
+  ev.preventDefault(); $('projSearch').focus(); $('projSearch').select();
+});
+$('addMenu').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { $('addMenu').open = false; }));
+document.addEventListener('click', ev => { if (!ev.target.closest('#addMenu')) $('addMenu').open = false; });
+
+// ---------- 設定（偶爾才改的項目） ----------
+function openSettings(needName) { $('setDlg').showModal(); if (needName) $('userName').focus(); }
+$('btnSettings').onclick = () => openSettings(!$('userName').value.trim());
+$('setClose').onclick = () => $('setDlg').close();
+$('btnMore').onclick = () => { const on = $('toolbar').hidden; $('toolbar').hidden = !on; $('btnMore').setAttribute('aria-expanded', String(on)); };
 
 function chatOf(path) {
   if (!chats[path]) {
@@ -254,7 +312,8 @@ function chatOf(path) {
 async function selectProject(path) {
   const dirty = current && current !== path ? dirtyTabs(current) : [];
   if (dirty.length && !confirm(`這個專案有 ${dirty.length} 份文件還沒儲存（${dirty.map(t => t.data.name).join('、')}）。\n\n切換後修改會保留在這個專案的文件頁籤中，切回來可以繼續編輯或儲存。要切換專案嗎？`)) return;
-  current = path; renderProjects();
+  current = path; renderProjects(); showCurrentProject();
+  api().save_settings({last_project: path});  // 不更新 S.settings：避免較晚回來的舊內容蓋掉剛改的設定
   const p = S.projects.find(x => x.path === path);
   $('title').innerText = p.name;
   document.querySelectorAll('.chat').forEach(c => c.classList.remove('on'));
@@ -532,7 +591,7 @@ function fillApproval() {
   for (const [k, v] of Object.entries(S.approval.modes))
     sel.add(new Option(k === 'role' ? `${v}（${S.roles[S.settings.role] || '未設定'}：${S.approval.modes[roleMode]}）` : v, k));
   sel.value = S.settings.approval_mode || 'role';
-  $('approvalHint').textContent = APPROVAL_TEXT[effectiveApproval()];
+  $('approvalHint').textContent = sel.title = APPROVAL_TEXT[effectiveApproval()];
 }
 
 function permissionCard(path, e) {
@@ -619,6 +678,7 @@ async function loadStatus(quiet) {
     <div class="btnrow"><button id="rpIn">開啟完整報表</button><button id="rpOut">用瀏覽器開啟</button><button id="rpRe">重新整理</button></div>
     <div class="query">
       <input id="qText" placeholder="搜尋 Module ID、名稱或工作標題" value="${esc(f.q)}">
+      <details class="qmore"${f.cur || f.done || f.verdict || f.sort ? ' open' : ''}><summary>篩選與排序</summary>
       <div class="qrow">
         <label>目前節點<select id="qCur">${opts(f.cur, '全部')}<option value="__none"${f.cur === '__none' ? ' selected' : ''}>全部完成</option></select></label>
         <label>已完成節點<select id="qDone">${opts(f.done, '不限')}</select></label>
@@ -627,6 +687,7 @@ async function loadStatus(quiet) {
         <label>結論<select id="qVerdict"><option value="">全部</option>${Object.entries({READY: '可以結案', HUMAN_REQUIRED: '等待人確認', BLOCKED: '被阻擋', FATAL: '檢查失敗'}).map(([k, l]) => `<option value="${k}"${f.verdict === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>排序<select id="qSort"><option value="">原始順序</option><option value="recent"${f.sort === 'recent' ? ' selected' : ''}>最後異動（新到舊）</option><option value="percent"${f.sort === 'percent' ? ' selected' : ''}>完成度（低到高）</option></select></label>
       </div>
+      </details>
       <div id="qCount" class="mute"></div>
     </div>
     <div id="mods"></div><p class="mute">資料時間：${esc(r.report.generated_at ? fmtTime(r.report.generated_at) : '')}（不建立快照、不修改專案）</p>`;
@@ -788,7 +849,7 @@ function renderIssues() {
 }
 
 function respond(it) {
-  if (!S.settings.user_name) { alert('請先在左下角填寫你的名字，回應會以名字記錄，讓團隊知道是誰決定的。'); $('userName').focus(); return; }
+  if (!S.settings.user_name) { alert('請先填寫你的名字，回應會以名字記錄，讓團隊知道是誰決定的。'); openSettings(true); return; }
   $('respIssue').textContent = `${it.module}・${it.code}：${it.title}`;
   $('respChoices').innerHTML = Object.entries(S.decisions).map(([k, v], i) => `<label><input type="radio" name="dec" value="${k}" ${i ? '' : 'checked'}> ${esc(v)}</label>`).join('');
   $('respNote').value = ''; respQuotes = []; $('respClipQ').value = ''; respClipFor = it; renderRespClips();
@@ -2013,7 +2074,7 @@ $('tkSyncMode').onchange = async () => {
 };
 $('userName').onchange = async () => { await saveSettings({user_name: $('userName').value.trim()}); markNeedName(); loadQuick(); };
 $('role').onchange = async () => {
-  await saveSettings({role: $('role').value}); fillStyles(); fillApproval(); refreshRoleHint(); if (current) { refreshSkillBtn(); await loadSkills(current); } skillMenuClose(); quickHint(''); loadQuick();
+  await saveSettings({role: $('role').value}); markNeedName(); fillStyles(); fillApproval(); refreshRoleHint(); if (current) { refreshSkillBtn(); await loadSkills(current); } skillMenuClose(); quickHint(''); loadQuick();
   for (const k in versionCache) if (versionCache[k]) { const dev = S.settings.role === 'dev'; versionCache[k].can_run = dev; versionCache[k].can_install = dev && !!versionCache[k].install_target; }  // 畫面提示；後端仍會檢查角色
   if (current) loadVersion(current);
   if (current && !S.settings.chat_style) notice(current, `對話方式依角色改為「${roleStyle().name}」（下一則訊息生效）。`);

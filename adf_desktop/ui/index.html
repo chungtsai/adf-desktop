@@ -8,29 +8,25 @@
 </head>
 <body>
 <aside id="side">
-  <div class="brand"><b>ADF Desktop</b><small>專案助手：看進度、問問題、做決定</small></div>
-  <div class="side-actions">
-    <button id="btnGitlab" title="從公司的 GitLab 選專案下載">＋ 從 GitLab 取得</button>
-    <button id="btnClone" title="從 Git repository 下載專案">＋ Clone 專案</button>
-    <button id="btnAdd" title="加入電腦上已有的專案資料夾">＋ 加入資料夾</button>
-  </div>
+  <div class="brand"><b>ADF Desktop</b></div>
   <div class="side-nav">
   <button type="button" id="btnTodo" class="todo" hidden title="議題單收件匣">收件匣 <span id="todoN" class="todo-n" hidden></span></button>
   <button type="button" id="btnCross" class="todo" hidden title="加入 App 的所有 GitLab 專案的未關閉議題單">所有專案議題單</button>
   <button type="button" id="btnStats" class="todo" hidden title="各專案議題單的狀況、趨勢與處理時間">議題統計</button>
   </div>
-  <div id="projects"></div>
-  <div class="profile">
-    <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
-    <label>我的角色<select id="role"></select></label>
-    <div class="mute small" id="roleHint" hidden></div>
-    <button type="button" id="btnPacks" title="你自己常用的 Skill，可以跨專案使用，不會寫進專案">🧩 我的 Skill</button>
-    <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交、安裝套件、送資料到網路、讀帳密等）一律會問；git push、刪除整個資料夾等一律拒絕。">AI 操作授權<select id="approval"></select></label>
-    <div class="mute small" id="approvalHint"></div>
-    <label title="本機 ADF 的進度（對應的 Work Item、階段推進、等待、完成）要不要寫回 GitLab 的議題單。只在開議題單看板、重新整理、進度頁更新後檢查；留言與狀態都用固定範本，不經 AI。">議題單進度回填<select id="tkSyncMode"><option value="preview">每次先給我看</option><option value="auto">自動回填</option><option value="off">關閉</option></select></label>
-    <div class="gl-side" id="glSide" hidden></div>
-    <div class="env" id="env"></div>
+  <div class="proj-head"><b>專案 <span id="projCount"></span></b>
+    <details id="addMenu"><summary title="加入專案">＋ 新增</summary>
+      <div class="side-actions">
+        <button id="btnGitlab" title="從公司的 GitLab 選專案下載">從 GitLab 取得</button>
+        <button id="btnClone" title="從 Git repository 下載專案">Clone 專案</button>
+        <button id="btnAdd" title="加入電腦上已有的專案資料夾">加入資料夾</button>
+      </div>
+    </details>
   </div>
+  <input id="projSearch" type="search" placeholder="搜尋專案（Ctrl／⌘＋K）" title="輸入名稱找專案；↑↓ 選擇、Enter 切換、Esc 清除" aria-label="搜尋專案" autocomplete="off" spellcheck="false">
+  <div id="projects"></div>
+  <div class="gl-side" id="glSide" hidden></div>
+  <button type="button" id="btnSettings" title="我的名字、角色、我的 Skill、議題單回填與環境資訊"><span class="gear" aria-hidden="true">⚙</span><span class="me"><b id="meName"></b><small id="meRole"></small></span></button>
 </aside>
 
 <main>
@@ -48,18 +44,18 @@
       <text class="qmark" x="86" y="22" font-size="22" font-weight="700" fill="#1f9d55">?</text>
     </svg>
     <div class="title"><b id="title">請選擇或加入專案</b><div id="status">待命中</div></div>
-  </div>
-  <div class="toolbar">
-    <button id="btnNew" title="開始新的對話（AI 會忘記前面的內容）">新對話</button>
-    <button id="btnExport" title="把目前對話存到專案的 .adf-desktop/discussions/">匯出對話</button>
-    <button id="btnStop" disabled>停止</button>
-    <span class="style-pick"><label title="只影響你自己的對話，不會改到專案或其他人">對話方式<select id="style"></select></label><button type="button" id="btnStyle" title="調整對話方式">調整</button></span>
-  <div class="ai">
-      <label>AI<select id="agent"></select></label>
+    <div class="head-acts">
+      <button id="btnStop" disabled>停止</button>
+      <button id="btnNew" title="開始新的對話（AI 會忘記前面的內容）">新對話</button>
       <button type="button" id="agentBadge" class="badge checking" title="AI 登入狀態">● 檢查中</button>
-      <label>模型<input id="model" list="modelList" placeholder="預設" size="14"><datalist id="modelList"></datalist></label>
-      <label class="toggle" title="關閉時 AI 只能讀取，不會修改專案檔案"><input type="checkbox" id="allowWrite"> 允許修改檔案</label>
+      <button type="button" id="btnMore" title="AI、模型、對話方式、匯出對話" aria-expanded="false" aria-controls="toolbar"><span id="moreAgent">AI</span> 設定 ▾</button>
     </div>
+  </div>
+  <div class="toolbar" id="toolbar" hidden>
+    <label>AI<select id="agent"></select></label>
+    <label>模型<input id="model" list="modelList" placeholder="預設" size="14"><datalist id="modelList"></datalist></label>
+    <span class="style-pick"><label title="只影響你自己的對話，不會改到專案或其他人">對話方式<select id="style"></select></label><button type="button" id="btnStyle" title="調整對話方式">調整</button></span>
+    <button id="btnExport" title="把目前對話存到專案的 .adf-desktop/discussions/">匯出對話</button>
   </div>
   <div id="toolsBar" class="git-nag" hidden>
     <span class="t" id="toolsBarText"></span>
@@ -71,6 +67,11 @@
   <div class="quick" id="quick"></div>
   <div id="quickHint" class="quick-hint" role="status" hidden></div>
   <form id="form"><textarea id="input" placeholder="用你自己的話問就可以，例如「登入功能現在做到哪裡？」（Enter 送出、Shift+Enter 換行）"></textarea><button type="button" id="skillBtn" title="選擇這個專案的 ADF Skill">Skill</button><button type="button" id="snipBtn" title="插入常用文字（Ctrl／⌘＋;）">常用文字</button><button class="primary" id="sendBtn">送出</button><div id="skillMenu" hidden></div></form>
+  <div class="assist-bar">
+    <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交、安裝套件、送資料到網路、讀帳密等）一律會問；git push、刪除整個資料夾等一律拒絕。">AI 操作授權<select id="approval"></select></label>
+    <label class="toggle" title="關閉時 AI 只能讀取，不會修改專案檔案"><input type="checkbox" id="allowWrite"> 允許修改檔案</label>
+    <span class="mute" id="approvalHint"></span>
+  </div>
 </main>
 
 <section id="panel">
@@ -121,6 +122,19 @@
   <div id="docNote" class="doc-note" hidden></div>
   <div id="docBody" class="doc-body"></div>
 </section>
+
+<dialog id="setDlg">
+  <div class="dlg">
+    <h3>設定</h3>
+    <label>我的名字<input id="userName" placeholder="回應事項時會顯示" maxlength="40"></label>
+    <label>我的角色<select id="role"></select></label>
+    <div class="mute small" id="roleHint" hidden></div>
+    <label title="本機 ADF 的進度（對應的 Work Item、階段推進、等待、完成）要不要寫回 GitLab 的議題單。只在開議題單看板、重新整理、進度頁更新後檢查；留言與狀態都用固定範本，不經 AI。">議題單進度回填<select id="tkSyncMode"><option value="preview">每次先給我看</option><option value="auto">自動回填</option><option value="off">關閉</option></select></label>
+    <div class="row"><button type="button" id="btnPacks" title="你自己常用的 Skill，可以跨專案使用，不會寫進專案">🧩 我的 Skill</button></div>
+    <div class="set-env"><b>環境</b><div class="env" id="env"></div></div>
+    <div class="actions"><button type="button" class="primary" id="setClose">完成</button></div>
+  </div>
+</dialog>
 
 <dialog id="toolsDlg">
   <div class="dlg">
