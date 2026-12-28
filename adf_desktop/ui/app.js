@@ -698,6 +698,8 @@ async function loadStatus(quiet) {
 }
 async function syncHint(path) {  // 進度更新後也檢查一次可回填的議題單進度（設計 13.21）
   let r; try { r = await api().ticket_sync_check(path, false); } catch (e) { return; }
+  // 自動回填改了單，而且這個專案的看板已經開過：重讀看板讓卡片換欄（不再檢查一次）
+  if (r.state === 'applied' && ((r.items || []).length || (r.errors || []).length) && TK.ctx && TK.path === path) tkBoard(null, false, true);
   const box = $('syncHint'); if (path !== current || !box || r.error) return;
   const n = (r.items || []).reduce((a, it) => a + it.events.length + (it.status ? 1 : 0), 0);
   if (r.state === 'applied' && n) { box.hidden = false; box.textContent = `已回填 ${n} 項進度到 GitLab 議題單`; }
@@ -1161,9 +1163,9 @@ async function loadGit() {
   const path = current, box = $('tab-git');
   const keep = new Set([...box.querySelectorAll('.pick:checked')].map(x => x.dataset.rel)); box.innerHTML = '<p class="mute">讀取中…</p>';
   const g = await api().git_changes(path); if (path !== current) return;
+  if (g.git_missing) { box.innerHTML = '<p class="mute">這台電腦找不到 Git，無法顯示版本紀錄。安裝後再重新整理。</p>'; return; }
   if (!g.git) { box.innerHTML = '<p class="mute">這個資料夾不是 Git repository。可以用左上角「Clone 專案」從遠端下載。</p>'; return; }
   if (g.error) { box.innerHTML = '<p></p>'; box.querySelector('p').textContent = '⚠ ' + g.error; return; }
-  if (g.git_missing) { box.innerHTML = '<p class="mute">這台電腦找不到 Git，無法顯示版本紀錄。安裝後再重新整理。</p>'; return; }
   const sync = g.upstream ? (g.behind ? `遠端有 ${g.behind} 個新提交` : '') + (g.ahead ? `${g.behind ? '；' : ''}本機有 ${g.ahead} 個提交還沒推送` : '') || '與遠端一致（以上次檢查為準）' : '沒有追蹤遠端分支';
   box.innerHTML = `<div class="git-kv"><div><span>遠端</span><span class="r"></span></div><div><span>分支</span><span class="b"></span></div>
       <div><span>同步</span><span>${esc(sync)}</span></div><div><span>本機修改</span><span>${g.change_count} 個檔案</span></div></div>
@@ -2517,15 +2519,20 @@ function tkShell(box) {
   const bar = tkEl('div', 'tk-batch'); bar.id = 'tkBatch'; bar.hidden = true; box.append(bar);
   const b = tkEl('div', 'tk-board'); b.id = 'tkBoard'; box.append(b);
 }
-async function tkBoard(seq, fresh) {  // fresh：重新產生本機 ADF 報告（處理中／排隊中，設計 13.19）
-  const path = TK.path; seq = seq || TK.seq; TK.loading = true;
+TK.reads = 0; TK.checkRead = 0;  // 第幾次讀取看板；最近一次「讀完要檢查回填」的是第幾次
+// fresh：重新產生本機 ADF 報告（處理中／排隊中，設計 13.19）；noSync：只重讀看板，不再檢查回填（自動回填寫入後用）
+async function tkBoard(seq, fresh, noSync) {
+  const path = TK.path, my = ++TK.reads; seq = seq || TK.seq; TK.loading = true; if (!noSync) TK.checkRead = my;
   if ($('tkRe')) { $('tkRe').disabled = true; $('tkRe').textContent = '讀取中…'; }
   let r; try { r = await api().ticket_board(path, !!fresh); } catch (e) { r = {error: `讀取失敗：${e}`, kind: 'error'}; }
-  TK.loading = false;
+  const last = my === TK.reads; if (last) TK.loading = false;
   if (seq !== TK.seq || path !== TK.path || !$('tkBoard')) return;
-  $('tkRe').disabled = false; $('tkRe').textContent = '重新整理';
-  if (r.error) { TK.data = null; tkProblem($('tkBoard'), r); return; }
-  TK.data = r; tkRender(); tkSyncCheck(!!fresh);
+  if (last) {  // 讀取期間又開始新的讀取：畫面以新的為準
+    $('tkRe').disabled = false; $('tkRe').textContent = '重新整理';
+    if (r.error) { TK.data = null; tkProblem($('tkBoard'), r); return; }
+    TK.data = r; tkRender();
+  }
+  if (!r.error && my === TK.checkRead) tkSyncCheck(!!fresh);  // 被「只重讀」蓋過時，原本要做的檢查仍要做
 }
 // ---- 議題單進度回填（設計 13.21）----
 const TKS = {seq: 0, picked: new Map(), open: false, data: null, errs: [], hold: false};  // errs：回填失敗的訊息，重讀看板後仍顯示一次
@@ -2536,10 +2543,14 @@ async function tkSyncCheck(fresh) {
   const path = TK.path, seq = ++TKS.seq; if (!path) return;
   const hold = TKS.hold; TKS.hold = false; if (!hold) TKS.errs = [];
   let r; try { r = await api().ticket_sync_check(path, !!fresh); } catch (e) { return; }
-  if (seq !== TKS.seq || path !== TK.path || !$('tkSync')) return;  // 檢查失敗不打擾看板（看板自己會顯示連線問題）
-  TKS.data = r.error ? null : r;
-  TKS.picked = new Map(); for (const it of r.items || []) TKS.picked.set(it.iid, new Set(tkSyncLines(it).map(x => x.id)));
-  tkSyncRender();
+  if (path !== TK.path || !$('tkSync')) return;
+  if (seq === TKS.seq) {  // 檢查失敗不打擾看板（看板自己會顯示連線問題）
+    TKS.data = r.error ? null : r;
+    TKS.picked = new Map(); for (const it of r.items || []) TKS.picked.set(it.iid, new Set(tkSyncLines(it).map(x => x.id)));
+    tkSyncRender();
+  }
+  // 自動回填改了單（失敗的也可能寫了一部分）：重讀看板讓卡片換欄；提示留著，也不再檢查一次
+  if (r.state === 'applied' && ((r.items || []).length || (r.errors || []).length)) await tkBoard(null, false, true);
 }
 function tkSyncRender() {
   const box = $('tkSync'); if (!box) return; box.innerHTML = ''; box.className = 'tk-sync'; box.hidden = true;
@@ -2566,7 +2577,13 @@ function tkSyncList(box, items, pickable) {
     const set = TKS.picked.get(it.iid);
     for (const x of tkSyncLines(it)) {
       const l = tkEl('label'); const c = document.createElement('input'); c.type = 'checkbox'; c.checked = !pickable || !!set?.has(x.id); c.disabled = !pickable;
-      c.onchange = () => { c.checked ? set.add(x.id) : set.delete(x.id); tkSyncBtns(); };
+      const tied = it.status?.needs?.length ? [it.status.id, ...it.status.needs] : [];  // 狀態變更和造成它的事件：一起勾、一起取消
+      c.dataset.id = x.id;
+      c.onchange = () => {
+        for (const id of tied.includes(x.id) ? tied : [x.id]) c.checked ? set.add(id) : set.delete(id);
+        if (!tied.includes(x.id)) { tkSyncBtns(); return; }
+        tkSyncRender(); [...document.querySelectorAll('#tkSync input')].find(i => i.dataset.id === x.id)?.focus();
+      };
       l.append(c, tkEl('span', '', x.text)); if (pickable) box.append(l); else box.append(tkEl('div', 'mute', '・' + x.text));
     }
   }

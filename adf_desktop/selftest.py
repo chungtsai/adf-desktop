@@ -9,7 +9,7 @@ ADF_DESKTOP_SELFTEST_GITLAB（假 GitLab，用 `python tests/fake_gitlab.py` 啟
 建一個 origin 指向假 GitLab 的暫存專案（尚未安裝 ADF）→ 安裝畫面（非工程師的說明、工程師的按鈕與確認對話框，不執行安裝、
 安裝未完成的還原說明）→ 議題單分頁（未連線、看板 9 欄與各欄張數、篩選、提出需求、詳細視窗不執行假造的 HTML）→ 1360／1040 寬沒有
 整頁橫向捲動。同一段裡的處理按鈕另記在 steps.ticket_actions（待確認 → 退回補充 → 重新送出 → 確認 → 開始處理 → 完成 →
-驗收結案、衝突、指派、留言、修正狀態）。安裝畫面需要 ADF_FRAMEWORK_REPO 指向假 repo（tests/fake_framework.py），避免連到 GitHub。
+驗收結案、衝突、指派、留言、修正狀態）；自動回填進度記在 steps.tickets 的 sync_*。安裝畫面需要 ADF_FRAMEWORK_REPO 指向假 repo（tests/fake_framework.py），避免連到 GitHub。
 
 更新流程只在 ADF_FRAMEWORK_REPO 是 file://（tests/fake_framework.py 建立的假 repo）時執行：假的 update.sh 只改
 專案的 skills-lock.json，自測結束時還原成原本的內容。
@@ -417,6 +417,293 @@ def _todo_flow(api, w, path: str, t: dict, f: dict) -> None:
                      and f["form_text"] == "已推送 main 的 2 個提交：abc1234、def5678" and f["no_write"])
 
 
+_SYNC_KEYS = (("requirement", "需求"), ("design", "設計"), ("development", "開發"), ("test", "測試"))
+
+
+def _sync_mod(mid: str, wi: str, iid: int, cur: str, state: str = "in_progress", **extra) -> dict:
+    """假的本機報告裡的一個 Module（project.summarize 的格式）：做到 cur 階段，對應議題單 #iid。"""
+    at = [k for k, _n in _SYNC_KEYS].index(cur)
+    return {"id": mid, "work_item_id": wi, "title": f"#{iid} 自測回填", "done": at, "total": len(_SYNC_KEYS),
+            "current": dict(_SYNC_KEYS)[cur], "current_key": cur, "verdict": "PENDING", "gates": [], "blockers": [],
+            "stages": [{"key": k, "label": n, "state": "done" if i < at else state if i == at else "pending"}
+                       for i, (k, n) in enumerate(_SYNC_KEYS)], **extra}
+
+
+def _stale_read(api, w) -> dict:
+    """一般讀取（之後要檢查回填）還沒回來時開始「只重讀」：先開始的較晚回來，不可蓋掉畫面，但它的檢查仍要做一次。"""
+    js = w.evaluate_js
+    # 換掉畫面呼叫的 API：第一次讀取 1.5 秒後才回來，內容是空的看板；檢查只計次數
+    js("window.__tk = {api: window.pywebview.api, n: 0, checks: 0}; const real = __tk.api;"
+       "window.pywebview.api = new Proxy(real, {get: (t, k) => k === 'ticket_board' ? (...x) => __tk.n++ ? t.ticket_board(...x)"
+       " : new Promise(ok => setTimeout(() => ok({columns: []}), 1500))"
+       " : k === 'ticket_sync_check' ? async () => { __tk.checks++; return {state: 'none', items: []}; } : t[k]});"
+       "window.__tkDone = false; Promise.all([tkBoard(), tkBoard(null, false, true)]).then(() => { window.__tkDone = true; })")
+    try:
+        _wait(w, "window.__tkDone", 30)
+        time.sleep(0.5)
+        return {"old": "kept" if js("document.querySelectorAll('#tkBoard .tk-col').length === 9 && !TK.loading && !document.getElementById('tkRe').disabled")
+                else "overwritten", "check": js("__tk.checks")}
+    finally:
+        js("window.pywebview.api = window.__tk.api")
+
+
+def _sync_flow(api, w, path: str, gbase: str, r: dict) -> None:
+    """自動回填進度（設計 13.21，steps.tickets 的 sync_*）：以假的本機報告對應新的單——
+    A 已確認、設計中；B 處理中、等設計審查；C 處理中、結案預檢 BLOCKED 但沒有 blockers；D 給「自動回填」模式用。
+    未同步的提示 → 看板提示與展開 → 等待事件與狀態一起勾、一起取消 → 套用前也檢查同步 → 全部取消勾選 → 只寫勾選的 → 最後同步
+    → 繼續處理後不改回等待 → 略過後不再提示 → 自動回填寫入一次 → 簽核後自動改回處理中。
+    假 GitLab 沒有 git 服務，真的 fetch 一定失敗：先確認失敗時的提示，之後把 api._sync_gate 換成一律通過。"""
+    from . import gitlab, ticket_sync, tickets
+    js = w.evaluate_js
+    tok = gitlab.get_token(gbase)
+    skip_file = api._sync_file()
+    skip_before = skip_file.read_bytes() if skip_file.exists() else None
+    mode_before = api._store.settings.get("ticket_sync") or ticket_sync.DEFAULT_MODE
+    now_before = None
+    errs0, dialogs0 = js("__errs.length"), js("__dialogs.length")
+    set_mode = lambda v: js(f"S.settings.ticket_sync={json.dumps(v)}; document.getElementById('tkSyncMode').value={json.dumps(v)}")  # noqa: E731
+    box = "document.getElementById('tkSync')"
+    lines = "JSON.stringify([...document.querySelectorAll('#tkSync label')].map(l => l.textContent))"
+    checked = "[...document.querySelectorAll('#tkSync label')].map(l => l.querySelector('input').checked ? 1 : 0).join('')"
+    item = lambda n: f"(((TKS.data||{{}}).items||[]).find(x => x.iid === {n}) || null)"  # noqa: E731
+
+    def made(name, status):
+        iid = api.ticket_create(path, "feature", name, "", [])["iid"]
+        gitlab.api(gbase, tok, "PUT", f"/projects/g%2Fp1/issues/{iid}",
+                   body={"remove_labels": "adf-status::new", "add_labels": f"adf-status::{status}"})
+        return iid
+
+    def on_gitlab(iid):  # 直接讀假 GitLab 的原始資料（不經 App 的整理）
+        issue, _ = gitlab.api(gbase, tok, "GET", f"/projects/g%2Fp1/issues/{iid}")
+        notes, _ = gitlab.api(gbase, tok, "GET", f"/projects/g%2Fp1/issues/{iid}/notes", {"sort": "asc"})
+        return {"status": [x for x in issue["labels"] if x.startswith("adf-status::")], "notes": [n["body"] for n in notes],
+                "work_items": (tickets._block_of(issue["description"]) or {}).get("work_items")}
+
+    def recheck(code="tkBoard()"):  # 執行 code 後，等在那之後才開始的檢查全部做完（之前開始、較晚回來的不算）
+        js(f"window.__chk.from = window.__chk.n; {code}")
+        return _wait(w, "window.__chk.n > window.__chk.from && window.__chk.done === window.__chk.n && !TK.loading && !!TKS.data && TKS.data.state", 60)
+
+    def pick(text, on):  # 勾選或取消含有 text 的每一項；點一項可能連動並重畫清單，所以每次重新找下一項
+        js(f"for (let i = 0; i < 20; i++) {{ const l = [...document.querySelectorAll('#tkSync label')].find(l => l.textContent.includes({json.dumps(text)})"
+           f" && l.querySelector('input').checked !== {json.dumps(on)}); if (!l) break; l.querySelector('input').click(); }}")
+
+    def toggle(text):  # 點一次含有 text 的那一項 → 各項的勾選狀態
+        js(f"[...document.querySelectorAll('#tkSync label')].find(l => l.textContent.includes({json.dumps(text)})).querySelector('input').click()")
+        return js(checked)
+
+    def set_now(now):  # 假 GitLab 的留言時間（預設比標籤紀錄早，App 會當成等待是別人改的）；回原本的值
+        r_, _ = gitlab.api(gbase, tok, "PUT", "/fake/now", body={"now": now})
+        return r_["now"]
+
+    def report(a_stage):
+        api._reports[path] = {"modules": [
+            _sync_mod("sync-a", "WI-101", a, a_stage), _sync_mod("sync-b", "WI-102", b, "design", "review"),
+            _sync_mod("sync-c", "WI-103", c, "development", verdict="BLOCKED",
+                      gates=[{"id": "G-02", "name": "規格", "state": "BLOCKED"}])]}
+
+    js("window.__chk = {real: tkSyncCheck, n: 0, done: 0, from: 0};"  # 計算畫面檢查回填的開始與完成次數
+       "tkSyncCheck = async f => { __chk.n++; try { return await __chk.real(f); } finally { __chk.done++; } }; void 0")
+    try:
+        a, b, c = made("自測回填甲", "confirmed"), made("自測回填乙", "in-progress"), made("自測回填丙", "in-progress")
+        now_before = set_now("2026-12-13T00:00:00Z")  # 標籤紀錄都在 12-12
+        if mode_before != "preview":
+            api._store.update_settings({"ticket_sync": "preview"})
+            set_mode("preview")
+        report("design")
+        js("document.querySelector('[data-tab=tickets]').click()")
+        # ── 真的同步檢查：fetch 失敗，只顯示原因、沒有可以寫的項目 ──
+        r["sync_blocked_state"] = recheck()
+        r["sync_blocked"] = js(f"!{box}.hidden && !document.getElementById('tkSyncGo') && {box}.innerText")
+        r["sync_reconnect_error"] = api.gitlab_connect("glpat-good").get("error")  # 假 GitLab 的 git 一律回 401，App 會把 token 標成失效
+        api._sync_gate = lambda _path: None  # 以下沒有經過真的 fetch 與上游比對
+        # ── 提示與展開 ──
+        r["sync_state"] = recheck()
+        r["sync_hint"] = js(f"!{box}.hidden && {box}.firstChild.textContent")
+        r["sync_collapsed"] = js("document.querySelectorAll('#tkSync label').length === 0 && !document.getElementById('tkSyncGo')")
+        js(f"[...{box}.querySelectorAll('button')].find(x => x.textContent === '查看').click()")
+        r["sync_titles"] = js("[...document.querySelectorAll('#tkSync .tk-sync-t')].map(x => x.textContent).join('｜')")
+        r["sync_lines"] = json.loads(js(lines))
+        r["sync_blocked_verdict"] = json.loads(js(f"JSON.stringify({item(c)})"))  # C：預檢 BLOCKED 沒有 blockers，只有對應、不改狀態
+        # ── 等待事件與狀態變更一起取消、一起勾回（從哪一項點都一樣），不影響其他項 ──
+        r["sync_tied"] = [js(checked), toggle("等待 Human：設計審查核准"), toggle("等待 Human：設計審查核准"),
+                          toggle("狀態：處理中 → 等待"), toggle("狀態：處理中 → 等待")]
+        r["sync_tied_focus"] = js("(document.activeElement.closest('#tkSync label')||{}).textContent || ''")  # 重畫後焦點留在剛點的那一項
+        # ── 顯示清單後本機變成不同步：按「回填」時會再檢查，什麼都不寫 ──
+        api._sync_gate = lambda _path: ticket_sync.NOT_SYNCED_MSG
+        r["sync_apply_gate_state"] = recheck("document.getElementById('tkSyncGo').click()")
+        r["sync_apply_gate"] = js(f"{box}.innerText")
+        r["sync_apply_gate_written"] = [on_gitlab(i)["notes"] for i in (a, b, c)]
+        api._sync_gate = lambda _path: None
+        recheck()
+        # ── 全部取消勾選就不能回填；勾回一項又可以 ──
+        r["sync_go_enabled"] = js("!document.getElementById('tkSyncGo').disabled")
+        pick("", False)
+        r["sync_none_disabled"] = js("document.querySelectorAll('#tkSync label input:checked').length === 0 && document.getElementById('tkSyncGo').disabled")
+        r["sync_none_written"] = [on_gitlab(i)["notes"] for i in (a, b, c)]
+        # ── 只寫勾選的：A 只留言不改狀態、B 全部、C 不寫 ──
+        pick("sync-a / WI-101", True)
+        r["sync_one_enabled"] = js("!document.getElementById('tkSyncGo').disabled")
+        pick("sync-b / WI-102", True)
+        pick("狀態：處理中 → 等待", True)
+        r["sync_checked"] = js(checked)
+        r["sync_after_apply"] = recheck("document.getElementById('tkSyncGo').click()")
+        r["sync_gitlab_a"], r["sync_gitlab_b"], r["sync_gitlab_c"] = on_gitlab(a), on_gitlab(b), on_gitlab(c)
+        r["sync_left"] = json.loads(js(lines))
+        r["sync_col_b"] = js(f"document.querySelector('#tkBoard .tk-card[data-iid=\"{b}\"]').closest('.tk-col').dataset.key")
+        r["sync_errors_shown"] = js("[...document.querySelectorAll('#tkSync .err')].map(x => x.textContent).join('｜')")
+        # ── 詳細視窗：最後同步，留言看不到事件標記 ──
+        js(f"tkOpenAt(TK.path, {b}, TK.ctx)")
+        r["sync_last"] = _wait(w, "document.getElementById('tkDetailDlg').open && ([...document.querySelectorAll('#tkdNotes > .mute')]"
+                                  ".map(x => x.textContent).find(x => x.startsWith('最後同步：')) || '')", 20)
+        r["sync_detail_notes"] = json.loads(js("JSON.stringify([...document.querySelectorAll('#tkdNotes .tk-nb')].map(x => x.innerText.trim()))"))
+        r["sync_marker_hidden"] = js("!document.getElementById('tkdNotes').innerHTML.includes('adf-desktop:event')")
+        # ── 人按「繼續處理」：本機報告還是等審查，再檢查也不改回等待 ──
+        r["sync_resume_btn"] = _wait(w, "!!document.querySelector('#tkdActs [data-act=resume]') && 'ok'", 10)
+        js("document.querySelector('#tkdActs [data-act=resume]').click()")
+        _wait(w, "!!document.getElementById('tkdSend')", 10)
+        recheck("document.getElementById('tkdSend').click()")  # 送出後看板自己會重讀並檢查一次，等它做完
+        r["sync_resumed"] = _wait(w, "document.getElementById('tkdMsg').textContent === '已完成' && document.querySelector('#tkdMeta .tk-st').textContent", 30)
+        js("document.getElementById('tkdClose').click()")
+        r["sync_resume_state"] = recheck()
+        r["sync_resume_item"] = json.loads(js(f"JSON.stringify({item(b)})"))
+        r["sync_resume_gitlab"] = on_gitlab(b)["status"]
+        # ── C 的對應寫入後：不再提示，也沒有變成等待 ──
+        pick("", False)
+        pick("sync-c / WI-103", True)
+        r["sync_c_apply"] = recheck("document.getElementById('tkSyncGo').click()")
+        r["sync_c_item"] = json.loads(js(f"JSON.stringify({item(c)})"))
+        r["sync_c_gitlab"] = on_gitlab(c)
+        # ── 這次略過：重新讀取後不再提示、單沒有被改；有新的事件才再出現 ──
+        r["sync_skip_lines"] = json.loads(js(lines))
+        js("[...document.querySelectorAll('#tkSyncRow button')].find(x => x.textContent === '這次略過').click()")
+        r["sync_skip_hidden"] = _wait(w, f"TKS.data === null && {box}.hidden", 20)
+        r["sync_skip_state"] = recheck()
+        r["sync_skip_still_hidden"] = js(f"{box}.hidden")
+        r["sync_skip_gitlab"] = on_gitlab(a)["status"]
+        report("development")
+        r["sync_new_state"] = recheck()
+        r["sync_new_lines"] = json.loads(js(lines))
+        # ── 「自動回填」：從設定切換，D 等設計審查 → 直接寫入一次並顯示「已回填」，再檢查不重複寫 ──
+        d = made("自測回填丁", "in-progress")
+        mod_d = lambda *x: {"modules": [_sync_mod("sync-d", "WI-104", d, *x)]}  # noqa: E731
+        api._reports[path] = mod_d("design", "review")
+        r["sync_auto_state"] = recheck("(()=>{const m=document.getElementById('tkSyncMode'); m.value='auto'; m.onchange()})()")
+        r["sync_auto_setting"] = api._store.settings.get("ticket_sync")
+        r["sync_auto_hint"] = js(f"!{box}.hidden && {box}.firstChild.textContent")
+        r["sync_auto_list"] = json.loads(js("JSON.stringify([...document.querySelectorAll('#tkSync > .mute')].map(x => x.textContent))"))
+        r["sync_auto_readonly"] = js("!document.getElementById('tkSyncGo') && !document.querySelector('#tkSync input')")
+        r["sync_auto_gitlab"] = on_gitlab(d)
+        col_d = f"document.querySelector('#tkBoard .tk-card[data-iid=\"{d}\"]')?.closest('.tk-col').dataset.key || ''"
+        r["sync_auto_again"] = recheck()
+        r["sync_auto_again_hidden"] = js(f"{box}.hidden")
+        r["sync_auto_notes_again"] = len(on_gitlab(d)["notes"])
+        # ── 簽核後（設計完成、進到開發）App 自動改回處理中，看板也換欄 ──
+        api._reports[path] = mod_d("development")
+        js("tkOpenAt(TK.path, 13, TK.ctx); document.getElementById('tkSelect').click()")  # 重讀看板不可關掉詳細視窗、清掉批次選取
+        _wait(w, "document.querySelectorAll('#tkdNotes .tk-note-i').length", 20)
+        js("document.querySelector('#tkBoard .tk-card[data-iid=\"13\"]').click()")
+        calls = []
+        api.ticket_sync_check = lambda *x: (calls.append(1), type(api).ticket_sync_check(api, *x))[1]
+        r["sync_signed_state"] = recheck()
+        r["sync_signed_list"] = json.loads(js("JSON.stringify([...document.querySelectorAll('#tkSync > .mute')].map(x => x.textContent))"))
+        r["sync_signed_gitlab"] = on_gitlab(d)["status"]
+        r["sync_signed_col_first"] = js(col_d)
+        time.sleep(3)  # 若重讀看板又觸發檢查，這段時間會多出呼叫、提示也會消失
+        r["sync_signed_calls"] = len(calls)
+        r["sync_signed_hint"] = js(f"!{box}.hidden && {box}.firstChild.textContent")
+        r["sync_signed_kept"] = js("document.getElementById('tkDetailDlg').open + '|' + document.querySelectorAll('#tkBoard .tk-card.sel').length + '|'"
+                                   " + document.getElementById('tkBatch').innerText.includes('已選 1 張')")
+        api.__dict__.pop("ticket_sync_check", None)
+        js("document.getElementById('tkdClose').click(); document.getElementById('tkSelect').click()")
+        # ── 重讀看板時又開始新的讀取：較晚回來的舊結果不蓋掉新的 ──
+        r["sync_stale_read"] = _stale_read(api, w)
+        r["sync_signed_again"] = recheck()
+        r["sync_signed_col"] = js(col_d)
+        # ── 看板已開過，由進度頁的檢查觸發自動回填（D 又等開發審查）：看板跟著換欄，不多檢查一次 ──
+        r["sync_hint_col_before"] = js(col_d)
+        api._reports[path] = mod_d("development", "review")
+        calls.clear()
+        api.ticket_sync_check = lambda *x: (calls.append(1), type(api).ticket_sync_check(api, *x))[1]
+        # 暫存專案沒有安裝 ADF，進度頁不會產生 #syncHint：沒有時放一個臨時的
+        r["sync_hint_temp_el"] = js("(()=>{document.querySelector('[data-tab=status]').click(); if (document.getElementById('syncHint')) return false;"
+                                    " const e=document.createElement('div'); e.id='syncHint'; e.hidden=true; e.dataset.selftest='1';"
+                                    " document.getElementById('tab-status').append(e); return true})()")
+        js(f"window.__hintDone = false; syncHint({json.dumps(path)}).then(() => {{ window.__hintDone = true; }})")
+        _wait(w, "window.__hintDone && !TK.loading", 60)
+        r["sync_hint_page"] = js("(()=>{const h=document.getElementById('syncHint'); return !h.hidden && h.textContent})()")
+        js("document.querySelector('[data-tab=tickets]').click()")
+        r["sync_hint_col"] = js(col_d)
+        time.sleep(3)
+        r["sync_hint_calls"] = len(calls)
+        api.__dict__.pop("ticket_sync_check", None)
+        r["sync_hint_gitlab"] = on_gitlab(d)["status"]
+        r["sync_js_errors"] = js(f"__errs.slice({errs0})")
+        r["sync_dialogs"] = js("__dialogs.length") - dialogs0
+        head = ticket_sync.HEAD + "\n"
+        text = lambda x: [n.split("\n\n<!-- adf-desktop:event ")[0] for n in x["notes"]]  # noqa: E731
+        marked = lambda x: all(ticket_sync.parse_events([{"id": 1, "body": n}]) for n in x["notes"])  # noqa: E731
+        map_a, map_b, map_c = (f"對應 Work Item：sync-{k} / WI-10{i}（目前：{n}）" for k, i, n in (("a", 1, "設計"), ("b", 2, "設計"), ("c", 3, "開發")))
+        wait_b = "等待 Human：設計審查核准（sync-b / WI-102）"
+        go_a, go_b = "狀態：已確認 → 處理中", "狀態：處理中 → 等待"
+        map_d, wait_d, gd = "對應 Work Item：sync-d / WI-104（目前：設計）", "等待 Human：設計審查核准（sync-d / WI-104）", r["sync_auto_gitlab"]
+        ga, gb, gc, cb = r["sync_gitlab_a"], r["sync_gitlab_b"], r["sync_gitlab_c"], r["sync_blocked_verdict"] or {}
+        r["sync_pass"] = bool(
+            r["sync_blocked_state"] == "blocked" and r["sync_blocked"] == ticket_sync.NOT_SYNCED_MSG and not r["sync_reconnect_error"]
+            and r["sync_state"] == "preview" and r["sync_hint"] == "有 6 項進度可回填 GitLab" and r["sync_collapsed"]
+            and all(x in r["sync_titles"] for x in ("自測回填甲", "自測回填乙", "自測回填丙"))
+            and r["sync_lines"] == [map_a, go_a, map_b, wait_b, go_b, map_c]
+            and [e["kind"] for e in cb.get("events", [])] == ["map"] and cb.get("status") is None
+            and r["sync_tied"] == ["111111", "111001", "111111", "111001", "111111"] and r["sync_tied_focus"] == go_b
+            and r["sync_apply_gate_state"] == "blocked" and r["sync_apply_gate"] == ticket_sync.NOT_SYNCED_MSG
+            and r["sync_apply_gate_written"] == [[], [], []]
+            and r["sync_go_enabled"] and r["sync_none_disabled"] and r["sync_none_written"] == [[], [], []]
+            and r["sync_one_enabled"] and r["sync_checked"] == "101110" and r["sync_after_apply"] == "preview"
+            and text(ga) == [head + map_a] and marked(ga) and ga["status"] == ["adf-status::confirmed"]
+            and ga["work_items"] == [{"module": "sync-a", "id": "WI-101"}]
+            and text(gb) == [head + map_b, head + wait_b] and marked(gb) and gb["status"] == ["adf-status::waiting"]
+            and gb["work_items"] == [{"module": "sync-b", "id": "WI-102"}]
+            and gc == {"status": ["adf-status::in-progress"], "notes": [], "work_items": None}
+            and r["sync_left"] == [go_a, map_c] and r["sync_col_b"] == "waiting" and not r["sync_errors_shown"]
+            and re.fullmatch(r"最後同步：\d{4}/\d\d/\d\d \d\d:\d\d，王小明的 App", r["sync_last"] or "")
+            and len(r["sync_detail_notes"]) == 2 and all(n.startswith(ticket_sync.HEAD) for n in r["sync_detail_notes"]) and r["sync_marker_hidden"]
+            and r["sync_resume_btn"] and r["sync_resumed"] == "處理中" and r["sync_resume_state"] == "preview"
+            and r["sync_resume_item"] is None and r["sync_resume_gitlab"] == ["adf-status::in-progress"]
+            and r["sync_c_apply"] == "preview" and r["sync_c_item"] is None and text(r["sync_c_gitlab"]) == [head + map_c]
+            and r["sync_c_gitlab"]["status"] == ["adf-status::in-progress"]
+            and r["sync_skip_lines"] == [go_a] and r["sync_skip_hidden"] and r["sync_skip_state"] == "none" and r["sync_skip_still_hidden"]
+            and r["sync_skip_gitlab"] == ["adf-status::confirmed"]
+            and r["sync_new_state"] == "preview" and r["sync_new_lines"] == ["進度：sync-a / WI-101　設計 已完成 → 開發"]
+            and r["sync_auto_state"] == "applied" and r["sync_auto_setting"] == "auto" and r["sync_auto_hint"] == "已回填 3 項進度"
+            and r["sync_auto_list"] == ["・" + map_d, "・" + wait_d, "・" + go_b] and r["sync_auto_readonly"]
+            and text(gd) == [head + map_d, head + wait_d] and marked(gd) and gd["status"] == ["adf-status::waiting"]
+            and r["sync_auto_again"] == "none" and r["sync_auto_again_hidden"] and r["sync_auto_notes_again"] == 2
+            and r["sync_signed_state"] == "applied"
+            and r["sync_signed_list"] == ["・進度：sync-d / WI-104　設計 已完成 → 開發", "・狀態：等待 → 處理中"]
+            and r["sync_signed_col_first"] == "in-progress" and r["sync_signed_calls"] == 1 and r["sync_signed_hint"] == "已回填 2 項進度"
+            and r["sync_signed_kept"] == "true|1|true" and r["sync_stale_read"] == {"old": "kept", "check": 1}
+            and r["sync_signed_gitlab"] == ["adf-status::in-progress"] and r["sync_signed_again"] == "none" and r["sync_signed_col"] == "in-progress"
+            and r["sync_hint_col_before"] == "in-progress" and r["sync_hint_col"] == "waiting" and r["sync_hint_calls"] == 1
+            and r["sync_hint_page"] == "已回填 2 項進度到 GitLab 議題單" and r["sync_hint_gitlab"] == ["adf-status::waiting"]
+            and not r["sync_js_errors"] and r["sync_dialogs"] == 0)
+    finally:
+        api.__dict__.pop("ticket_sync_check", None)
+        api.__dict__.pop("_sync_gate", None)  # 還原成類別原本的同步檢查
+        api._reports.pop(path, None)
+        api._sync_fetched.pop(path, None)
+        if skip_before is None:
+            skip_file.unlink(missing_ok=True)
+        else:
+            skip_file.write_bytes(skip_before)
+        api._store.update_settings({"ticket_sync": mode_before})
+        set_mode(mode_before)
+        if now_before:
+            set_now(now_before)
+        js("tkSyncCheck = window.__chk.real; document.querySelector('#syncHint[data-selftest]')?.remove(); TKS.seq++; TKS.data = null; TKS.open = false; tkSyncRender();"
+           "(()=>{const d=document.getElementById('tkDetailDlg'); if (d.open) d.close();})()")
+        r["sync_restored"] = ("_sync_gate" not in api.__dict__ and api._store.settings.get("ticket_sync") == mode_before
+                              and (skip_file.read_bytes() if skip_file.exists() else None) == skip_before)
+
+
 def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | None = None, follow: dict | None = None,
                   stats: dict | None = None, assist: dict | None = None) -> dict:
     """安裝畫面與議題單（設計 13.11）。對假 GitLab（token glpat-good）與 origin 指向它的暫存專案；
@@ -751,6 +1038,12 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             except Exception as e:  # noqa: BLE001
                 assist["error"] = f"{type(e).__name__}: {e}"
                 assist["pass"] = False
+        # ── 自動回填進度（設計 13.21，sync_*）──
+        try:
+            _sync_flow(api, w, path, gbase, r)
+        except Exception as e:  # noqa: BLE001
+            r["sync_error"] = f"{type(e).__name__}: {e}"
+            r["sync_pass"] = False
         # ── 版面：1360／1040 寬沒有整頁橫向捲動 ──
         chk = ("JSON.stringify((()=>{const d=document.documentElement, t=document.getElementById('tab-tickets'), tabs=document.querySelector('#panel .tabs');"
                "const bad=[]; document.querySelectorAll('dialog[open] .dlg').forEach(f => { if (f.scrollWidth > f.clientWidth + 1) bad.push('dialog') });"
@@ -814,6 +1107,7 @@ def _tickets_flow(api, w, url: str, actions: dict | None = None, todo: dict | No
             and r["cross_open"] == "p1" and r["cross_cols"] == "unknown,new,need-info,confirmed,in-progress,waiting,done"
             and r["cross_search"] == 1 and r["cross_late"] and (r["cross_detail"] or "").startswith("REQ-")
             and r["cross_comment_disabled"] and (r["cross_comment_done"] or "").startswith("完成：成功 1 張") and r["cross_comment_gitlab"]
+            and r["sync_pass"] and r["sync_restored"]
             and all(ok(v) for x in r["layout"].values() for v in x.values()))
     except Exception as e:  # noqa: BLE001
         r["error"] = f"{type(e).__name__}: {e}"

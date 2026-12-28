@@ -300,12 +300,15 @@ class FakeGitLab:
                 self._raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))  # 先讀完本文再回應
                 if tok != fake.token:
                     return self._send(401, {"message": "401 Unauthorized"})
-                if not u.path.startswith("/api/v4/projects/"):
-                    return self._send(404, {"message": "404 Not Found"})
                 try:
                     body = json.loads(self._raw or b"{}")
                 except ValueError:
                     body = {}
+                if u.path == "/api/v4/fake/now":  # 真的 GitLab 沒有：另一個行程的畫面自測用來設定留言時間，回原本的值
+                    old, fake.now = fake.now, body.get("now") or fake.now
+                    return self._send(200, {"now": old})
+                if not u.path.startswith("/api/v4/projects/"):
+                    return self._send(404, {"message": "404 Not Found"})
                 self._project_api("PUT", u, q, body, tok)
 
             def do_DELETE(self):

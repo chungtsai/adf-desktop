@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from adf_desktop import gitlab, ticket_sync as ts, tickets
 from tests.test_tickets import TicketsBase, _ApiMixin
@@ -33,8 +35,9 @@ def entries(*mods, iid=7):
     return ts.entries_by_ticket(list(mods))[iid]
 
 
-def ticket(status="confirmed", work_items=None, state="opened", iid=7):
-    return {"iid": iid, "status": status, "state": state, "updated_at": "t0", "work_items": work_items or []}
+def ticket(status="confirmed", work_items=None, state="opened", iid=7, by_sync=False):
+    return {"iid": iid, "status": status, "state": state, "updated_at": "t0", "work_items": work_items or [],
+            "resume": ["wait:x:y:z"] if by_sync else []}  # by_sync：等待是 App 改的，而且原因都已解除
 
 
 def note(ev, nid, at="2026-12-20T10:00:00Z"):
@@ -110,9 +113,46 @@ class PlanTest(unittest.TestCase):
         w = {"id": "wait:admin-auth:WI-003:design"}
         p = ts.plan(ticket("waiting", wi), [note(m, 1), note(w, 2)], entries(mod(states={"design": "review"})))
         self.assertEqual((p["events"], p["status"]), ([], None))
-        # 簽核後恢復：單從等待回到處理中
-        p = ts.plan(ticket("waiting", wi), [note(m, 1), note(w, 2)], entries(mod(cur="development")))
+        # 簽核後恢復：App 改成等待的單回到處理中；人自己按「等待中」的不動
+        p = ts.plan(ticket("waiting", wi, by_sync=True), [note(m, 1), note(w, 2)], entries(mod(cur="development")))
         self.assertEqual((p["status"]["from"], p["status"]["to"]), ("waiting", "in-progress"))
+        p = ts.plan(ticket("waiting", wi), [note(m, 1), note(w, 2)], entries(mod(cur="development")))
+        self.assertEqual(([e["kind"] for e in p["events"]], p["status"]), (["stage"], None))
+
+    def test_human_decision_is_kept(self):
+        wi = [{"module": "admin-auth", "id": "WI-003"}]
+        m = note({"id": "map:admin-auth:WI-003", "stage": "design"}, 1)
+        # 等待審查時有人按「繼續處理」：同一件事不再改回等待，有新的阻擋才會
+        w = note({"id": "wait:admin-auth:WI-003:design"}, 2)
+        review = {"states": {"design": "review"}}
+        self.assertIsNone(ts.plan(ticket("in-progress", wi), [m, w], entries(mod(**review)))["status"])
+        p = ts.plan(ticket("in-progress", wi), [m, w], entries(mod(blockers=["缺 API"], **review)))
+        self.assertEqual(p["status"]["to"], "waiting")
+        # 待驗收被「退回處理」：同一個 Work Item 不再改回待驗收，換新的 Work Item 做完才會
+        d = note({"id": "done:admin-auth:WI-003"}, 3)
+        ready = {"cur": "", "verdict": "READY"}
+        for st in ("in-progress", "waiting", "confirmed"):
+            p = ts.plan(ticket(st, wi), [m, d], entries(mod(**ready)))
+            self.assertEqual((p["events"], p["status"]), ([], None), st)
+        p = ts.plan(ticket("in-progress", wi), [m, d], entries(mod(wi="WI-004", **ready)))
+        self.assertEqual(p["status"]["to"], "done")
+        p = ts.plan(ticket("in-progress", wi), [m, d], entries(mod(wi="WI-004")))
+        self.assertIsNone(p["status"], "新的 Work Item 還在做：維持處理中")
+
+    def test_wait_causes(self):
+        seen = lambda at, status="waiting", eid="wait:a:b:c": ts.parse_events([{"id": 1, "created_at": at, "body": ts.note_text("x", eid, "0", "", status)}])  # noqa: E731
+        ev = lambda at, name="adf-status::waiting", action="add": {"action": action, "label": {"name": name}, "created_at": at}  # noqa: E731
+        got = lambda *a: [c["id"] for c in ts.wait_causes(*a)]  # noqa: E731
+        t1, t2 = "2026-12-20T10:00:00.100Z", "2026-12-20T18:00:00.200+08:00"  # t2 比 t1 晚 0.1 秒（時區寫法不同）
+        self.assertEqual(got(seen(t2), [ev(t1)]), ["wait:a:b:c"])
+        self.assertEqual(got(seen(t1), [ev(t1), ev(t2)]), [], "回填之後又有人改成等待")
+        self.assertEqual(got(seen(t1), [ev(t1), ev(t2, action="remove"), ev(t2, "adf-status::done")]), ["wait:a:b:c"])
+        self.assertEqual(got(seen(t2, ""), [ev(t1)]), [], "只寫留言、沒有改狀態")
+        for events in (None, [], [{"action": "add", "label": None}]):
+            self.assertEqual(got(seen(t2), events), [])
+        # 等待期間另一個 Work Item 也開始等待（留言沒有 status）：兩個都要解除
+        both = {**seen(t2), **seen(t2, "", "block:m:w:blocker-1+blocker-2")}
+        self.assertEqual(got(both, [ev(t1)]), ["wait:a:b:c", "block:m:w:blocker-1", "block:m:w:blocker-2"])
 
     def test_human_required_at_close(self):
         gates = [{"id": "G-14", "name": "結案確認", "state": "HUMAN"}]
@@ -123,16 +163,20 @@ class PlanTest(unittest.TestCase):
         self.assertIn("等待 Human：結案確認（G-14 結案確認）", p["events"][0]["text"])
         self.assertEqual(p["status"]["to"], "waiting")
 
-    def test_blocked_by_gate_and_blocker(self):
+    def test_blocked_only_by_recorded_blocker(self):
         wi = [{"module": "admin-auth", "id": "WI-003"}]
         m = [note({"id": "map:admin-auth:WI-003", "stage": "design"}, 1)]
-        g = ts.plan(ticket("in-progress", wi), m, entries(mod(verdict="BLOCKED", gates=[{"id": "G-02", "name": "規格", "state": "BLOCKED"}])))
-        self.assertEqual(ids(g), ["block:admin-auth:WI-003:G-02"])
+        gate = {"verdict": "BLOCKED", "gates": [{"id": "G-02", "name": "規格", "state": "BLOCKED"}]}
+        for cur in ("design", ""):  # 結案預檢沒過不算：正常開發中本來就不會通過
+            g = ts.plan(ticket("in-progress", wi), m, entries(mod(cur=cur, **gate)))
+            self.assertEqual((g["events"], g["status"]), ([], None), cur)
+        g = ts.plan(ticket("confirmed", wi), m, entries(mod(**gate)))
+        self.assertEqual(g["status"]["to"], "in-progress")
         b = ts.plan(ticket("in-progress", wi), m, entries(mod(blockers=["缺少 API 規格\n請補" + "x" * 200])))
         self.assertTrue(ids(b)[0].startswith("block:admin-auth:WI-003:blocker-"))
         self.assertLessEqual(len(b["events"][0]["text"]), 140)
         self.assertNotIn("\n", b["events"][0]["text"].split("\n")[0][len("被阻擋："):])
-        self.assertEqual((g["status"]["to"], b["status"]["to"]), ("waiting", "waiting"))
+        self.assertEqual(b["status"]["to"], "waiting")
 
     def test_done_moves_to_done_only_when_all_groups_finish(self):
         wi = [{"module": "admin-auth", "id": "WI-003"}]
@@ -187,10 +231,133 @@ class PlanTest(unittest.TestCase):
     def test_skipped_and_ids(self):
         p = ts.plan(ticket("confirmed"), [], entries(mod()))
         self.assertEqual(len(ts.item_ids(p)), 2)
-        q = ts.drop_skipped(p, ids(p))
+        q = ts.plan(ticket("confirmed"), [], entries(mod()), skipped=ids(p))
         self.assertEqual((q["events"], q["status"]), ([], p["status"]))
-        q = ts.drop_skipped(p, ts.item_ids(p))
+        q = ts.plan(ticket("confirmed"), [], entries(mod()), skipped=ts.item_ids(p))
         self.assertTrue(ts.empty(q))
+
+
+class RulesTest(unittest.TestCase):
+    """會讓狀態改錯、重複寫、推翻人的決定的情境（設計 13.21.1 第二次修正）。"""
+    A, B = {"module": "a", "id": "1"}, {"module": "b", "id": "2"}
+
+    def ma(self, **k):
+        return mod("a", "1", **k)
+
+    def mb(self, **k):
+        return mod("b", "2", **k)
+
+    def maps(self, a="design", b="development"):
+        return [note({"id": "map:a:1", "stage": a}, 1), note({"id": "map:b:2", "stage": b}, 2)]
+
+    def written(self, p, start=50):
+        """把 plan 的事件當成已寫到單上。"""
+        return [{"id": start + i, "body": e["body"], "created_at": "2026-12-20T10:00:00Z", "author": {}} for i, e in enumerate(p["events"])]
+
+    GATES = [{"id": "G-14", "name": "結案", "state": "HUMAN"}, {"id": "G-15", "name": "驗收", "state": "HUMAN"}]
+
+    def test_every_generated_id_can_be_read_back(self):
+        stage = mod("a", "1", cur="development")
+        for mid, wi in (("admin-auth", "WI-003"), ("會員 中心", "需求 3／甲"), ("m" * 400, "w" * 300), ("a+b", "1+2"), ("含\"引號-->", "x")):
+            for kw in ({"blockers": ["甲", "乙"]}, {"cur": "", "verdict": "HUMAN_REQUIRED", "gates": self.GATES}, {"cur": "", "verdict": "READY"},
+                       {"states": {"design": "review"}}):
+                with self.subTest(module=mid[:10], **kw):
+                    ents = entries(mod(mid, wi, **kw))
+                    p = ts.plan(ticket("in-progress"), [], ents)
+                    got = ts.parse_events(self.written(p))
+                    self.assertTrue(set(ids(p)) <= set(got))
+                    p = ts.plan(ticket("in-progress", [{"module": mid, "id": ents[0]["wi"]}]), self.written(p), ents)
+                    self.assertEqual((p["events"], p["status"]), ([], None), "寫過就不再寫")
+        p = ts.plan(ticket("in-progress", [self.A]), self.maps(), entries(stage))
+        self.assertIn(ids(p)[0], ts.parse_events(self.written(p)))
+
+    def test_two_human_gates_do_not_revert_resume(self):
+        old = note({"id": "wait:a:1:G-14+G-15"}, 5)  # 之前的版本寫的留言也認得
+        for gates in (self.GATES, self.GATES[1:], self.GATES[::-1]):  # 核准一個、換順序都不是新的原因
+            p = ts.plan(ticket("in-progress", [self.A]), [*self.maps(), old], entries(self.ma(cur="", verdict="HUMAN_REQUIRED", gates=gates)))
+            self.assertEqual((p["events"], p["status"]), ([], None))
+        more = self.GATES + [{"id": "G-16", "name": "新的", "state": "HUMAN"}]
+        p = ts.plan(ticket("in-progress", [self.A]), [*self.maps(), old], entries(self.ma(cur="", verdict="HUMAN_REQUIRED", gates=more)))
+        self.assertEqual((ids(p), p["status"]["to"]), (["wait:a:1:G-16"], "waiting"))
+
+    def test_remaining_blocker_is_not_new(self):
+        first = ts.plan(ticket("in-progress", [self.A]), self.maps(), entries(self.ma(blockers=["X", "Y"])))
+        self.assertIn("X（另有 1 項）", first["events"][0]["text"])
+        notes = self.maps() + self.written(first)
+        for left in (["Y"], ["Y", "X"], ["X"]):
+            p = ts.plan(ticket("in-progress", [self.A]), notes, entries(self.ma(blockers=left)))
+            self.assertEqual((p["events"], p["status"]), ([], None), left)
+        p = ts.plan(ticket("in-progress", [self.A]), notes, entries(self.ma(blockers=["Y", "Z"])))
+        self.assertEqual(p["status"]["to"], "waiting")
+        self.assertIn("被阻擋：Z", p["events"][0]["text"])
+
+    def test_old_single_blocker_marker(self):
+        """之前的版本只記第一個 Blocker：其他的當時就在，升級後不算新的。"""
+        x = ts._blocks(entries(self.ma(blockers=["X"]))[0])[0][0]
+        old = {"id": 5, "body": f'{ts.HEAD}\nx\n\n<!-- adf-desktop:event {{"id":"{x}","by":"0.1"}} -->', "created_at": "2026-12-20T10:00:00Z"}
+        p = ts.plan(ticket("in-progress", [self.A]), [*self.maps(), old], entries(self.ma(blockers=["X", "Y"])))
+        self.assertEqual((p["events"], p["status"]), ([], None))
+
+    def test_finished_work_item_redone_is_not_done(self):
+        """a 完成過又退回開發：不寫進度，b 完成也不改待驗收；a 再完成時一起算。"""
+        notes = [*self.maps(), note({"id": "done:a:1"}, 3)]
+        p = ts.plan(ticket("in-progress", [self.A, self.B]), notes, entries(self.ma(cur="development"), self.mb(cur="", verdict="READY")))
+        self.assertEqual((p["events"], p["status"]), ([], None))
+        p = ts.plan(ticket("in-progress", [self.A, self.B]), notes, entries(self.ma(cur="", verdict="READY"), self.mb(cur="", verdict="READY")))
+        self.assertEqual((ids(p), p["status"]["to"]), (["done:b:2"], "done"))
+
+    def test_wait_is_held_while_another_module_is_behind(self):
+        notes = self.maps(a="development")
+        b = self.mb(states={"development": "review"}, cur="development")
+        p = ts.plan(ticket("in-progress", [self.A, self.B]), notes, entries(self.ma(cur="design"), b))
+        self.assertEqual((p["events"], p["status"]), ([], None))
+        p = ts.plan(ticket("in-progress", [self.A, self.B]), notes, entries(self.ma(cur="development"), b))
+        self.assertEqual((ids(p), p["status"]["to"]), (["wait:b:2:development"], "waiting"))
+
+    def test_resume_after_rework_and_new_blocker(self):
+        """退回處理後 App 因新的 Blocker 改成等待，解除後回到處理中（不是卡在等待，也不是待驗收）。"""
+        notes = [*self.maps(), note({"id": "done:a:1"}, 3)]
+        p = ts.plan(ticket("waiting", [self.A], by_sync=True), notes[:1] + notes[2:], entries(self.ma(cur="", verdict="READY")))
+        self.assertEqual((p["events"], p["status"]["to"]), ([], "in-progress"))
+
+    def test_work_item_only_in_notes_still_counts(self):
+        p = ts.plan(ticket("in-progress", []), self.maps(), entries(self.ma(cur="", verdict="READY")))  # 結構區塊讀不到，b 不在本機
+        self.assertEqual((ids(p), p["status"]), (["map:a:1", "done:a:1"], None))
+
+    def test_not_applicable_stage_is_not_called_finished(self):
+        p = ts.plan(ticket("in-progress", [self.A]), self.maps(), entries(self.ma(cur="test", states={"development": "not_applicable"})))
+        self.assertEqual(p["events"][0]["text"], "進度：a / 1　設計 已完成 → 測試")
+        p = ts.plan(ticket("in-progress", [self.A]), self.maps(), entries(self.ma(cur="development", states={"design": "not_applicable"})))
+        self.assertEqual(p["events"][0]["text"], "進度：a / 1　進入開發")
+
+    def test_skipped_event_never_changes_status(self):
+        review = entries(self.ma(states={"design": "review"}))
+        first = ts.plan(ticket("confirmed"), [], review)
+        self.assertEqual(first["status"]["to"], "waiting")
+        sk = ts.item_ids(first)
+        for st in ("confirmed", "in-progress"):  # 人按開始處理、繼續處理之後
+            self.assertTrue(ts.empty(ts.plan(ticket(st), [], review, skipped=sk)), st)
+        # 不擋新的事件；舊版略過紀錄（狀態 id 沒有原因）也不擋
+        new = entries(self.ma(states={"design": "review"}, blockers=["新的"]))
+        for skipped in (sk, [*sk, "status:7:in-progress>waiting", "壞掉的 id", ""]):
+            p = ts.plan(ticket("in-progress"), [], new, skipped=skipped)
+            self.assertEqual(([e["kind"] for e in p["events"]], p["status"]["to"]), (["block"], "waiting"))
+        # 略過兩個 Gate 之後只剩一個：不是新的
+        g = lambda gates: entries(self.ma(cur="", verdict="HUMAN_REQUIRED", gates=gates))  # noqa: E731
+        sk = ts.item_ids(ts.plan(ticket("in-progress"), [], g(self.GATES)))
+        self.assertTrue(ts.empty(ts.plan(ticket("in-progress"), [], g(self.GATES[1:]), skipped=sk)))
+
+    def test_cause_cleared(self):
+        wait, gate, block = ({"id": x} for x in ("wait:a:1:design", "wait:a:1:G-14", ts._blocks(entries(self.ma(blockers=["X"]))[0])[0][0]))
+        ok = lambda c, *m: ts.cause_cleared(c, entries(*m))  # noqa: E731
+        self.assertTrue(ok(wait, self.ma(cur="development")))
+        self.assertFalse(ok(wait, self.ma()), "同一階段還沒完成：可能是舊資料")
+        self.assertFalse(ok(wait, self.mb()), "本機沒有這個 Work Item")
+        self.assertTrue(ok(gate, self.ma(cur="", verdict="READY")))
+        for m in (self.ma(cur="test"), self.ma(cur="", verdict="HUMAN_REQUIRED"), self.ma(cur="", verdict="FATAL")):
+            self.assertFalse(ok(gate, m))
+        self.assertTrue(ok(block, self.ma(blockers=["Y"])))
+        self.assertFalse(ok(block, self.ma(blockers=["Y", "X"])))
 
 
 class EventNoteTest(unittest.TestCase):
@@ -243,6 +410,187 @@ class WriteTest(TicketsBase):
         r = self.write()
         self.assertEqual((r["ok"], r["written"]), (True, []))
         self.assertEqual((len(self.fake.puts), len(self.posts("/notes"))), (n_put, n_post))
+
+    def _status(self):
+        return [x for x in self.issue["labels"] if x.startswith("adf-status::")]
+
+    def _act(self, action, at):
+        """人在 App 按動作；at 是標籤紀錄的時間。"""
+        tickets.act(self.base, self.tok, self.pid, 7, action, self.issue["updated_at"], "原因")
+        self.fake.label_events[7][-1]["created_at"] = at
+
+    def test_wait_and_resume_round_trip(self):
+        self.fake.now = "2026-12-13T00:00:00Z"  # 留言時間；假 GitLab 的標籤紀錄都在 12-12
+        review = entries(mod(states={"design": "review"}))
+        self.assertEqual(self.write(review)["status"], "waiting")
+        self.assertIn('"status":"waiting"', self.fake.notes[7][-1]["body"])
+        self.assertEqual(self.write(review)["written"], [])
+        self.assertEqual(self.write(entries(mod(cur="development")))["status"], "in-progress", "簽核後自動恢復")
+
+    def test_human_status_is_not_reverted(self):
+        self.fake.now = "2026-12-13T00:00:00Z"
+        review = entries(mod(states={"design": "review"}))
+        self.write(review)
+        self._act("resume", "2026-12-14T00:00:00Z")
+        self.assertEqual(self.write(review)["written"], [], "人按了繼續處理")
+        self._act("wait", "2026-12-15T00:00:00Z")
+        r = self.write(entries(mod(cur="development")))
+        self.assertEqual((r["status"], self._status()), (None, ["adf-status::waiting"]), "人按的等待中不自動恢復")
+        self._act("resume", "2026-12-16T00:00:00Z")
+        ready = entries(mod(cur="", verdict="READY"))
+        self.assertEqual(self.write(ready)["status"], "done")
+        self._act("rework", "2026-12-17T00:00:00Z")
+        self.assertEqual((self.write(ready)["written"], self._status()), ([], ["adf-status::in-progress"]), "人退回處理")
+
+    def _status_is(self, st, msg=""):
+        self.assertEqual(self._status(), [f"adf-status::{st}"], msg)
+
+    def _fail_notes(self, times, then=None):
+        """接下來 times 次送留言失敗；then：第一次失敗時順便做的事（例如別人改了單）。"""
+        real, left = gitlab.api, [times]
+
+        def api(base, token, method, path, *a, **k):
+            if method == "POST" and path.endswith("/notes") and left[0]:
+                left[0] -= 1
+                if then and left[0] == times - 1:
+                    then()
+                raise gitlab.GitLabError("http", "GitLab 回應錯誤（HTTP 500）。")
+            return real(base, token, method, path, *a, **k)
+        return mock.patch.object(gitlab, "api", api)
+
+    def test_two_gates_written_once(self):
+        gates = [{"id": "G-10", "name": "x", "state": "HUMAN"}, {"id": "G-11", "name": "y", "state": "HUMAN"}]
+        e = entries(mod(cur="", verdict="HUMAN_REQUIRED", gates=gates))
+        self.write(e)
+        self._status_is("waiting")
+        tickets.act(self.base, self.tok, self.pid, 7, "resume", self.issue["updated_at"])
+        n = len(self.fake.notes[7])
+        self.assertEqual(self.write(e)["written"], [])
+        self.assertEqual(len(self.fake.notes[7]), n)
+        self._status_is("in-progress")
+
+    def test_stale_computer_does_not_resume(self):
+        self.fake.now = "2026-12-13T00:00:00Z"
+        self.write(entries(mod(states={"design": "review"})))
+        self.write(entries(mod()))  # 另一台：同一階段、還沒看到送審
+        self._status_is("waiting", "同階段的舊資料")
+        self.write(entries(mod("other", "WI-9", cur="development")))
+        self._status_is("waiting", "本機沒有等待中的 Work Item")
+        self.write(entries(mod(cur="development")))
+        self._status_is("in-progress", "審查的階段真的完成")
+
+    def test_every_cause_must_be_cleared(self):
+        self.fake.now = "2026-12-13T00:00:00Z"
+        self.write(entries(mod(states={"design": "review"})))
+        self.write(entries(mod(states={"design": "review"}), mod("b", "2", blockers=["缺 API"])))  # 已經是等待：這則沒有 status 標記
+        self.assertNotIn('"status"', self.fake.notes[7][-1]["body"])
+        self.write(entries(mod(cur="development")))
+        self._status_is("waiting", "b 不在這台電腦")
+        self.write(entries(mod(cur="development"), mod("b", "2")))
+        self._status_is("in-progress")
+
+    def test_blocker_resumes_only_for_the_writer(self):
+        self.fake.now = "2026-12-13T00:00:00Z"
+        user = lambda: [r for r in self.fake.requests if r.path == "/api/v4/user"]  # noqa: E731
+        n = len(user())
+        self.write(entries(mod(blockers=["缺 API"])))
+        self.assertEqual(self.write(entries(mod(blockers=["缺 API"])))["written"], [])
+        self.assertEqual(len(user()), n, "還沒解除時不查使用者")
+        mine = self.fake.notes[7][-1]["author"]
+        self.fake.notes[7][-1]["author"] = {"username": "lee.dh", "name": "李大華"}
+        self.write(entries(mod()))
+        self._status_is("waiting", "別人寫的阻擋")
+        self.fake.notes[7][-1]["author"] = mine
+        real = gitlab.api
+
+        def no_user(base, token, method, path, *a, **k):
+            if path == "/user":
+                raise gitlab.GitLabError("network", "x")
+            return real(base, token, method, path, *a, **k)
+        with mock.patch.object(gitlab, "api", no_user):
+            self.write(entries(mod()))
+        self._status_is("waiting", "查不到使用者")
+        self.write(entries(mod()))
+        self._status_is("in-progress")
+
+    def test_note_failure_puts_status_back(self):
+        ready = entries(mod(cur="", verdict="READY"))
+        with self._fail_notes(2):
+            r = self.write(ready)
+        self.assertEqual((r["ok"], r["written"], r["status"]), (False, [], None))
+        self.assertIn("狀態已改回「已確認」", r["error"])
+        self._status_is("confirmed")
+        self.assertEqual(self.write(ready)["status"], "done", "下次整組重算")
+        self.assertEqual(sum("done:admin-auth" in n["body"] for n in self.fake.notes[7]), 1)
+        tickets.act(self.base, self.tok, self.pid, 7, "rework", self.issue["updated_at"], "還有錯")
+        self.assertEqual(self.write(ready)["written"], [])
+        self._status_is("in-progress", "人退回處理")
+
+    def test_note_retried_once(self):
+        with self._fail_notes(1):
+            r = self.write(entries(mod(cur="", verdict="READY")))
+        self.assertEqual((r["ok"], r["status"], len(r["written"])), (True, "done", 3))
+
+    def test_note_failure_keeps_other_persons_status(self):
+        def someone():
+            self.issue["labels"] = ["adf::ticket", "adf-status::rejected"]
+        with self._fail_notes(2, someone):
+            r = self.write(entries(mod(cur="", verdict="READY")))
+        self._status_is("rejected")
+        self.assertEqual((r["ok"], r["written"], r["status"]), (False, [], None))
+        self.assertIn("有人改過", r["error"])
+
+    def test_note_failure_when_undo_fails_is_reported(self):
+        with self._fail_notes(2, lambda: self.fake.forbid.add("update")):
+            r = self.write(entries(mod(cur="", verdict="READY")))
+        self._status_is("done")
+        self.assertEqual((r["status"], len(r["written"])), ("done", 1))
+        self.assertIn("沒辦法改回", r["error"])
+
+    def test_note_arrived_although_the_reply_failed(self):
+        """留言其實有送到（回應逾時）：不把狀態改回。"""
+        ready = entries(mod(cur="", verdict="READY"))
+        arrive = lambda: self.fake.notes.setdefault(7, []).append(  # noqa: E731
+            {"id": 900, "body": ts.note_text("x", "done:admin-auth:WI-003", "0"), "system": False, "author": {}, "created_at": "t"})
+        with self._fail_notes(2, arrive):
+            r = self.write(ready)
+        self.assertEqual((r["ok"], r["status"]), (False, "done"))
+        self._status_is("done")
+
+    def test_other_note_failure_keeps_status(self):
+        with self._fail_notes(2):
+            r = self.write()  # 對應的留言失敗：和狀態（已確認 → 處理中）無關
+        self.assertEqual((r["ok"], r["written"], r["status"]), (False, ["status:7:confirmed>in-progress"], "in-progress"))
+        self.assertEqual(self.write()["written"], ["map:admin-auth:WI-003"], "下次只補留言")
+
+    def test_status_and_its_cause_go_together(self):
+        ready = entries(mod(cur="", verdict="READY"))
+        p = ts.collect(self.base, self.tok, self.pid, {7: ready}, "0.1.0")[0][0]
+        for some in ([p["status"]["id"]], ["done:admin-auth:WI-003"], ["map:admin-auth:WI-003", "done:admin-auth:WI-003"]):
+            r = self.write(ready, ids_=some)
+            self.assertEqual((r["ok"], r["written"], self.fake.puts, self.fake.notes.get(7)), (False, [], [], None))
+            self.assertIn("一起回填", r["error"])
+        self.assertTrue(self.write(ready, ids_=["map:admin-auth:WI-003"])["ok"])
+        self.assertEqual(self.write(ready, ids_=ts.item_ids(p))["status"], "done")
+
+    def test_system_notes_do_not_hide_events(self):
+        ready = entries(mod(cur="", verdict="READY"))
+        self.write(ready)
+        tickets.act(self.base, self.tok, self.pid, 7, "rework", self.issue["updated_at"], "還有錯")
+        sysn = [{"id": 10000 + i, "body": "mentioned in commit", "system": True, "author": {}, "created_at": "t"} for i in range(1200)]
+        self.fake.notes[7] += sysn[:250]
+        self.assertEqual(self.write(ready)["written"], [])
+        self._status_is("in-progress")
+        self.fake.notes[7] += sysn[250:]
+        n = len(self.fake.requests)
+        ts._notes(self.base, self.tok, self.pid, 7)
+        self.assertEqual(len(self.fake.requests) - n, ts.NOTE_PAGES, "有頁數上限")
+
+    def test_waiting_without_label_events_is_kept(self):
+        self.fake.now = "2026-12-13T00:00:00Z"
+        self.write(entries(mod(states={"design": "review"})))
+        self.fake.events_forbidden = True
+        self.assertIsNone(self.write(entries(mod(cur="development")))["status"])
 
     def test_only_selected(self):
         r = self.write(ids_=["map:admin-auth:WI-003"])
@@ -366,6 +714,72 @@ class ApiSyncTest(_ApiMixin, TicketsBase):
         self.assertEqual((r["state"], len(r["items"]), r["errors"]), ("applied", 1, []))
         self.assertIn("adf-status::in-progress", self.issue["labels"])
         self.assertEqual(self.api.ticket_sync_check(self.proj)["state"], "none")
+
+    def test_auto_keeps_skipped(self):
+        it = self.api.ticket_sync_check(self.proj)["items"][0]
+        self.api.ticket_sync_skip(self.proj, [it["status"]["id"]])
+        self.api._store.update_settings({"ticket_sync": "auto"})
+        self.assertEqual(self.api.ticket_sync_check(self.proj)["state"], "applied")
+        self.assertIn("adf-status::confirmed", self.issue["labels"], "略過的狀態變更，改成自動回填後也不寫")
+        self.assertEqual(self.api.ticket_sync_check(self.proj)["state"], "none")
+
+    def _st(self):
+        return [x for x in self.issue["labels"] if x.startswith("adf-status::")]
+
+    def _skip_all(self):
+        it = self.api.ticket_sync_check(self.proj)["items"][0]
+        self.api.ticket_sync_skip(self.proj, [e["id"] for e in it["events"]] + ([it["status"]["id"]] if it["status"] else []))
+
+    def test_skipped_wait_does_not_revert_people_in_auto_mode(self):
+        self.api._reports[self.proj] = {"modules": [mod(states={"design": "review"})]}
+        self._skip_all()
+        self.api._store.update_settings({"ticket_sync": "auto"})
+        tickets.act(self.base, self.tok, self.pid, 7, "start", self.issue["updated_at"])
+        for _ in range(2):
+            self.assertEqual(self.api.ticket_sync_check(self.proj)["state"], "none")
+            self.assertEqual(self._st(), ["adf-status::in-progress"])
+        self.api._reports[self.proj] = {"modules": [mod(states={"design": "review"}, blockers=["新的阻擋"])]}
+        self.assertEqual(self.api.ticket_sync_check(self.proj)["state"], "applied")
+        self.assertEqual(self._st(), ["adf-status::waiting"], "略過不會永久擋住新的事件")
+
+    def test_view_lists_what_the_status_needs(self):
+        self.api._reports[self.proj] = {"modules": [mod(states={"design": "review"})]}
+        it = self.api.ticket_sync_check(self.proj)["items"][0]
+        self.assertEqual(it["status"]["needs"], ["wait:admin-auth:WI-003:design"])
+        r = self.api.ticket_sync_apply(self.proj, [{"iid": 7, "ids": [it["status"]["id"]], "seen_updated_at": it["updated_at"]}])
+        self.assertFalse(r["results"][0]["ok"])
+        self.assertEqual(self.fake.puts, [])
+
+    def test_apply_checks_sync_first(self):
+        it = self.api.ticket_sync_check(self.proj)["items"][0]
+        self.api._sync_gate = lambda path: ts.NOT_SYNCED_MSG
+        r = self.api.ticket_sync_apply(self.proj, [{"iid": 7, "ids": [e["id"] for e in it["events"]], "seen_updated_at": it["updated_at"]}])
+        self.assertEqual((r["error"], self.fake.puts), (ts.NOT_SYNCED_MSG, []))
+
+    def test_report_recomputed_only_when_project_changes(self):
+        f = Path(self.proj) / "modules" / "admin-auth" / "manifest.yaml"
+        f.parent.mkdir(parents=True)
+        f.write_text("a: 1", "utf-8")
+        info = {"path": self.proj, "state": "installed", "module_root": ".", "modules": ["admin-auth"], "git": True}
+        self.api._project = lambda path: self.api._info.setdefault(path, info)
+        self.api._reports.clear()
+        with mock.patch("adf_desktop.app.proj.raw_report", return_value={"modules": []}) as run:
+            for _ in range(3):
+                self.api._local_modules(self.proj)
+            self.assertEqual(run.call_count, 1, "沒有變動時沿用")
+            f.write_text("a: 22", "utf-8")  # 還沒加入 git 的檔案再改一次：git status 不變
+            os.utime(f, ns=(1, 1))
+            self.api._local_modules(self.proj)
+            self.assertEqual(run.call_count, 2, "manifest 有改")
+            (Path(self.proj) / "new.txt").write_text("x", "utf-8")
+            self.api._local_modules(self.proj)
+            self.assertEqual(run.call_count, 3, "工作區有變動")
+            self.api.project_status(self.proj)
+            self.api._local_modules(self.proj)
+            self.assertEqual(run.call_count, 4, "進度頁剛算過的直接沿用")
+            with mock.patch("adf_desktop.app.gitops.state_key", return_value=None):  # 不是 git 專案：照舊沿用
+                self.api._local_modules(self.proj)
+            self.assertEqual(run.call_count, 4)
 
     def test_off_does_not_call_gitlab(self):
         self.api._store.update_settings({"ticket_sync": "off"})

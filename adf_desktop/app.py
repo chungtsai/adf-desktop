@@ -52,6 +52,7 @@ class Api:
         self._lock = threading.Lock()
         self._auth: dict[str, dict] = {}
         self._reports: dict[str, dict] = {}
+        self._report_keys: dict[str, tuple] = {}  # 路徑 -> (那份報告, 產生時的專案狀態)；用來看報告是否過期
         self._sync_fetched: dict[str, float] = {}  # 路徑 -> 上次為了回填進度 git fetch 的時間（設計 13.21）
         self._git_cache: dict[tuple, dict] = {}
         self._updating: dict[str, str] = {}  # 專案路徑 → 更新工作 id（更新期間停用送出）
@@ -169,11 +170,13 @@ class Api:
 
     def project_status(self, path: str) -> dict:
         info = self._project(path)
+        key = self._report_key(path, info)
         try:
             data = proj.raw_report(info)
         except Exception as e:  # noqa: BLE001
             return {"info": info, "error": str(e)}
         self._reports[path] = summary = proj.friendly(proj.summarize(data), info)
+        self._report_keys[path] = (summary, key)
         items = proj.issues(data, info.get("module_root"))
         history = responses.latest_by_issue(path)
         for it in items:
@@ -1046,7 +1049,7 @@ class Api:
 
     def _module_map(self, path: str, base: str, token: str, pid: str, fresh: bool = False) -> tuple[dict | None, str | None]:
         """本機專案的 ADF 報告 → tickets.module_map（設計 13.19）。不是本機專案或沒有安裝 ADF 時 (None, None)；
-        報告讀不到時 (None, 原因)。fresh=False 時沿用進度頁已算好的報告。"""
+        報告讀不到時 (None, 原因)。fresh=False 時沿用已算好的報告，專案有變動（換分支、拉取、改檔）才重算。"""
         mods, problem = self._local_modules(path, fresh)
         if mods is None:
             return None, (f"讀不到本機 ADF 報告，無法顯示處理中與排隊中（{problem}）" if problem else None)
@@ -1059,14 +1062,33 @@ class Api:
                     raise
         return tickets.module_map(mods, prefix), None
 
+    @staticmethod
+    def _report_key(path: str, info: dict) -> tuple | None:
+        """本機報告對應的專案狀態：HEAD、git status，加上各 Module manifest 的修改時間（已有未提交變更的檔案再改一次，
+        git status 看不出來）。不是 git 專案或讀不到時 None（照舊沿用快取）。"""
+        try:
+            state = gitops.state_key(path)
+            if state is None:
+                return None
+            root = Path(path) / (info.get("module_root") or ".") / "modules"
+            return state, tuple(sorted((str(f), f.stat().st_mtime_ns) for f in root.glob("*/manifest.yaml")))
+        except (OSError, subprocess.SubprocessError):
+            return None
+
     def _local_modules(self, path: str, fresh: bool = False) -> tuple[list | None, str | None]:
         """本機專案 ADF 報告的 Module（project.summarize 的 modules）。不是本機專案或沒有安裝 ADF 時 (None, None)；
-        報告讀不到時 (None, 原因)。fresh=False 時沿用進度頁已算好的報告。"""
+        報告讀不到時 (None, 原因)。fresh=False 時沿用已算好的報告，專案有變動（換分支、拉取、改檔）才重算。"""
         if not isinstance(path, str) or path.startswith("gitlab:"):
             return None, None
         summary = None if fresh else self._reports.get(path)
+        made, old = self._report_keys.get(path) or (None, None)
+        if summary is not None and made is summary and old is not None:
+            key = self._report_key(path, self._info.get(path) or {})
+            if key is not None and key != old:
+                summary = None
         if summary is None:
             info = self._project(path)
+            key = self._report_key(path, info)
             if info.get("state") != "installed" or not info.get("module_root"):
                 return None, None
             try:
@@ -1074,6 +1096,7 @@ class Api:
             except Exception as e:  # noqa: BLE001  報告讀不到不影響看板
                 return None, self._redact_obj(str(e))[:200]
             self._reports[path] = summary = proj.friendly(proj.summarize(data), info)
+            self._report_keys[path] = (summary, key)
         return summary.get("modules") or [], None
 
     def ticket_board(self, path: str, fresh: bool = False) -> dict:
@@ -1262,7 +1285,7 @@ class Api:
     def _sync_view(p: dict) -> dict:
         return {"iid": p["iid"], "title": p.get("title", ""), "updated_at": p["updated_at"],
                 "events": [{"id": e["id"], "kind": e["kind"], "text": e["text"], "note": e["write_note"]} for e in p["events"]],
-                "status": ({"id": p["status"]["id"], "text": p["status"]["text"]} if p["status"] else None)}
+                "status": ({k: p["status"][k] for k in ("id", "text", "needs")} if p["status"] else None)}
 
     def ticket_sync_check(self, path: str, fresh: bool = False) -> dict:
         """依本機 ADF 報告算出可回填的進度；模式 preview 回清單，auto 直接寫入（設計 13.21）。"""
@@ -1278,13 +1301,15 @@ class Api:
             why = self._sync_gate(path)
             if why:
                 return {"ok": True, "state": "blocked", "mode": mode, "reason": why}
-            plans, errors = ticket_sync.collect(base, token, pid, by_iid, APP_VERSION, self._sync_skipped(base, pid))
+            skipped = self._sync_skipped(base, pid)
+            plans, errors = ticket_sync.collect(base, token, pid, by_iid, APP_VERSION, skipped)
             if mode == "preview" or not plans:
                 return {"ok": True, "state": "preview" if plans else "none", "mode": mode,
                         "items": [self._sync_view(p) for p in plans], "errors": errors}
             applied, failed = [], list(errors)
             for p in plans:
-                r = ticket_sync.write(base, token, pid, p["iid"], by_iid[p["iid"]], None, p["updated_at"], APP_VERSION)
+                r = ticket_sync.write(base, token, pid, p["iid"], by_iid[p["iid"]], ticket_sync.item_ids(p), p["updated_at"],
+                                      APP_VERSION, skipped)
                 (applied if r.get("ok") else failed).append(
                     {**self._sync_view(p), "error": r.get("error")} if not r.get("ok") else self._sync_view(p))
             return {"ok": True, "state": "applied", "mode": mode, "items": applied, "errors": [
@@ -1299,7 +1324,11 @@ class Api:
             return self._ticket_bad("參數不正確")
 
         def run(base, token, pid):
+            why = self._sync_gate(path)
+            if why:
+                return {"error": why, "kind": "not_synced"}
             by_iid, _problem = self._sync_entries(path, base, token, pid, False)
+            skipped = self._sync_skipped(base, pid)
             results = []
             for i in items:
                 iid = self._ticket_iid(i["iid"])
@@ -1307,7 +1336,7 @@ class Api:
                     results.append({"iid": iid, "ok": False, "error": "本機已經沒有這張單對應的 Work Item", "written": []})
                     continue
                 r = ticket_sync.write(base, token, pid, iid, by_iid[iid], [x for x in i["ids"] if isinstance(x, str)],
-                                      i["seen_updated_at"], APP_VERSION)
+                                      i["seen_updated_at"], APP_VERSION, skipped)
                 results.append({"iid": iid, **r})
             return {"ok": True, "results": results}
         return self._ticket(path, run)

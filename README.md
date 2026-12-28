@@ -203,6 +203,8 @@ ADF_FRAMEWORK_REPO=file:///tmp/adf-fw ADF_DESKTOP_SELFTEST_UPDATE=1 ADF_DESKTOP_
 
 同一段另跑 `steps.my_todos`（先查一次建立未讀基準 → 建一張指派給自己的單 → 「收件匣」未讀數、「指派給我」分組的「● 新」與「尚未確認」 → 點一列開詳細視窗並變成已讀）與 `steps.push_followup`（假 GitLab 不收 git push，所以用合成的推送結果呼叫畫面的推送後流程：列出 `Refs #<n>` 的單與建議按鈕、預設留言，按鈕只開啟處理表單，不寫入）。
 
+自動回填進度記在 `steps.tickets` 的 `sync_*`：以假的本機報告對應新建的議題單，檢查看板上方的提示、勾選與取消、寫到假 GitLab 的留言與標籤、「最後同步」、「繼續處理」後不改回等待、「這次略過」、「自動回填」與簽核後自動改回處理中。假 GitLab 沒有 git 服務，所以 fetch 只驗證失敗時的提示，之後的步驟暫時把同步檢查換成固定結果；**fetch 成功與真的 GitLab 不在這段自測內**。留言時間用假 GitLab 專用的 `PUT /api/v4/fake/now` 設定。結束時還原設定、略過紀錄與同步檢查。
+
 ### GitLab 取得專案
 
 `tests/test_gitlab.py` 測試 GitLab 連線、專案清單、git 帶 token、clone、推送與 App 對畫面的介面：以 `tests/fake_gitlab.py`（本機假 GitLab）與記憶體鑰匙圈進行，不連真的 GitLab、不動系統鑰匙圈。
