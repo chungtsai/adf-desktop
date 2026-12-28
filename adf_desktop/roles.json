@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "adf_version": "5.15.0",
+  "adf_skills": [
+    "adf-acceptance-checklist",
+    "adf-ask",
+    "adf-autopilot",
+    "adf-backend-development",
+    "adf-baseline-adoption",
+    "adf-business-rule",
+    "adf-develop",
+    "adf-development-complete",
+    "adf-development-design",
+    "adf-feature-init",
+    "adf-frontend-development",
+    "adf-frontend-prototype",
+    "adf-legacy-analysis",
+    "adf-legacy-baseline",
+    "adf-migrate",
+    "adf-migration-rule-authoring",
+    "adf-new-test",
+    "adf-project-install",
+    "adf-prototype-review",
+    "adf-query-analysis",
+    "adf-refactor-analysis",
+    "adf-report",
+    "adf-requirement-analysis",
+    "adf-result-comparison",
+    "adf-result-normalization",
+    "adf-retrofit-verification",
+    "adf-rule-automation",
+    "adf-screen-specification",
+    "adf-security-analysis",
+    "adf-security-verification",
+    "adf-standard-authoring",
+    "adf-standard-impact-analysis",
+    "adf-standards-applicability",
+    "adf-target-analysis",
+    "adf-tech",
+    "adf-test-generation",
+    "adf-traceability-check",
+    "adf-verification-fix"
+  ],
+  "roles": {
+    "pm": {
+      "primary": [
+        "adf-ask",
+        "adf-acceptance-checklist",
+        "adf-standard-impact-analysis",
+        "adf-standards-applicability",
+        "adf-traceability-check"
+      ],
+      "available": [
+        "adf-report",
+        "adf-tech",
+        "adf-requirement-analysis"
+      ],
+      "handoff": "需求與規格交給 SA；設計、實作、測試與結案交給工程師；核准由 Human 核准者在 ADF 流程中進行。"
+    },
+    "sa": {
+      "primary": [
+        "adf-requirement-analysis",
+        "adf-business-rule",
+        "adf-screen-specification",
+        "adf-query-analysis",
+        "adf-frontend-prototype",
+        "adf-prototype-review",
+        "adf-test-generation",
+        "adf-traceability-check",
+        "adf-standards-applicability",
+        "adf-feature-init"
+      ],
+      "available": [
+        "adf-ask",
+        "adf-report",
+        "adf-tech",
+        "adf-develop",
+        "adf-acceptance-checklist",
+        "adf-legacy-analysis",
+        "adf-development-design"
+      ],
+      "handoff": "實作、測試執行、移轉比對與結案交給工程師；核准交給 Human 核准者。"
+    }
+  },
+  "dev_only": [
+    "adf-autopilot",
+    "adf-backend-development",
+    "adf-baseline-adoption",
+    "adf-development-complete",
+    "adf-frontend-development",
+    "adf-legacy-baseline",
+    "adf-migrate",
+    "adf-migration-rule-authoring",
+    "adf-new-test",
+    "adf-project-install",
+    "adf-refactor-analysis",
+    "adf-result-comparison",
+    "adf-result-normalization",
+    "adf-retrofit-verification",
+    "adf-rule-automation",
+    "adf-security-analysis",
+    "adf-security-verification",
+    "adf-standard-authoring",
+    "adf-target-analysis",
+    "adf-verification-fix"
+  ]
+}

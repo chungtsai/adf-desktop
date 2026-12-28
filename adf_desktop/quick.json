@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "quick": [
+    {"id": "status", "label": "專案現況", "desc": "用白話整理每個 Module 做到哪裡、卡在哪裡", "roles": [], "send": true,
+     "text": "請用白話告訴我這個專案目前的整體狀況：每個 Module 做到哪裡、哪些卡住、卡住的原因，最後用一句話總結。"},
+    {"id": "confirm", "label": "我需要確認什麼？", "desc": "列出需要人確認或決定的事項與建議", "roles": [], "send": true,
+     "text": "列出目前需要人（PM、SA、核准者）確認或決定的事項。每一項說明：背景、為什麼需要人決定、可選的做法與你的建議。"},
+    {"id": "next", "label": "下一步誰做什麼", "desc": "整理每個 Module 的下一步與負責的人", "roles": [], "send": true,
+     "text": "依目前進度，整理每個 Module 的下一步：要做什麼、由誰做（PM／SA／工程師／核准者）、建議使用哪個 ADF Skill。用表格呈現。"},
+
+    {"id": "pm-portfolio", "label": "跨專案總覽", "desc": "開啟所有專案的進度、阻擋、等待確認與議題單彙總", "roles": ["pm"], "action": "portfolio"},
+    {"id": "pm-proxy-ticket", "label": "代外部建立議題單", "desc": "開啟提出需求的表單，並勾選代外部人員提出", "roles": ["pm"], "action": "ticket_proxy"},
+    {"id": "to-adf", "label": "需求轉成 ADF 說法", "desc": "把日常說法的需求轉成可以交給工程師的 ADF 描述", "roles": ["pm", "qa", "dev", "other"], "send": false,
+     "text": "我想要：＿＿＿＿。\n請幫我轉成 ADF 的說法（Work Type、Intent、相關 Module、建議 Skill），並寫一段可以直接交給工程師的正式描述。"},
+    {"id": "pm-risk", "label": "時程與風險", "desc": "整理可能影響時程的風險、影響與建議處理方式", "roles": ["pm"], "send": true,
+     "text": "請整理這個專案目前可能影響時程的風險。用表格列出：Module、風險、對時程與外部承諾的影響、建議處理方式、由誰處理。沒有資料可以判斷的時程請直接說不知道，不要猜日期。"},
+    {"id": "pm-decide", "label": "等我決定或核准的項目", "desc": "只列出需要 PM 決定或核准者處理的項目", "roles": ["pm"], "send": true,
+     "text": "請只列出目前等待 PM 決定，或等待 Human 核准者處理的項目，依影響大小排序。每一項說明：卡住什麼、要決定什麼、建議的選擇、不處理會怎樣。不要代替任何人核准。"},
+    {"id": "pm-standard", "label": "規範變更影響", "desc": "評估一項規範變更會影響哪些 Module", "roles": ["pm"], "send": false,
+     "text": "請使用 ADF Skill `adf-standard-impact-analysis`，評估以下規範變更會影響哪些 Module、各要做什麼、由誰處理：＿＿＿＿"},
+    {"id": "pm-reply", "label": "產生給外部的回覆", "desc": "到議題單選一張單，產生可以貼給客戶的回覆", "roles": ["pm"], "action": "ticket_reply"},
+    {"id": "pm-weekly", "label": "週報草稿", "desc": "依跨專案總覽的彙總寫一份週報草稿", "roles": ["pm"], "send": true, "needs": "portfolio",
+     "text": "請讀取跨專案總覽的彙總檔 `{總覽檔}`，寫一份週報草稿（今天是 {今天}）。分成：一、整體狀況（一句話）；二、各專案進度（表格）；三、阻擋與風險；四、需要主管或客戶決定的事；五、下週重點。只用彙總檔裡的資料，不要掃描其他專案；標明資料的彙總時間，本機落後遠端的專案要註明資料可能不是最新。"},
+
+    {"id": "sa-ticket", "label": "建立議題單", "desc": "開啟提出需求的表單", "roles": ["sa"], "action": "ticket_new"},
+    {"id": "sa-requirement", "label": "新需求分析", "desc": "填好需求後，用 adf-requirement-analysis 開始分析", "roles": ["sa"], "send": false,
+     "text": "請使用 ADF Skill `adf-requirement-analysis` 分析這個新需求：\n- 需求：＿＿＿＿\n- 使用者與目的：＿＿＿＿\n- 相關 Module（不確定可留空）：＿＿＿＿\n- 期限或限制：＿＿＿＿"},
+    {"id": "sa-rules", "label": "整理業務規則", "desc": "整理一個 Module 的業務規則，列出缺漏與矛盾", "roles": ["sa"], "send": true, "needs": "module",
+     "text": "請使用 ADF Skill `adf-business-rule` 整理 Module「{module}」的業務規則，列出目前的規則、缺漏、互相矛盾的地方，以及需要我確認的問題。"},
+    {"id": "sa-screen", "label": "畫面規格", "desc": "整理一個 Module 的畫面規格與待確認事項", "roles": ["sa"], "send": true, "needs": "module",
+     "text": "請使用 ADF Skill `adf-screen-specification` 整理 Module「{module}」的畫面規格：畫面、欄位、檢核、操作流程，以及需要我確認的事項。"},
+    {"id": "sa-trace", "label": "檢查追溯缺口", "desc": "檢查需求、規則、測試之間有沒有對不上的地方", "roles": ["sa"], "send": true, "needs": "module",
+     "text": "請使用 ADF Skill `adf-traceability-check` 檢查 Module「{module}」的需求、規則、畫面與測試案例之間的追溯缺口，用表格列出缺少什麼、影響與建議由誰補。"},
+    {"id": "sa-tests", "label": "產生測試案例", "desc": "依規格為一個 Module 產生測試案例", "roles": ["sa"], "send": true, "needs": "module",
+     "text": "請使用 ADF Skill `adf-test-generation` 依規格為 Module「{module}」產生測試案例，並指出規格不足以寫測試的地方。"},
+
+    {"id": "tour", "label": "ADF 入門導覽", "desc": "用這個專案當例子，說明 ADF 的工作方式", "roles": ["qa", "dev", "other"], "send": true,
+     "text": "我第一次接觸 ADF。請用這個專案當例子，用 5 個重點說明 ADF 的工作方式（Module、Work Type、規格與規則、Review 核准、結案預檢），每點兩三句。"}
+  ],
+  "snippets": [
+    {"id": "pm-request", "title": "客戶需求（代填）", "roles": ["pm"], "text": "客戶反映：＿＿；期望：＿＿；期限：＿＿"},
+    {"id": "pm-weekly", "title": "週報格式", "roles": ["pm"], "text": "{今天} {專案} 週報（{我的名字}）\n一、本週完成：＿＿\n二、進行中：＿＿\n三、風險與阻擋：＿＿\n四、需要決定：＿＿\n五、下週重點：＿＿"},
+    {"id": "pm-decision", "title": "決定紀錄", "roles": ["pm"], "text": "{今天} 決定：＿＿\n原因：＿＿\n影響的 Module：{module}\n後續由誰處理：＿＿"},
+    {"id": "sa-requirement", "title": "需求描述", "roles": ["sa"], "text": "身為＿＿，我要＿＿，以便＿＿。\n目前做法：＿＿\n例外情況：＿＿\n驗收條件：＿＿"},
+    {"id": "sa-rule", "title": "業務規則描述", "roles": ["sa"], "text": "Module {module}：當＿＿時，系統應＿＿；若＿＿，則＿＿。\n依據：＿＿"},
+    {"id": "ask-confirm", "title": "請對方確認", "roles": [], "text": "關於 {專案} 的＿＿，目前理解是＿＿。請確認是否正確，或說明要調整的地方。{我的名字} {今天}"}
+  ]
+}
