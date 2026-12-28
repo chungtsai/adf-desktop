@@ -13,6 +13,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import date
 
 import keyring
@@ -492,6 +493,8 @@ def git_env(settings: dict, remote: str) -> dict | None:
     # core.hooksPath 指向 App 自己的空資料夾、core.fsmonitor=false：專案內的 hooks／fsmonitor 不會拿到 token
     hooks = config.app_dir() / "empty-hooks"
     hooks.mkdir(parents=True, exist_ok=True)
+    if any(hooks.iterdir()):  # 被放了東西：改指向不存在的資料夾，git 一樣不會執行任何 hook
+        hooks = config.app_dir() / f"no-hooks-{uuid.uuid4().hex}"
     cfg = [(f"http.{base}/.extraHeader", f"Authorization: Basic {_basic(token)}"),
            ("credential.helper", ""),
            ("core.hooksPath", str(hooks)),

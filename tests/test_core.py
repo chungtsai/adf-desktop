@@ -21,7 +21,8 @@ SAMPLE = Path(os.environ.get("ADF_SAMPLE", ROOT.parent / "ADF-sample-"))
 
 from adf_desktop import auth, clips, files, gitops, project as proj, prompts, responses  # noqa: E402
 from adf_desktop.agents.acp import AcpAgent, parse_questions  # noqa: E402
-from adf_desktop.agents.runner import AgentRunner, approval_mode, check_command  # noqa: E402
+from adf_desktop.agents.runner import (APPROVED_MSG, AgentRunner, approval_mode, approves_review, check_command,  # noqa: E402
+                                       check_write_path)
 
 HAS_SAMPLE = (SAMPLE / ".adf/migration.json").exists()
 
@@ -47,6 +48,46 @@ class CommandGateTest(unittest.TestCase):
         }
         for cmd, want in cases.items():
             self.assertEqual(check_command(cmd)[0], want, cmd)
+
+    ADF = "node .claude/skills/adf-project-install/scripts/"
+
+    def test_readonly_commands_pass(self):
+        """一般的唯讀指令在「每次詢問」下仍自動通過。"""
+        for cmd in ("ls modules && cat README.md", "ls\ncat a.md", "grep -rn \"foo$\" docs", "sort -k2,2 -t, -u a.csv", "sort -rn a | uniq -c",
+                    "find . -type f -name '*.md' -mtime -3 -not -path './x/*'", "rg -n foo src 2>/dev/null",
+                    "git --no-pager log --oneline -5", "git branch -a", "git branch --list 'feat*'", "git remote -v", "git remote get-url origin",
+                    "git show HEAD@{1}:a.md", "git diff --stat HEAD~2", "tree -L 2", "ls modules 2>&1 | head",
+                    self.ADF + "module-check.mjs modules/a --gate --json --no-rerun-hooks", self.ADF + "module-check.mjs modules/a --json",
+                    self.ADF + "project.mjs VERIFY .", self.ADF + "hooks.mjs list ."):
+            for s in ({}, {"approval_mode": "auto"}):
+                self.assertEqual(check_command(cmd, s), ("allow", ""), cmd)
+
+    def test_readonly_commands_cannot_write_or_run(self):
+        """看起來唯讀、其實會寫檔或執行程式的用法：不能自動通過（每次詢問與唯讀模式的 auto 都一樣）。"""
+        for cmd in ("ls\npython x.py", "ls\r\npython x.py", "ls & python x.py", "ls |& sh x", "sort a -o b", "sort -uo b a", "sort \\-o b a",
+                    "sort '-'o b a", "sort --outp=b a", "sort --compress-program=./x a", "sort $'\\x2do' b a", "sort a${IFS}-o${IFS}b",
+                    "sort {-o,b} a", "sort /O b a", "rg --pre ./x.sh foo", "rg --pre=./x.sh foo", "tree -o a.txt", "tree -L 1 -R", "uniq a b",
+                    "find . -fprint a", "find . -exec python x.py {} +", "find . -okdir x ;", "echo $(python x.py)", "echo (Remove-Item a)",
+                    "node evil/adf-project-install/scripts/x.mjs", "node evil/.claude/skills/adf-project-install/scripts/report.mjs . --json",
+                    "node .claude/skills/adf-project-install/scripts/../../../../x.mjs", self.ADF + "project.mjs APPLY .",
+                    self.ADF + "hooks.mjs run . --module modules/a", self.ADF + "module-check.mjs modules/a --gate",
+                    self.ADF + "standards-impact.mjs . --write", self.ADF + "report.mjs . snapshot --json",
+                    "git remote set-url origin https://x", "git remote add x https://x", "git branch new", "git branch -f a b", "git branch -v new",
+                    "git diff --output=a", "git log --outpu a", "git diff --ext-diff", "git -c core.pager=./x log", "git config user.name x"):
+            for s in ({}, {"role": "pm"}, {"approval_mode": "auto"}):
+                self.assertEqual(check_command(cmd, s)[0], "ask", cmd)
+
+    def test_project_path_is_local(self):
+        """專案的絕對路徑（含 Git Bash 的 /c/…）等於相對路徑；專案以外與名稱相近的資料夾不算。"""
+        p, auto = "C:\\work\\my proj" if os.name == "nt" else "/work/my proj", {"approval_mode": "auto", "allow_write": True}
+        base = p.replace("\\", "/")
+        report = "node .claude/skills/adf-project-install/scripts/report.mjs . --json"
+        self.assertEqual(check_command(f'cd "{p}" && {report}', {}, p)[0], "allow")
+        self.assertEqual(check_command(f'echo x > "{base}/docs/a.md"', auto, p)[0], "allow")
+        if os.name == "nt":
+            self.assertEqual(check_command('cp a.md "/c/work/my proj/docs/a.md"', auto, p)[0], "allow")
+        for t in (f"{base}2/a.md", f"{base}/../a.md", "D:/x/a.md", "$HOME/a.md", "docs/../../a.md", "..\\a.md"):
+            self.assertEqual(check_command(f'echo x > "{t}"', auto, p), ("ask", "這個指令可能會寫到專案資料夾以外"), t)
 
     def test_parse_questions(self):
         qs = parse_questions({"questions": [{"question": "選哪個？", "options": ["A", {"label": "B", "description": "b"}]}]})
@@ -202,6 +243,43 @@ class ChatStyleTest(unittest.TestCase):
         self.assertIn("逐步引導", prompts_sent[2])
         self.assertIn("對話中途更新", prompts_sent[2], "單獨補送時說明開頭情境的限制仍然優先")
         self.assertTrue(prompts_sent[2].endswith("三"))
+
+
+class NoGitTest(unittest.TestCase):
+    """沒有安裝 Git：App 仍要能啟動並提示安裝，專案的 ADF 狀態照常顯示。"""
+
+    def test_starts_without_git(self):
+        from adf_desktop import config, updater
+        from adf_desktop.app import Api
+        real_run, real_which = subprocess.run, gitops.shutil.which
+
+        def no_git(cmd, *a, **k):
+            if cmd[0] == "git":
+                raise FileNotFoundError(2, "git")
+            return real_run(cmd, *a, **k)
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as d, \
+                unittest.mock.patch.dict(os.environ, {"ADF_DESKTOP_HOME": home}), \
+                unittest.mock.patch("shutil.which", lambda n, *a, **k: None if n == "git" else real_which(n, *a, **k)), \
+                unittest.mock.patch("subprocess.run", no_git):
+            (Path(d) / "modules/a").mkdir(parents=True)
+            api = Api(config.Store())
+            api._store.add_project(d)
+            st = api.init_state()
+            self.assertEqual([(p["modules"], p["git"]) for p in st["projects"]], [(["a"], False)])
+            self.assertFalse(st["env"]["git"])
+            p = st["projects"][0]["path"]
+            self.assertEqual(api.git_status(p), {"git": False, "git_missing": True})
+            self.assertFalse(api.git_changes(p)["git"])
+            self.assertEqual(api.module_activity(p), {"git": False})
+            self.assertEqual(files.resolve(p, "modules/none.md")["kind"], "missing")
+            codes = [r["code"] for r in updater.precheck_install({"path": p, "state": "not_installed"}, "v5.9.0", False)]
+            self.assertIn("missing_tool", codes)
+            self.assertNotIn("not_git", codes)
+
+    def test_slow_git_does_not_break_list(self):
+        with tempfile.TemporaryDirectory() as d, \
+                unittest.mock.patch.object(gitops, "_git", side_effect=subprocess.TimeoutExpired("git", 30)):
+            self.assertFalse(proj.detect(d)["git"])
 
 
 class ProjectListSettingTest(unittest.TestCase):
@@ -766,6 +844,33 @@ class AcpAgentTest(unittest.TestCase):
         self.assertTrue(next(e for e in events if e["type"] == "result")["ok"])
         self.assertTrue(all(e["project"] == d for e in events))
 
+    def test_edit_rules(self):
+        """ACP 的修改檔案與 Claude 用同一套規則：不分大小寫的受保護路徑、專案以外、代為核准。"""
+        with tempfile.TemporaryDirectory() as d:
+            asked = []
+
+            async def ask(project, event):
+                asked.append(event)
+                return "allow"
+            agent = AcpAgent(d, ["x"], None, lambda s: "")
+            agent.runner = AgentRunner(lambda e: None)
+            agent.runner.ask_gui = ask
+            agent.settings = {"approval_mode": "auto", "allow_write": True}
+
+            def decide(path, old="a", new="b", kind="edit", locations=True):
+                return asyncio.run(agent._decide({"kind": kind, "title": "Edit", "content": [{"type": "diff", "path": path, "oldText": old, "newText": new}],
+                                                  "locations": [{"path": path}] if locations else []}))
+            self.assertTrue(decide("docs/a.md"))
+            for loc in (True, False):
+                self.assertFalse(decide(".ADF/x", locations=loc))
+            self.assertFalse(decide("modules/a/manifest.yaml", "status: IN_REVIEW", "status: APPROVED"))
+            self.assertFalse(decide("modules/a/manifest.yaml", None, "status: APPROVED"))
+            self.assertEqual(asked, [])
+            self.assertTrue(decide("../x.md"))
+            self.assertIn("專案資料夾以外", asked[-1]["reason"])
+            decide("docs/a.md", kind="delete")
+            self.assertEqual(asked[-1]["reason"], "危險操作：刪除檔案")
+
     def test_login_required_then_retry(self):
         """未登入時顯示登入方式；使用者登入後再送訊息，不用重開 App 就能用。"""
         events = []
@@ -890,6 +995,76 @@ class ApprovalModeTest(unittest.TestCase):
         for cmd in ("echo hi > ~/x", "cat a > /etc/hosts", "cp a ../outside/b"):
             self.assertEqual(check_command(cmd, self.AUTO_W), ("ask", "這個指令可能會寫到專案資料夾以外"), cmd)
         self.assertEqual(check_command("echo x > skills-lock.json", self.AUTO_W)[0], "deny")
+
+    def test_readonly_auto_asks(self):
+        """唯讀模式：工程師的自動模式也只放行明確唯讀的指令。"""
+        for cmd in ("npm test", "python x.py", "make", "Out-File a.txt", "New-Item a", "curl -o a https://x"):
+            v, reason = check_command(cmd, {"role": "dev"})
+            self.assertEqual(v, "ask", cmd)
+            self.assertIn("唯讀", reason)
+
+    def test_delete_and_inline_code(self):
+        for cmd in ("rm --recursive x", "rm x -rf", "r\"m\" -rf x", "\\rm -rf x", "ls | xargs rm -v -f", "Remove-Item -Recurse x", "ls; del /s x",
+                    "find .adf -delete", "Remove-Item .adf", "echo x > .adf/state.json", 'echo x >> "docs/../.adf/a"', "cp a .adf"):
+            self.assertEqual(check_command(cmd, self.AUTO_W)[0], "deny", cmd)
+        for cmd in ("find . -delete", "Remove-Item a.md", "del a.md", "find . -exec python x.py {} +", "python -c 'print(1)'", "python3 -Bc 'x'",
+                    "python -W ignore -c 'x'", "node -e 1", "node --eval 1", "perl -ne x a", "bash -c 'x'", "powershell -Command x", "cmd /c x",
+                    "python - <<'EOF'\nprint(1)\nEOF", "awk 'BEGIN{system(\"x\")}'", "iex x"):
+            v, reason = check_command(cmd, self.AUTO_W)
+            self.assertEqual(v, "ask", cmd)
+            self.assertTrue(reason.startswith("危險操作"), cmd)
+        for cmd in ("npm run format", "grep -rn del docs", "python -m pytest -c a.cfg", "find . -name '*.md' -exec grep x {} +", "node build.js -e prod",
+                    "git config --get user.name", "git config --global --list", "cat .adf-desktop/notes.md > a.md"):
+            self.assertEqual(check_command(cmd, self.AUTO_W)[0], "allow", cmd)
+
+    def test_token_paths_ask(self):
+        """能拿到 GitLab token 的指令：任何模式都要問。"""
+        for cmd in ("python -c \"import keyring;keyring.get_password('adf-desktop','x')\"", "python -m keyring get adf-desktop x", "cmdkey /list",
+                    "git config filter.x.smudge ./x", "git config --global core.hooksPath x", "git -C . config credential.helper x",
+                    "git -c alias.x=!./x x", "GIT_SSH_COMMAND=./x git fetch", "git remote set-url origin https://x", "cat ~/.git-credentials",
+                    "git credential fill", "cp x ~/.adf-desktop/empty-hooks/post-merge", "cat /proc/self/environ"):
+            for s in (self.AUTO_W, {"approval_mode": "auto"}, {}):
+                v, reason = check_command(cmd, s)
+                self.assertEqual(v, "ask", cmd)
+                self.assertTrue(reason.startswith("危險操作"), cmd)
+
+    def test_command_cannot_approve(self):
+        for cmd in ("sed -i 's/IN_REVIEW/APPROVED/' modules/a/manifest.yaml", "sed -i s/x/APP''ROVED/ manifest.yaml",
+                    "cat > standards/a.md <<'E'\nstatus: APPROVED\nE"):
+            self.assertEqual(check_command(cmd, self.AUTO_W), ("deny", APPROVED_MSG), cmd)
+        self.assertEqual(check_command("sed -i s/x/APPROVED/ a.txt", self.AUTO_W)[0], "ask")
+        self.assertEqual(check_command("grep -rn APPROVED modules", {})[0], "allow", "只是查詢")
+
+    def test_write_tools_cannot_approve(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "modules/a/manifest.yaml"
+            f.parent.mkdir(parents=True)
+            f.write_text("id: a\nreview:\n  status: IN_REVIEW\n", "utf-8")
+            runner = AgentRunner(lambda e: None)
+
+            def gate(tool, data):
+                return asyncio.run(runner.gate(d, tool, {"file_path": str(f), **data}, self.AUTO_W))
+            edit = {"old_string": "IN_REVIEW", "new_string": "APPROVED"}
+            self.assertEqual(gate("Edit", edit), (False, None, APPROVED_MSG))
+            self.assertEqual(gate("MultiEdit", {"edits": [edit]})[2], APPROVED_MSG)
+            self.assertEqual(gate("Write", {"content": "review: {status: 'APPROVED'}\n"})[2], APPROVED_MSG)
+            self.assertEqual(gate("Edit", {"old_string": "沒有這段", "new_string": "APPROVED"})[2], APPROVED_MSG)
+            self.assertTrue(gate("Edit", {"old_string": "IN_REVIEW", "new_string": "READY_FOR_REVIEW"})[0])
+            f.write_text("id: a\nreview:\n  status: APPROVED\n", "utf-8")
+            self.assertTrue(gate("Edit", {"old_string": "id: a", "new_string": "id: b"})[0], "本來就核准的文件可以改其他內容")
+            self.assertTrue(gate("Edit", {"old_string": "APPROVED", "new_string": "IN_REVIEW"})[0], "可以退回")
+            self.assertFalse(approves_review(d, "src/loan.ts", [(None, "status: 'APPROVED'", False)]), "程式碼不受影響")
+            self.assertFalse(approves_review(d, "standards/a.md", [(None, "需 Human 核准後才是 APPROVED", False)]), "說明文字不受影響")
+
+    def test_write_path(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as home, \
+                unittest.mock.patch.dict(os.environ, {"ADF_DESKTOP_HOME": home}):
+            for f in (".ADF/x", "docs/../.adf/x", ".claude/settings.json", ".mcp.json", f"{home}/settings.json", f"{home}/empty-hooks/post-merge"):
+                self.assertEqual(check_write_path(d, f)[0], "deny", f)
+            for f in ("../x.md", f"{d}x/a.md", str(Path.home() / "a.md")):
+                self.assertEqual(check_write_path(d, f)[0], "ask", f)
+            for f in ("docs/a.md", f"{d}/docs/a.md", ".adf-desktop/notes.md"):
+                self.assertEqual(check_write_path(d, f)[0], "allow", f)
 
     def test_gate_by_mode(self):
         runner = AgentRunner(lambda e: None)

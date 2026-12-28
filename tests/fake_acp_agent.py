@@ -3,6 +3,8 @@ import json
 import os
 import sys
 
+sys.stdin.reconfigure(encoding="utf-8")  # ACP 固定用 UTF-8；Windows 的預設是系統編碼
+sys.stdout.reconfigure(encoding="utf-8")
 LOG = os.environ.get("FAKE_ACP_LOG", "fake_acp.log")
 log = []
 next_id = 1000
@@ -64,6 +66,7 @@ while True:
         update(sid, {"sessionUpdate": "tool_call", "toolCallId": "q1", "title": "ask_question", "kind": "other",
                      "rawInput": {"questions": [{"question": "Work Type？", "options": [
                          {"label": "NEW", "description": "全新"}, "CHANGE"]}]}})
-        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        # 先寫記錄再回覆：測試收到結果後會立刻讀
         with open(LOG, "w", encoding="utf-8") as f:
             json.dump(log, f, ensure_ascii=False)
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})

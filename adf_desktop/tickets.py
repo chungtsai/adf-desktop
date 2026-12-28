@@ -830,20 +830,50 @@ def _line(text: str) -> str:
 CONTACT_HIDDEN = "（聯絡方式不提供給 AI）"
 
 
-def _hide_contact(text, req) -> str:
-    """外部提出人的聯絡方式不送給 AI（設計 13.23）：「提出人」行的聯絡方式整段去掉，其他地方出現同樣的字也遮掉。"""
-    s = str(text or "")
+_CONTACT_LINE = re.compile(r"^(\*\*提出人\*\*：[^\n]*?)・聯絡方式：([^\n]*)$", re.M)
+_ANY_BLOCK = re.compile(r"<!--\s*adf-desktop:ticket\b(?:.*?-->|[^\n]*)", re.S)
+
+
+def contact_req(d: dict) -> dict:
+    """單的外部提出人（給 _hide_contact 用）。結構區塊不在最後一行（有人在網頁上接著寫）時 requester 是 None，
+    改從說明裡的區塊與「提出人」行找聯絡方式。"""
+    req = d.get("requester") if isinstance(d.get("requester"), dict) else {}
+    if _one_line(req.get("contact")):
+        return req
+    desc = str(d.get("description") or "")
+    found = [form_info("", _block_of(m.group(0))) for m in _ANY_BLOCK.finditer(desc)]
+    contacts = [(f["requester"] or {}).get("contact") for f in found] + [_one_line(m.group(2)) for m in _CONTACT_LINE.finditer(desc)]
+    return {**req, "contact": next(filter(None, contacts), "")}
+
+
+def _contact_patterns(contact: str) -> list[str]:
+    """聯絡方式與它的其他寫法：電話不管分隔符號與 +886；一欄填了好幾種時（電話、Email、帳號）分開比對。"""
+    out = [re.escape(contact)] if len(contact) >= 3 else []
+    sep = r"[\s().\-]*"
+    for p in re.findall(r"\+?\(?\d[\d\s().\-]{5,}\d", contact):
+        digits = re.sub(r"\D", "", p)
+        core = (digits[3:] if digits.startswith("886") else digits).lstrip("0")
+        if len(core) >= 7:
+            out.append(r"(?<!\d)(?:\+?886" + sep + r")?\(?0?" + sep + sep.join(core) + r"(?!\d)")
+    for p in re.split(r"[\s,，;；、/|:：（）()]+", contact):
+        if len(p) >= 5 and re.search(r"[\d@]", p):
+            out.append(r"(?<![A-Za-z0-9_@])" + re.escape(p) + r"(?![A-Za-z0-9_@])")
+    return out
+
+
+def _hide_contact(text, req, hidden: str = CONTACT_HIDDEN) -> str:
+    """外部提出人的聯絡方式不送給 AI（設計 13.23）：結構區塊與「提出人」行的聯絡方式整段去掉，其他地方出現同樣的聯絡方式也遮掉。"""
+    s = _CONTACT_LINE.sub(r"\1", _ANY_BLOCK.sub("", str(text or "")))
     contact = _one_line(req.get("contact")) if isinstance(req, dict) else ""
-    s = re.sub(r"^(\*\*提出人\*\*：[^\n]*?)・聯絡方式：[^\n]*$", r"\1", s, flags=re.M)
-    if len(contact) >= 3:
-        s = s.replace(contact, CONTACT_HIDDEN)
+    for p in _contact_patterns(contact):
+        s = re.sub(p, lambda _m: hidden, s, flags=re.I)
     return s
 
 
 def chat_block(d: dict, project_path: str) -> str:
     """detail() 的結果 → 帶進 AI 對話的資料區塊（說明與留言視為他人撰寫的資料；不含外部提出人的聯絡方式）。"""
     iid = int(d.get("iid") or 0)
-    req = d.get("requester")
+    req = contact_req(d)
     labels = [x for x in d.get("labels") or [] if isinstance(x, str)]
     status = d.get("status")
     st = _STATUS_NAMES.get(status, UNKNOWN_NAME) if status else UNKNOWN_NAME
@@ -855,7 +885,7 @@ def chat_block(d: dict, project_path: str) -> str:
     shown = notes[-CHAT_NOTES:]
     out = [CHAT_RULE.format(iid=iid),
            f'<adf-desktop-ticket project="{attr(project_path)}" iid="{iid}">',
-           f"標題：{_line(d.get('title'))}",
+           f"標題：{_line(_hide_contact(d.get('title'), req))}",
            f"狀態：{st}（GitLab {'已關閉' if d.get('state') == 'closed' else '開啟中'}）",
            f"類型：{kind}" + (f"・{_line(d.get('subtype_name'))}" if d.get("subtype_name") else ""),
            f"提出人：{_line(d.get('author')) or '未知'}",

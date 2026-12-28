@@ -13,7 +13,8 @@ import os
 from typing import Any, Callable
 
 from .. import packs, prompts, roles
-from .runner import AgentRunner, AuthRequired, BaseAgent, WRITE_PATH_DENY, approval_mode, check_command
+from .runner import (APPROVED_MSG, AgentRunner, AuthRequired, BaseAgent, approval_mode, approves_review, check_command,
+                     check_write_path)
 
 EDIT_KINDS = {"edit", "delete", "move"}
 AUTH_HINTS = ("authentication required", "auth_required", "unauthenticated", "unauthorized", "not logged in",
@@ -173,7 +174,9 @@ class AcpAgent(BaseAgent):
         kind = tc.get("kind") or "other"
         raw = tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {}
         title = tc.get("title") or kind
-        locations = " ".join(str(loc.get("path", "")) for loc in tc.get("locations") or [] if isinstance(loc, dict))
+        diffs = [c for c in tc.get("content") or [] if isinstance(c, dict) and c.get("type") == "diff"]
+        paths = [str(loc["path"]) for loc in tc.get("locations") or [] if isinstance(loc, dict) and loc.get("path")]
+        locations = " ".join(paths)
         self._end_stream()
         reason = roles.deny_reason(self.settings.get("role"), raw.get("skill") or "")  # 多數 ACP 不會為 Skill 送授權詢問
         if reason:
@@ -185,22 +188,29 @@ class AcpAgent(BaseAgent):
             if not self.settings.get("allow_write"):
                 self._emit({"type": "notice", "text": f"已拒絕修改檔案（唯讀模式）：{title}"})
                 return False
-            if any(p in (locations or title).replace("\\", "/") for p in WRITE_PATH_DENY):
-                self._emit({"type": "notice", "text": f"已拒絕：這個路徑由 ADF 工具管理（{locations or title}）"})
+            targets = {*paths, *(str(c["path"]) for c in diffs if c.get("path"))}
+            checks = [check_write_path(self.project, p) for p in targets or [title]]
+            reason = next((r for v, r in checks if v == "deny"), "")
+            if not reason and any(approves_review(self.project, str(c.get("path") or ""), [
+                    (c.get("oldText"), str(c.get("newText") or ""), False)]) for c in diffs):
+                reason = APPROVED_MSG
+            if reason:
+                self._emit({"type": "notice", "text": f"已拒絕：{reason}（{locations or title}）"})
                 return False
+            reason = next((r for v, r in checks if v == "ask"), "")
             auto = approval_mode(self.settings) == "auto"
-            if auto and kind != "delete":
+            if auto and kind != "delete" and not reason:
                 return True
             ev = {"type": "permission", "tool": kind, "summary": locations or title}
-            if auto:
-                ev["reason"] = "危險操作：刪除檔案"
+            if reason or auto:
+                ev["reason"] = reason or "危險操作：刪除檔案"
             choice = await self.runner.ask_gui(self.project, ev)
             return choice == "allow"
         if kind == "execute":
             cmd = raw.get("command") or title
             if isinstance(cmd, list):
                 cmd = " ".join(map(str, cmd))
-            verdict, reason = check_command(str(cmd), self.settings)
+            verdict, reason = check_command(str(cmd), self.settings, self.project)
             if verdict == "deny":
                 self._emit({"type": "notice", "text": f"已拒絕：{reason}（{cmd}）"})
                 return False

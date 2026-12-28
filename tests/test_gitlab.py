@@ -255,6 +255,14 @@ class GitAuthEnvTest(GitLabBase):
                          "Authorization: Basic " + base64.b64encode(b"adf-desktop:glpat-good").decode())
         self.assertIsNone(gitlab.git_env(self.settings, "https://github.com/x/y.git"))
 
+    def test_planted_hook_not_used(self):
+        """empty-hooks 被放了檔案：改指向不存在的資料夾。"""
+        (config.app_dir() / "empty-hooks").mkdir()
+        (config.app_dir() / "empty-hooks" / "post-merge").write_text("x")
+        env = gitlab.git_env(self.settings, f"{self.fake.url}/g/p1.git")
+        hooks = next(env[k.replace("_KEY_", "_VALUE_")] for k, v in env.items() if v == "core.hooksPath")
+        self.assertFalse(Path(hooks).exists())
+
     def test_env_keeps_own_git_schannel(self):
         from adf_desktop import tools
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"ADF_DESKTOP_TOOLS_DIR": td}):
@@ -620,6 +628,24 @@ class HooksTest(GitLabBase):
             self._hook(self.a, h, self.out)
         self.assertTrue(gitops.fetch(self.a, env=self.env)["ok"])
         self.assertFalse(self.out.exists(), "hook 不應被執行")
+
+    def test_pull_filter_has_no_token(self):
+        """更新工作區時執行的 filter（專案的 git 設定可以指定）拿不到 token。"""
+        self._commit(self.b, "q.md")
+        self.assertTrue(gitops.push(self.b)["ok"])
+        dump = Path(self.a).parent / "env.txt"
+        script = Path(self.a).parent / "dump.sh"
+        script.write_text(f"env > '{dump.as_posix()}'\ncat\n", newline="\n")
+        gitops._git(["config", "filter.x.smudge", f"sh '{script.as_posix()}'"], cwd=self.a)
+        (Path(self.a) / ".git/info").mkdir(exist_ok=True)
+        (Path(self.a) / ".git/info/attributes").write_text("*.md filter=x\n")
+        r = gitops.pull(self.a, env=self.env)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((Path(self.a) / "q.md").read_text(), "q.md")
+        text = dump.read_text("utf-8", errors="replace")
+        self.assertIn("GIT_CONFIG_KEY_", text, "filter 真的有執行")
+        self.assertNotIn(base64.b64encode(b"adf-desktop:glpat-good").decode(), text)
+        self.assertNotIn("Authorization", text)
 
     def test_hooks_do_run_without_env(self):
         """對照組：沒有帶 token 的環境時 hook 照常執行，證明上面的測試有效。"""

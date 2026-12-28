@@ -1163,6 +1163,7 @@ async function loadGit() {
   const g = await api().git_changes(path); if (path !== current) return;
   if (!g.git) { box.innerHTML = '<p class="mute">這個資料夾不是 Git repository。可以用左上角「Clone 專案」從遠端下載。</p>'; return; }
   if (g.error) { box.innerHTML = '<p></p>'; box.querySelector('p').textContent = '⚠ ' + g.error; return; }
+  if (g.git_missing) { box.innerHTML = '<p class="mute">這台電腦找不到 Git，無法顯示版本紀錄。安裝後再重新整理。</p>'; return; }
   const sync = g.upstream ? (g.behind ? `遠端有 ${g.behind} 個新提交` : '') + (g.ahead ? `${g.behind ? '；' : ''}本機有 ${g.ahead} 個提交還沒推送` : '') || '與遠端一致（以上次檢查為準）' : '沒有追蹤遠端分支';
   box.innerHTML = `<div class="git-kv"><div><span>遠端</span><span class="r"></span></div><div><span>分支</span><span class="b"></span></div>
       <div><span>同步</span><span>${esc(sync)}</span></div><div><span>本機修改</span><span>${g.change_count} 個檔案</span></div></div>

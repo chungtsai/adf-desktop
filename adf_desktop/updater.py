@@ -136,7 +136,9 @@ def precheck_install(info: dict, tag: str, busy: bool) -> list[dict]:
         major = node_major()
         if major is None or major < 18:
             reasons.append({"code": "missing_tool", "text": "Node.js 版本太舊或無法判斷（需要 18 以上）"})
-    if not gitops.is_repo(info["path"]):
+    if not shutil.which("git"):
+        pass  # 上面已列出「找不到 Git」，無法判斷是不是 git 專案
+    elif not gitops.is_repo(info["path"]):
         reasons.append({"code": "not_git", "text": "這個資料夾還不是 git 專案，請先建立 git 專案（安裝後才能還原或提交）"})
     else:
         try:

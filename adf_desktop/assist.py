@@ -75,18 +75,21 @@ def adf_input_form(kind: str, title: str, form: dict) -> dict:
     checked = tickets.check_form(kind, (form or {}).get("subtype"), (form or {}).get("fields") or {}, None)
     req = (form or {}).get("requester")
     via = req.get("via") if isinstance(req, dict) else None
-    texts = [(f["label"], checked["fields"][f["id"]]) for f in tickets.FORMS[kind]["fields"]
+    hide = lambda s: tickets._hide_contact(s, req)  # noqa: E731
+    texts = [(f["label"], hide(checked["fields"][f["id"]])) for f in tickets.FORMS[kind]["fields"]
              if f["type"] in ("text", "line") and checked["fields"].get(f["id"])]
-    return {"type": kind, "subtype_name": tickets.subtype_name(kind, checked["subtype"]), "title": title or "",
+    return {"type": kind, "subtype_name": tickets.subtype_name(kind, checked["subtype"]), "title": hide(title),
             "from_name": tickets.EXTERNAL_FROM.get(via, "") if via else "", "texts": texts, "description": None}
 
 
 def adf_input_ticket(d: dict) -> dict:
     """detail() 的結果 → 給 AI 的單內容：說明全文（去掉 ADF 說法段落、聯絡方式），不帶留言。"""
     req = d.get("requester") if isinstance(d.get("requester"), dict) else None
-    desc = tickets._hide_contact(remove_section(d.get("description") or ""), req)
+    known = tickets.contact_req(d)
+    desc = tickets._hide_contact(remove_section(d.get("description") or ""), known)
     desc = re.sub(r"^\*\*提出人\*\*：[^\n]*$", "", desc, flags=re.M)  # 姓名也不需要
-    return {"type": d.get("type") or "", "subtype_name": d.get("subtype_name") or "", "title": d.get("title") or "",
+    return {"type": d.get("type") or "", "subtype_name": d.get("subtype_name") or "",
+            "title": tickets._hide_contact(d.get("title"), known),
             "from_name": (req or {}).get("via_name", "") if req else "", "texts": [], "description": desc}
 
 
@@ -301,8 +304,7 @@ def ticket_phase(mmap: dict | None, iid: int) -> str | None:
 
 def _request_text(d: dict) -> str:
     """外部當初的需求或現象：說明中表單的文字欄位；找不到時用說明（去掉 ADF 說法段落），最多 REQUEST_MAX 字。"""
-    req = d.get("requester") if isinstance(d.get("requester"), dict) else None
-    desc = tickets._hide_contact(remove_section(d.get("description") or ""), req)
+    desc = tickets._hide_contact(remove_section(d.get("description") or ""), tickets.contact_req(d))
     form = tickets.FORMS.get(d.get("type") or "") or {}
     parts = []
     for f in form.get("fields") or []:
@@ -324,7 +326,8 @@ def reply_facts(d: dict, mmap: dict | None, prefix: str = "") -> dict:
     status = d.get("status")
     req = d.get("requester") if isinstance(d.get("requester"), dict) else None
     phase = ticket_phase(mmap, iid) if status in ("confirmed", "in-progress", "waiting") else None
-    return {"no": f"{prefix}-{iid}" if prefix else f"#{iid}", "title": _line(d.get("title"), 255),
+    return {"no": f"{prefix}-{iid}" if prefix else f"#{iid}",
+            "title": _line(tickets._hide_contact(d.get("title"), tickets.contact_req(d), ""), 255),  # 這個標題也會寫進給外部的回覆，直接拿掉
             "type": tickets.TYPES.get(d.get("type") or "", ""), "subtype": _line(d.get("subtype_name"), 40),
             "created": str(d.get("created_at") or "")[:10], "due": d.get("due") or "",
             "status": status or "", "status_text": EXTERNAL_STATUS.get(status or "", "處理中"),

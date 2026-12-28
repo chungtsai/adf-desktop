@@ -711,13 +711,21 @@ PoC 期間的發現：
 
 - 設定 `approval_mode`（個人，`~/.adf-desktop/settings.json`）：`role`（依角色，預設）／`ask`（每次詢問）／`auto`（非危險操作自動通過）。依角色時 `ROLE_APPROVAL` 只有工程師（`dev`）是 `auto`，其他角色是 `ask`。
 - 判斷順序（`agents/runner.py` 的 `check_command`，Claude Agent SDK 與 ACP 共用）：
-  1. `DENY`：一律拒絕（`git push`、`rm -r/-f`、改 `.adf/`、`skills-lock.json`、`report.mjs` 不帶 `--json`）。
+  1. `DENY`：一律拒絕（強制推送、`rm -r/-f` 與 PowerShell／cmd 的同類指令、改 `.adf/`、`skills-lock.json`、`report.mjs` 不帶 `--json`、把 Module 或規範文件改成 `APPROVED`）。
   2. `DANGER`：一律詢問，卡片顯示原因（刪除、改變 Git 紀錄或工作區、安裝或執行外部套件、送資料到網路、管道給 shell 執行、`sudo`、權限、結束程式／系統設定、開啟其他程式或連線、讀取帳密）。**任何模式都先檢查**，所以以前 `cat ~/.ssh/...` 這種唯讀指令自動通過的漏洞也一併補上。
-  3. 唯讀的常見指令：自動通過（與之前相同）。
+  3. 唯讀的常見指令：自動通過。只認得明確列出的指令與參數（2026-12-28 起，見下方「權限補強」）。
   4. `ask`：其他都詢問。`auto`：會寫檔的指令（重導、`tee`、`cp`、`mv`、`mkdir`、`sed -i` 等）在唯讀模式下仍詢問；寫到專案外（`~`、絕對路徑、`../`）或 ADF 管理的路徑時詢問；其餘自動通過。
+  - 唯讀模式（沒有開啟「允許修改檔案」）下，`auto` 也只放行第 3 點的指令，其他（包含 `npm test`）都詢問。
 - 修改檔案工具（Write／Edit、ACP 的 edit／move）：仍需「允許修改檔案」，ADF 管理的路徑仍拒絕；`auto` 時不再逐次詢問。ACP 的 delete 一律詢問。`auto` 時 WebFetch、子代理（Task／Agent）等也直接通過，其他未知工具仍詢問。
 - 角色是使用者自己選的，這是工作方式的預設，不是權限控管（與 12.1 相同）。
 - 畫面：輸入框下方的「AI 操作授權」選單與一行說明（2026-12-24 由左側移來，與「允許修改檔案」放在一起；小視窗時說明改為滑鼠提示。我的名字、角色、我的 Skill、議題單進度回填與環境資訊同時收進左下角的「設定」對話框）；詢問卡片在 `reason` 存在時顯示「⚠ 危險操作：…」。
+- **權限補強（2026-12-28）**：
+  - 唯讀指令改成列出允許的參數：`sort -o`、`rg --pre`、`tree -o`、`uniq` 的輸出檔、`git diff --output`、`git remote set-url`、`git branch <名稱>`、換行後接其他指令、變數與大括號展開等不再當作唯讀。`node` 只接受專案內 `.claude／.agents/skills/adf-project-install/scripts/` 的腳本，而且是不寫檔、不執行 Hook 的用法（`module-check --gate` 要帶 `--no-rerun-hooks`）。
+  - 新增的危險操作：改 Git 設定（`git config`、`git -c`、`GIT_*=`、`git remote add／set-url`）、臨時寫的程式碼（`python -c`、`node -e`、`bash -c`、`powershell`、heredoc）、`find -delete／-exec`、`Remove-Item`／`del`、鑰匙圈與憑證工具。
+  - 代為核准：指令或修改檔案的工具（Claude 與 ACP）讓 `modules/`、`standards/`、`manifest.yaml` 的 `status`／`狀態` 變成 `APPROVED` 時直接拒絕；表格內個別 ID 的狀態不在檢查範圍。
+  - 修改檔案：專案以外的檔案在 `auto` 也要詢問；`~/.adf-desktop`（含授權設定與 `empty-hooks`）、專案的 `.claude/settings*.json`、`.mcp.json` 不能改。ACP 與 Claude 用同一個 `check_write_path`，不分大小寫。
+  - GitLab token：`git pull` 改成帶 token 的 `fetch` 加上不帶 token 的 `merge --ff-only`，更新工作區時執行的 filter 拿不到 token；`empty-hooks` 被放了檔案時改指向不存在的資料夾。限制：使用 Git LFS 的專案，拉取時 LFS 檔案的下載也不帶 token。
+  - 限制：這是比對指令文字，不是沙箱。開啟「允許修改檔案」後，`auto` 允許執行的程式（例如 AI 自己寫的腳本）實際做什麼看不出來；需要更嚴格時選「每次詢問」。
 - 驗證：`tests/test_core.py` 的 `ApprovalModeTest`（各角色的實際模式、一般指令、危險指令、禁止事項、寫檔與唯讀模式、寫到專案外、gate 在各模式是否詢問）；畫面自測 `approval`（選單、說明、卡片原因，結束時還原設定）。
 
 ### 12.11 本次異動、差異說明與提交／推送提醒（2026-12-09）
@@ -2224,7 +2232,7 @@ pywebview 預設整頁 `user-select:none`；`.msg` 改為可選取，可以 Ctrl
   - `edit` 改類型時清掉 `subtype`，回 `subtype_cleared`。`save_config` 接受 `due_days_subtype`：內建表單的子類以畫面為準，表單以外的子類沿用設定單上的值。
   - `Api.ticket_create(path, kind, title, description, files, form=None)` 先驗證表單，不合格不連 GitLab。`ticket_context` 加 `forms`、`external`。
 - **實作時補的細節**：
-  - **聯絡方式不進 AI**：說明本身就有「提出人…・聯絡方式：…」這一行，所以 `chat_block` 會去掉這段。說明或留言中其他地方出現同樣的聯絡方式（3 字以上）時，換成「（聯絡方式不提供給 AI）」。
+  - **聯絡方式不進 AI**：說明本身就有「提出人…・聯絡方式：…」這一行，所以 `chat_block` 會去掉這段。標題、說明或留言中其他地方出現同樣的聯絡方式（3 字以上）時，換成「（聯絡方式不提供給 AI）」。2026-12-28 起：提出需求表單的標題與內文也遮；電話的其他寫法（分隔符號、+886）與一欄填好幾種聯絡方式時分開比對；結構區塊後面被人多寫一行時仍找得到聯絡方式；給外部的回覆的標題直接拿掉聯絡方式。沒有填在「聯絡方式」欄的電話不會遮。
   - **同一個子類 id 用在多個類型**：例如問題與需求都有 `general`。設定單的 `due_days_subtype` 以子類 id 為 key（13.7.2），所以設定畫面每個 id 只列一列，標示為「問題・一般、需求・一般」，天數兩種類型共用。
   - 期望完成日當天還不算逾期，隔天起算逾期 1 天。
   - 代填時，只要 PM 還沒手動勾或取消「機密 Issue」，勾選狀態就跟著「聯絡方式有沒有填」變。PM 動過勾選框之後就不再自動改。

@@ -37,6 +37,31 @@ class AdfTextTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             assist.adf_input_form("bug", "x", {"subtype": "warranty", "fields": {}})
 
+    def test_contact_hidden_in_form(self):
+        """表單內文與標題裡的聯絡方式（含不同寫法）不送給 AI。"""
+        form = {"subtype": "warranty", "fields": {"symptom": "請回電0912345678 或 +886 912-345-678，信箱A@b.com。單號 20261217001"},
+                "requester": {"name": "王", "contact": "0912-345-678、a@B.com", "via": "cs"}}
+        t = assist.adf_input_form("bug", "報表錯位 0912 345 678", form)
+        p = assist.adf_prompt(t, None, {})
+        for bad in ("0912", "912-345", "345 678", "b.com"):
+            self.assertNotIn(bad, p)
+        self.assertIn("報表錯位 " + tickets.CONTACT_HIDDEN, p)
+        self.assertIn("單號 20261217001", p)
+
+    def test_contact_hidden_in_ticket(self):
+        block = '<!-- adf-desktop:ticket {"requester":{"name":"王","contact":"0912-345-678","via":"cs"}} -->'
+        d = {"type": "bug", "iid": 5, "title": "請打 0912345678 報表錯位", "requester": None, "status": "new",
+             "notes": [{"author": "PM", "body": "已打 0912 345 678"}],
+             "description": f"**提出人**：王（客服轉來）・聯絡方式：0912-345-678\n\n**現象**\n錯位\n\n{block}\n網頁上多寫的一行"}
+        texts = {"chat": tickets.chat_block(d, "g/p"), "adf": assist.adf_prompt(assist.adf_input_ticket(d), None, {}),
+                 "reply": json.dumps(assist.reply_facts(d, None), ensure_ascii=False)}
+        for name, s in texts.items():
+            self.assertNotRegex(s, r"0912|345.?678", name)
+            self.assertNotIn("adf-desktop:ticket", s, name)
+            self.assertIn("報表錯位", s, name)
+        self.assertIn("網頁上多寫的一行", texts["chat"])
+        self.assertEqual(assist.reply_facts(d, None)["title"], "請打 報表錯位")
+
     def test_input_ticket(self):
         d = {"type": "feature", "subtype_name": "一般", "title": "t", "requester": {"name": "王大明", "contact": "0912-345-678", "via_name": "客戶"},
              "description": "**提出人**：王大明（客戶）・聯絡方式：0912-345-678\n\n**需求內容**\n請打 0912-345-678\n\n"

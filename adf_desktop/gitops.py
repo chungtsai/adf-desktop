@@ -41,8 +41,11 @@ def repo_info(path: str | Path) -> dict | None:
     """
     if not Path(path).is_dir():
         return None
-    p = _git(["rev-parse", "--is-inside-work-tree", "--show-prefix", "--is-shallow-repository",
-              "--git-path", "shallow"], cwd=path, timeout=30)
+    try:
+        p = _git(["rev-parse", "--is-inside-work-tree", "--show-prefix", "--is-shallow-repository",
+                  "--git-path", "shallow"], cwd=path, timeout=30)
+    except OSError:  # 沒有安裝 git（App 仍要能啟動，由畫面提示安裝）或資料夾剛被移走
+        return None
     lines = p.stdout.split("\n")
     if p.returncode != 0 or len(lines) < 4 or lines[0].strip() != "true":
         return None
@@ -235,7 +238,7 @@ def clone(url: str, parent: str, name: str | None = None) -> dict:
 
 def status(path: str) -> dict:
     if not is_repo(path):
-        return {"git": False}
+        return {"git": False, "git_missing": not shutil.which("git")}
     p = _git(["status", "--porcelain=v1", "-b"], cwd=path)
     if p.returncode != 0:
         return {"git": True, "error": p.stderr.strip()}
@@ -284,9 +287,18 @@ def fetch(path: str, env: dict | None = None) -> dict:
     return {"ok": p.returncode == 0, "error": p.stderr.strip()[-800:] if p.returncode else None}
 
 
+def _without_auth(env: dict | None) -> dict | None:
+    """去掉 git_env 裡的 token，其他設定（不跑 hooks 等）保留。"""
+    return env and {k: "" if k.startswith("GIT_CONFIG_VALUE_")
+                    and env.get(k.replace("_VALUE_", "_KEY_"), "").lower().endswith(".extraheader") else v for k, v in env.items()}
+
+
 def pull(path: str, env: dict | None = None) -> dict:
-    """只做 fast-forward：本機有未提交修改或與遠端分岔時，交給工程師處理，不自動合併。"""
-    p = _git(["pull", "--ff-only"], cwd=path, timeout=300, env=env)
+    """只做 fast-forward：本機有未提交修改或與遠端分岔時，交給工程師處理，不自動合併。
+    只有連遠端的 fetch 帶 token；更新工作區會執行專案設定的 filter，不能讓它拿到 token。"""
+    p = _git(["fetch"], cwd=path, timeout=300, env=env)
+    if p.returncode == 0:
+        p = _git(["merge", "--ff-only", "@{u}"], cwd=path, timeout=300, env=_without_auth(env))
     if p.returncode != 0:
         msg = (p.stderr or p.stdout).strip()
         hint = "本機有修改或與遠端分岔，無法自動更新；請工程師協助合併。" if (

@@ -135,10 +135,14 @@ def detect(path: str | Path) -> dict:
     module_root = next((d for d in MODULE_ROOTS if (project / d / "modules").is_dir()), None)
     modules = sorted(p.name for p in (project / module_root / "modules").iterdir()
                      if p.is_dir()) if module_root else []
+    try:
+        git = gitops.is_repo(project)
+    except subprocess.TimeoutExpired:  # 一個專案的 git 太慢不能讓整個專案清單失敗
+        git = False
     return {"path": str(project), "name": project.name, "state": state, "skills_dir": skills,
             "agent_skill_dirs": [d for d in SKILL_DIRS if (project / d).is_dir()],
             "version": version, "ref": ref, "module_root": module_root, "modules": modules,
-            "git": gitops.is_repo(project)}
+            "git": git}
 
 
 def _script(info: dict, name: str) -> Path:

@@ -68,7 +68,7 @@
   <div id="quickHint" class="quick-hint" role="status" hidden></div>
   <form id="form"><textarea id="input" placeholder="用你自己的話問就可以，例如「登入功能現在做到哪裡？」（Enter 送出、Shift+Enter 換行）"></textarea><button type="button" id="skillBtn" title="選擇這個專案的 ADF Skill">Skill</button><button type="button" id="snipBtn" title="插入常用文字（Ctrl／⌘＋;）">常用文字</button><button class="primary" id="sendBtn">送出</button><div id="skillMenu" hidden></div></form>
   <div class="assist-bar">
-    <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交、安裝套件、送資料到網路、讀帳密等）一律會問；git push、刪除整個資料夾等一律拒絕。">AI 操作授權<select id="approval"></select></label>
+    <label title="AI 要執行指令或修改檔案時，要不要先問你。危險操作（刪除、Git 提交與推送、安裝套件、送資料到網路、讀帳密等）一律會問；強制推送、刪除整個資料夾、代為核准（APPROVED）等一律拒絕。">AI 操作授權<select id="approval"></select></label>
     <label class="toggle" title="關閉時 AI 只能讀取，不會修改專案檔案"><input type="checkbox" id="allowWrite"> 允許修改檔案</label>
     <span class="mute" id="approvalHint"></span>
   </div>
